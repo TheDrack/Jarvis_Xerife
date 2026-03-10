@@ -1,3 +1,4 @@
+from app.core.nexus import nexus
 from app.core.nexus import NexusComponent
 # -*- coding: utf-8 -*-
 """GitHub Adapter - Integration with GitHub API for self-healing automation
@@ -140,7 +141,7 @@ class GitHubAdapter(NexusComponent):
             Dictionary with 'success' boolean and optional 'error' message
         
         Example:
-            >>> adapter = GitHubAdapter()
+            >>> adapter = nexus.resolve("github_adapter")
             >>> result = await adapter.dispatch_auto_fix({
             ...     "issue_title": "Fix model_decommissioned error",
             ...     "file_path": "app/adapters/infrastructure/gemini_adapter.py",

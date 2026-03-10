@@ -27,7 +27,6 @@ from app.adapters.infrastructure.routers.health import create_health_router
 from app.adapters.infrastructure.routers.missions import create_missions_router
 from app.adapters.infrastructure.routers.thoughts import create_thoughts_router
 from app.adapters.infrastructure.routers.utility import create_utility_router
-from app.adapters.infrastructure.sqlite_history_adapter import SQLiteHistoryAdapter
 from app.application.services import AssistantService, ExtensionManager
 from app.application.services.device_service import DeviceService
 from app.core.config import settings

@@ -21,7 +21,6 @@ from datetime import datetime, timedelta
 # Add project root to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-from app.adapters.infrastructure.sqlite_history_adapter import SQLiteHistoryAdapter
 from app.adapters.infrastructure.reward_adapter import RewardAdapter
 from app.application.services.evolution_loop import EvolutionLoopService
 from app.core.config import settings

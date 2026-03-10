@@ -1,3 +1,4 @@
+from app.core.nexus import nexus
 from app.core.nexus import NexusComponent
 # -*- coding: utf-8 -*-
 """Capability Gap Reporter - Reports capability gaps via Pull Requests"""
@@ -142,8 +143,7 @@ class CapabilityGapReporter(NexusComponent):
         
         # Lazy import to avoid circular dependency
         if github_adapter is None:
-            from app.adapters.infrastructure.github_adapter import GitHubAdapter
-            github_adapter = GitHubAdapter()
+            github_adapter = nexus.resolve("github_adapter")
         
         # Prepare structured description for autonomous_instruction.json
         libs = '\n'.join(f"- {lib}" for lib in blueprint.get('libraries', [])) or '- None'

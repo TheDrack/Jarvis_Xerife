@@ -141,7 +141,6 @@ class AssistantService(NexusComponent):
             logger.error(f"Erro ao processar comando '{command}': {e}", exc_info=True)
             # Tenta fallback para LLM se disponível
             try:
-                from app.adapters.infrastructure.ai_gateway import AIGateway
                 gateway = nexus.resolve("ai_gateway")
                 if gateway and not isinstance(gateway, CloudMock):
                     fallback_response = gateway.generate(

@@ -1,3 +1,4 @@
+from app.core.nexus import nexus
 from app.core.nexus import NexusComponent
 # -*- coding: utf-8 -*-
 """Enhanced LLM Command Adapter with AI Gateway integration
@@ -14,10 +15,7 @@ import time
 import traceback
 from typing import Optional
 
-from app.adapters.infrastructure.ai_gateway import AIGateway, LLMProvider
 from app.adapters.infrastructure.auto_repair_mixin import AutoRepairMixin
-from app.adapters.infrastructure.gemini_adapter import LLMCommandAdapter
-from app.adapters.infrastructure.github_adapter import GitHubAdapter
 from app.application.ports import VoiceProvider
 from app.domain.models import CommandType, Intent
 from app.domain.services.agent_service import AgentService
@@ -121,7 +119,7 @@ class GatewayLLMCommandAdapter(AutoRepairMixin):
         
         # Initialize GitHub adapter for self-healing
         try:
-            self.github_adapter = GitHubAdapter()
+            self.github_adapter = nexus.resolve("github_adapter")
             logger.info("GitHub adapter initialized for self-healing")
         except Exception as e:
             logger.warning(f"Failed to initialize GitHub adapter: {e}. Self-healing disabled.")

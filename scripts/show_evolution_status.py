@@ -17,7 +17,6 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from app.application.services.capability_manager import CapabilityManager
-from app.adapters.infrastructure.sqlite_history_adapter import SQLiteHistoryAdapter
 from app.core.config import settings
 
 

@@ -1,3 +1,4 @@
+from app.core.nexus import nexus
 # -*- coding: utf-8 -*-
 import argparse, json, logging, os, sys
 from pathlib import Path
@@ -5,7 +6,6 @@ from typing import Dict, Any
 from enum import Enum
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from app.application.services.metabolism_core import MetabolismCore
 
 logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
 logger = logging.getLogger("MecanicoRevisionador")
@@ -17,7 +17,7 @@ class EscalationReason(Enum):
 
 class MetabolismAnalyzer:
     def __init__(self):
-        self.core = MetabolismCore()
+        self.core = nexus.resolve("metabolism_core")
         self.min_context_length = 5
 
     def analyze_event(self, intent: str, instruction: str, context: str) -> Dict[str, Any]:

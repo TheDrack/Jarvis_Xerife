@@ -1,3 +1,4 @@
+from app.core.nexus import nexus
 # -*- coding: utf-8 -*-
 """GitHub router: /v1/github/*, /v1/jarvis/dispatch endpoints."""
 
@@ -29,7 +30,7 @@ def create_github_router(db_adapter, get_current_user) -> APIRouter:
     from app.application.services.github_worker import GitHubWorker
     from app.application.services.thought_log_service import ThoughtLogService
 
-    github_worker = GitHubWorker()
+    github_worker = nexus.resolve("github_worker")
     thought_log_service = ThoughtLogService(engine=db_adapter.engine)
     router = APIRouter()
 

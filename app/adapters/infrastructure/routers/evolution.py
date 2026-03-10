@@ -1,3 +1,4 @@
+from app.core.nexus import nexus
 # -*- coding: utf-8 -*-
 """Evolution router: /v1/status/evolution, /v1/evolution/* endpoints."""
 
@@ -190,7 +191,7 @@ def create_evolution_router(db_adapter, get_current_user=None) -> APIRouter:
 
             from app.application.services.github_worker import GitHubWorker
 
-            github_worker = GitHubWorker()
+            github_worker = nexus.resolve("github_worker")
             dispatch_ok = github_worker.trigger_repository_dispatch(
                 event_type="implement_proposal",
                 client_payload={
