@@ -162,3 +162,40 @@ def test_projector_version_changes_projection_key_not_entity_identity():
 
     assert first.entity_id == second.entity_id
     assert first.idempotency_key != second.idempotency_key
+
+def test_identity_resolution_version_is_part_of_projection_idempotency():
+    namespace = "urn:jarvis:aircraft:icao24"
+    item = observation("provider-a", "local-a")
+    current = projector(namespaces=(namespace,))
+    first = CanonicalIdentityClaim(
+        namespace=namespace,
+        key_digest="b" * 64,
+        method="trusted-provider-identifier",
+        version="1",
+    )
+    revised = CanonicalIdentityClaim(
+        namespace=namespace,
+        key_digest="b" * 64,
+        method="independently-verified-provider-identifier",
+        version="2",
+    )
+
+    original_projection = current.project(
+        item,
+        scope_id="scope:user:1",
+        snapshot_content_hash=SNAPSHOT_HASH,
+        identity_claim=first,
+    )
+    revised_projection = current.project(
+        item,
+        scope_id="scope:user:1",
+        snapshot_content_hash=SNAPSHOT_HASH,
+        identity_claim=revised,
+    )
+
+    assert original_projection.entity_id == revised_projection.entity_id
+    assert (
+        original_projection.idempotency_key
+        != revised_projection.idempotency_key
+    )
+
