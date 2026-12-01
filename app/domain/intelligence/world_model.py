@@ -170,6 +170,8 @@ class WorldModelProjector:
                     observed_at,
                     snapshot_content_hash,
                     entity_id,
+                    identity_method,
+                    identity_version,
                     self.projector_id,
                     self.projector_version,
                 )
