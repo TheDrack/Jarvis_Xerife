@@ -7,12 +7,14 @@ source snapshot as the evidence of record.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from hashlib import sha256
 from typing import Literal
-import re
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.domain.intelligence.contracts import IntelligenceObservation
 
 
 _SHA256_PATTERN = r"^[0-9a-f]{64}$"
@@ -96,7 +98,7 @@ class WorldModelProjector:
 
     def project(
         self,
-        observation,
+        observation: IntelligenceObservation,
         *,
         scope_id: str,
         snapshot_content_hash: str,
@@ -108,8 +110,6 @@ class WorldModelProjector:
         host, or provider names. Shared identity is possible only when the
         caller supplies an explicit claim in an allowlisted namespace.
         """
-        from app.domain.intelligence.contracts import IntelligenceObservation
-
         if not isinstance(observation, IntelligenceObservation):
             raise TypeError("observation must be an IntelligenceObservation")
 
@@ -122,7 +122,10 @@ class WorldModelProjector:
             _SHA256_PATTERN, snapshot_content_hash
         ):
             raise ValueError("snapshot_content_hash must be a lowercase SHA-256 digest")
-        if observation.observed_at.tzinfo is None or observation.observed_at.utcoffset() is None:
+        if (
+            observation.observed_at.tzinfo is None
+            or observation.observed_at.utcoffset() is None
+        ):
             raise ValueError("observation observed_at must be timezone-aware")
 
         if identity_claim is None:
