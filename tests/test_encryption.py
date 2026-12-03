@@ -3,7 +3,7 @@ from app.core.nexus import NexusComponent
 """Tests for hardware-based encryption functionality"""
 
 import pytest
-from cryptography.fernet import InvalidToken
+from cryptography.fernet import Fernet, InvalidToken
 from unittest.mock import patch
 
 from app.core.encryption import (
@@ -37,6 +37,15 @@ class TestEncryption(NexusComponent):
         assert key1 == key2
         assert len(key1) > 0
 
+    def test_derived_key_is_accepted_by_fernet_for_fixed_hardware_id(self):
+        """The derived key must use Fernet's URL-safe Base64 alphabet."""
+        with patch(
+            "app.core.encryption.get_hardware_id",
+            return_value="fixed-hardware-id-for-fernet-test",
+        ):
+            key = derive_key_from_hardware()
+
+        Fernet(key)
     def test_encrypt_value_adds_prefix(self):
         """Test that encrypted values have the correct prefix"""
         plaintext = "test_secret_value"
