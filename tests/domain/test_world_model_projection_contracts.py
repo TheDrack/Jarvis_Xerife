@@ -21,12 +21,13 @@ def observation(
     entity_id: str,
     *,
     callsign: str = "SHARED-CALLSIGN",
+    entity_type: str = "aircraft",
     observed_at: datetime = NOW,
 ) -> IntelligenceObservation:
     return IntelligenceObservation(
         observation_id=f"{source_id}:{entity_id}:{observed_at.isoformat()}",
         source_id=source_id,
-        entity_type="aircraft",
+        entity_type=entity_type,
         entity_id=entity_id,
         observed_at=observed_at,
         attributes={"callsign": callsign},
@@ -76,18 +77,7 @@ def test_provider_namespace_encoding_prevents_delimiter_collisions():
         snapshot_content_hash=SNAPSHOT_HASH,
     )
     second = current.project(
-        observation("provider", "same-id"),
-        scope_id="scope:user:1",
-        snapshot_content_hash=SNAPSHOT_HASH,
-    )
-
-    # The two observations differ in entity_type as well as source_id. Override
-    # the second observation's provider type to construct the colliding pair.
-    second_observation = observation("provider", "same-id").model_copy(
-        update={"entity_type": "feed:aircraft"}
-    )
-    second = current.project(
-        second_observation,
+        observation("provider", "same-id", entity_type="feed:aircraft"),
         scope_id="scope:user:1",
         snapshot_content_hash=SNAPSHOT_HASH,
     )
