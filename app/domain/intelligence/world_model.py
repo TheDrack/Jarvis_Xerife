@@ -7,8 +7,9 @@ source snapshot as the evidence of record.
 
 from __future__ import annotations
 
+import json
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Literal
 
@@ -24,8 +25,13 @@ def _digest(value: str) -> str:
     return sha256(value.encode("utf-8")).hexdigest()
 
 
+def _canonical_parts(*parts: str) -> str:
+    """Encode string components without delimiter ambiguity."""
+    return json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
+
+
 def _stable_id(prefix: str, *parts: str) -> str:
-    return f"{prefix}:{_digest(chr(0).join(parts))}"
+    return f"{prefix}:{_digest(_canonical_parts(*parts))}"
 
 
 class CanonicalIdentityClaim(BaseModel):
@@ -129,7 +135,12 @@ class WorldModelProjector:
             raise ValueError("observation observed_at must be timezone-aware")
 
         if identity_claim is None:
-            identity_namespace = f"provider:{observation.source_id}:{observation.entity_type}"
+            # Hash the structured pair rather than joining user/provider values
+            # with a delimiter: source IDs and entity types may contain colons.
+            provider_namespace_digest = _digest(
+                _canonical_parts(observation.source_id, observation.entity_type)
+            )
+            identity_namespace = f"provider:{provider_namespace_digest}"
             identity_key_digest = _digest(observation.entity_id)
             identity_kind: Literal["provider", "shared"] = "provider"
             identity_method = "provider-entity-id"
@@ -159,22 +170,23 @@ class WorldModelProjector:
             identity_namespace,
             identity_key_digest,
         )
-        observed_at = observation.observed_at.isoformat()
+
+        # Timestamps represent instants, not their original textual offsets.
+        # Canonical UTC serialization makes retries idempotent across offsets.
+        observed_at = observation.observed_at.astimezone(timezone.utc)
         idempotency_key = _digest(
-            chr(0).join(
-                (
-                    normalized_scope,
-                    observation.source_id,
-                    observation.entity_type,
-                    observation.entity_id,
-                    observed_at,
-                    snapshot_content_hash,
-                    entity_id,
-                    identity_method,
-                    identity_version,
-                    self.projector_id,
-                    self.projector_version,
-                )
+            _canonical_parts(
+                normalized_scope,
+                observation.source_id,
+                observation.entity_type,
+                observation.entity_id,
+                observed_at.isoformat(),
+                snapshot_content_hash,
+                entity_id,
+                identity_method,
+                identity_version,
+                self.projector_id,
+                self.projector_version,
             )
         )
 
@@ -190,7 +202,7 @@ class WorldModelProjector:
             source_id=observation.source_id,
             entity_type=observation.entity_type,
             provider_entity_id=observation.entity_id,
-            observed_at=observation.observed_at,
+            observed_at=observed_at,
             snapshot_content_hash=snapshot_content_hash,
             projector_id=self.projector_id,
             projector_version=self.projector_version,
