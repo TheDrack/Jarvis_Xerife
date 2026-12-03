@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -21,13 +21,14 @@ def observation(
     entity_id: str,
     *,
     callsign: str = "SHARED-CALLSIGN",
+    observed_at: datetime = NOW,
 ) -> IntelligenceObservation:
     return IntelligenceObservation(
-        observation_id=f"{source_id}:{entity_id}:{NOW.isoformat()}",
+        observation_id=f"{source_id}:{entity_id}:{observed_at.isoformat()}",
         source_id=source_id,
         entity_type="aircraft",
         entity_id=entity_id,
-        observed_at=NOW,
+        observed_at=observed_at,
         attributes={"callsign": callsign},
         evidence=(
             IntelligenceEvidence(
@@ -65,6 +66,57 @@ def test_provider_specific_ids_are_not_merged_across_sources():
     assert first.entity_id != second.entity_id
     assert first.identity_kind == "provider"
     assert second.identity_kind == "provider"
+
+
+def test_provider_namespace_encoding_prevents_delimiter_collisions():
+    current = projector()
+    first = current.project(
+        observation("provider:feed", "same-id"),
+        scope_id="scope:user:1",
+        snapshot_content_hash=SNAPSHOT_HASH,
+    )
+    second = current.project(
+        observation("provider", "same-id"),
+        scope_id="scope:user:1",
+        snapshot_content_hash=SNAPSHOT_HASH,
+    )
+
+    # The two observations differ in entity_type as well as source_id. Override
+    # the second observation's provider type to construct the colliding pair.
+    second_observation = observation("provider", "same-id").model_copy(
+        update={"entity_type": "feed:aircraft"}
+    )
+    second = current.project(
+        second_observation,
+        scope_id="scope:user:1",
+        snapshot_content_hash=SNAPSHOT_HASH,
+    )
+
+    assert first.identity_namespace != second.identity_namespace
+    assert first.entity_id != second.entity_id
+
+
+def test_idempotency_key_normalizes_equivalent_instants_to_utc():
+    current = projector()
+    utc_observation = observation("provider-a", "asset-1", observed_at=NOW)
+    offset_observation = observation(
+        "provider-a",
+        "asset-1",
+        observed_at=NOW.astimezone(timezone(timedelta(hours=2))),
+    )
+
+    utc_projection = current.project(
+        utc_observation,
+        scope_id="scope:user:1",
+        snapshot_content_hash=SNAPSHOT_HASH,
+    )
+    offset_projection = current.project(
+        offset_observation,
+        scope_id="scope:user:1",
+        snapshot_content_hash=SNAPSHOT_HASH,
+    )
+
+    assert utc_projection.idempotency_key == offset_projection.idempotency_key
 
 
 def test_explicit_allowlisted_identity_can_link_two_sources_to_one_entity():
@@ -163,6 +215,7 @@ def test_projector_version_changes_projection_key_not_entity_identity():
     assert first.entity_id == second.entity_id
     assert first.idempotency_key != second.idempotency_key
 
+
 def test_identity_resolution_version_is_part_of_projection_idempotency():
     namespace = "urn:jarvis:aircraft:icao24"
     item = observation("provider-a", "local-a")
@@ -198,4 +251,3 @@ def test_identity_resolution_version_is_part_of_projection_idempotency():
         original_projection.idempotency_key
         != revised_projection.idempotency_key
     )
-
