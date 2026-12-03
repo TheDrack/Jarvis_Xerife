@@ -46,6 +46,7 @@ class TestEncryption(NexusComponent):
             key = derive_key_from_hardware()
 
         Fernet(key)
+
     def test_encrypt_value_adds_prefix(self):
         """Test that encrypted values have the correct prefix"""
         plaintext = "test_secret_value"
