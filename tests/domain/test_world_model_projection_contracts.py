@@ -51,6 +51,25 @@ def projector(*, version: str = "1", namespaces=()):
     )
 
 
+def test_replaying_the_same_snapshot_with_the_same_projector_is_identical():
+    current = projector()
+    item = observation("provider-a", "asset-1")
+
+    first = current.project(
+        item,
+        scope_id="scope:user:1",
+        snapshot_content_hash=SNAPSHOT_HASH,
+    )
+    replay = current.project(
+        item,
+        scope_id="scope:user:1",
+        snapshot_content_hash=SNAPSHOT_HASH,
+    )
+
+    assert replay == first
+    assert replay.idempotency_key == first.idempotency_key
+
+
 def test_provider_specific_ids_are_not_merged_across_sources():
     current = projector()
     first = current.project(
