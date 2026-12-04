@@ -217,3 +217,20 @@ Este bloco é consumido por `RoadmapMissionSelector`. Um critério só pode ser 
 - CI da PR #871: suíte Python completa, testes frontend geoespaciais e testes da fila de tarefas passaram. Revisão Codex concluída sem findings no SHA `e973016f5e83ec4606b7cac0cd8fa7b2d229347a`.
 - O fluxo padrão continua offline sem `--geocode`. Não há comprovação de download real CNEFE, benchmark de produção ou smoke test Desktop/Android.
 - A tela Desktop de descoberta empresarial já oferece alternância LISTA/MAPA e anexa coordenadas existentes do cache à busca autenticada; não geocodifica sob demanda. A geração de coordenadas em campanhas continua opt-in via CLI `--geocode`; o mapa de dispositivos permanece separado.
+
+
+## Revalidação C1 — 2026-12-04
+
+- Base auditada: `main @ ddc4a987a71e3f15f42c424d8efcc6543ba9fde2` (merge da PR #887).
+- Graphify: índice atualizado no mesmo SHA `ddc4a987a71e3f15f42c424d8efcc6543ba9fde2`, build `d3c93349-95e8-4311-a91c-a15aa0f1e583`, 15.883 nós e 36.599 arestas. O grafo confirma que `WorldModelProjector` é consumido apenas pelos contratos/testes indexados; não há caller de aplicação identificado no grafo estrito.
+- ADR-007 `docs/architecture/ADR-007-world-model-identity-and-observation-projection.md`: **Proposed**. Nenhuma aceitação formal foi localizada. Permanecem bloqueadas decisões de semântica de escopo/visibilidade, namespaces compartilhados, política de confiança, materialização/reconstrução e retenção.
+- PR #887 foi mesclada em `ddc4a987a71e3f15f42c424d8efcc6543ba9fde2`. Seu escopo foi exclusivamente testes de contrato puro, sem comportamento de produção, persistência, migrations, grants ou configuração. Head testado: `731298c68444861efd6705911eb2906d7e99c23c`.
+- Checks no head da PR #887: [JARVIS PR Validation — 47355142545](https://github.com/github.com/TheDrack/Jarvis_Xerife/actions/runs/47355142545) e [Jarvis Task Queue Tests — 47355142569](https://github.com/TheDrack/Jarvis_Xerife/actions/runs/47355142569), ambos success. No SHA de merge da main, [Jarvis Task Queue Tests — 47356304018](https://github.com/TheDrack/Jarvis_Xerife/actions/runs/47356304018) success. Não há evidência aqui de PR Validation disparada no SHA de merge.
+- Cobertura comprovada no código: identidade provider-specific separada, compartilhamento apenas por claim explícito em namespace allowlisted, isolamento de escopo no projetor puro, aliases reutilizáveis não determinam identidade, versão do projetor e da resolução de identidade participam da idempotência, normalização UTC, validação de hash/escopo/timestamp e imutabilidade do contrato.
+- Não comprovado: persistência PostgreSQL do World Model, replay transacional, reconstrução integral, observações atrasadas sem regressão do estado atual, claims contraditórios, falha parcial entre histórico e projeção, grants insuficientes no adapter C1 e integração com o worker recorrente. O projetor atual é puro e não tem caller de aplicação confirmado.
+- PR #876 continua aberta, com head `eacb1685b71a1439b695a5acb173b321665de865`, `mergeable=false`, divergência e bloqueios ADR-006 descritos na própria PR. Não é PR de implementação C1; não foi mesclada.
+- Branch `main` reportada pelo GitHub como `protected=false`; endpoint de proteção indica `enabled=false`, sem required status checks. Nenhuma configuração de proteção foi alterada.
+- Workers/queue: nenhum heartbeat ou sessão Termux foi validado nesta execução. Estado operacional permanece **unknown**; não delegar tarefas de repositório ao worker `text_reasoning`.
+- Estado C1: **BLOCKED_APPROVAL** para decisões dependentes do ADR-007. O critério `C1-WORLD-MODEL` permanece `pending`; PR #887 não altera seu estado.
+- Próxima unidade segura após aceitação formal: teste de integração do adapter PostgreSQL em banco descartável, começando por replay idempotente e reconstrução a partir dos snapshots ADR-004; nenhuma migration ou DDL de produção.
+
