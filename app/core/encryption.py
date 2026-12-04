@@ -11,7 +11,7 @@ import hashlib
 import logging
 import platform
 import uuid
-from base64 import b64decode, b64encode
+from base64 import b64decode, b64encode, urlsafe_b64encode
 
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
@@ -83,7 +83,7 @@ def derive_key_from_hardware() -> bytes:
     key = kdf.derive(hardware_id.encode('utf-8'))
 
     # Fernet requires base64-encoded key
-    return b64encode(key)
+    return urlsafe_b64encode(key)
 
 
 def encrypt_value(value: str) -> str:
