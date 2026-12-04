@@ -241,3 +241,99 @@ def test_identity_resolution_version_is_part_of_projection_idempotency():
         original_projection.idempotency_key
         != revised_projection.idempotency_key
     )
+
+
+@pytest.mark.parametrize(
+    ("scope_id", "message"),
+    [
+        ("", "scope_id must not be blank"),
+        ("   ", "scope_id must not be blank"),
+        ("s" * 201, "scope_id must be <= 200 characters"),
+    ],
+)
+def test_projector_rejects_invalid_scope_ids(scope_id, message):
+    with pytest.raises(ValueError, match=message):
+        projector().project(
+            observation("provider-a", "asset-1"),
+            scope_id=scope_id,
+            snapshot_content_hash=SNAPSHOT_HASH,
+        )
+
+
+@pytest.mark.parametrize(
+    "snapshot_hash",
+    ["", "A" * 64, "a" * 63, "g" * 64],
+)
+def test_projector_rejects_noncanonical_snapshot_hashes(snapshot_hash):
+    with pytest.raises(ValueError, match="lowercase SHA-256 digest"):
+        projector().project(
+            observation("provider-a", "asset-1"),
+            scope_id="scope:user:1",
+            snapshot_content_hash=snapshot_hash,
+        )
+
+
+def test_projector_rejects_naive_observation_timestamps():
+    item = observation(
+        "provider-a",
+        "asset-1",
+        observed_at=datetime(2026, 12, 1, 12, 0),
+    )
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        projector().project(
+            item,
+            scope_id="scope:user:1",
+            snapshot_content_hash=SNAPSHOT_HASH,
+        )
+
+
+@pytest.mark.parametrize(
+    ("projector_id", "projector_version", "message"),
+    [
+        ("", "1", "projector_id must not be blank"),
+        ("   ", "1", "projector_id must not be blank"),
+        ("jarvis.world-model", "", "projector_version must not be blank"),
+        ("jarvis.world-model", "   ", "projector_version must not be blank"),
+    ],
+)
+def test_projector_rejects_blank_identity_metadata(
+    projector_id, projector_version, message
+):
+    with pytest.raises(ValueError, match=message):
+        WorldModelProjector(
+            projector_id=projector_id,
+            projector_version=projector_version,
+        )
+
+
+def test_canonical_identity_claim_rejects_malformed_digest():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        CanonicalIdentityClaim(
+            namespace="urn:jarvis:aircraft:icao24",
+            key_digest="not-a-sha256-digest",
+            method="trusted-provider-identifier",
+            version="1",
+        )
+
+
+def test_projection_contract_is_immutable_and_forbids_extra_fields():
+    from pydantic import ValidationError
+
+    from app.domain.intelligence.world_model import WorldModelProjection
+
+    projection = projector().project(
+        observation("provider-a", "asset-1"),
+        scope_id="scope:user:1",
+        snapshot_content_hash=SNAPSHOT_HASH,
+    )
+
+    with pytest.raises(ValidationError):
+        projection.scope_id = "scope:user:2"
+
+    with pytest.raises(ValidationError):
+        WorldModelProjection.model_validate(
+            {**projection.model_dump(), "unreviewed_field": "must be rejected"}
+        )
