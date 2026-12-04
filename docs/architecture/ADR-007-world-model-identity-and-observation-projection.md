@@ -189,3 +189,74 @@ Snapshot read-only em 2026-11-26: **4.840 registros**, um usuário e um disposit
 A tabela tem RLS habilitado, sem policies; `service_role` tem SELECT/INSERT e a aplicação aplica o filtro por `user_id`. Como `service_role` ignora RLS, essa autorização no servidor é uma fronteira crítica e não pode ser omitida em novos consumidores. Esta fonte pode informar um mapeamento explícito para escopo de usuário/dispositivo, mas não define o escopo de observações globais da Universal Intelligence nem autoriza importar payload bruto de localização/uso para o World Model. O projetor deve consumir apenas fatos mínimos permitidos, preservando consentimento e validade temporal.
 
 A pendência C1 permanece arquitetural: definir a semântica de escopo/visibilidade na origem, além das decisões já listadas na seção 8. Nenhum dado foi escrito e nenhuma capacidade foi marcada como concluída.
+
+## 11. Proposta de resolução para revisão arquitetural — 2026-12-03
+
+**Esta seção é uma proposta para revisão, não uma decisão aceita.** O status do ADR permanece `Proposed` até revisão arquitetural independente e aprovação explícita. As propostas abaixo resolvem as ambiguidades com defaults fail-closed e permitem implementar o primeiro slice sem inventar autoridade no worker.
+
+### 11.1 Taxonomia de escopo
+
+Adotar classes explícitas e IDs opacos:
+
+- `global`: observações públicas que uma política de fonte server-side classificou expressamente como compartilháveis;
+- `tenant`, `user`, `device`, `site` e `case`: observações privadas/restritas, cada uma identificada por um ID opaco;
+- `quarantine`: observações sem classificação ou autoridade suficiente. Não é um escopo consultável e não pode gerar entidade canônica.
+
+As classes não formam hierarquia implícita. Pertencer a um usuário não concede acesso automático ao escopo do dispositivo, tenant, site ou caso. Qualquer relação entre escopos exige vínculo explícito e autorização server-side. O identificador deve ser representado como par tipado (classe, ID opaco), não por parsing de strings livres.
+
+### 11.2 Autoridade para atribuir escopo e visibilidade
+
+Criar uma política server-side versionada de classificação de fonte (`SourceScopePolicy`), controlada pelo backend, com no mínimo: `source_id`, classe de escopo permitida, classificação de visibilidade, versão da política, permissão de projeção, namespaces compartilháveis e política de retenção.
+
+- Payload de provider nunca pode fornecer ou sobrescrever `scope_id`, `owner_id`, visibilidade ou grants.
+- Uma fonte só recebe escopo `global` quando a política server-side a classifica explicitamente como pública e compartilhável.
+- Fonte privada exige principal autenticado e vínculo de tenant/usuário/dispositivo obtido de contexto confiável do servidor.
+- O worker singleton atual só pode projetar fontes explicitamente globais. Se uma fonte exigir escopo privado e não houver principal/contexto confiável, a observação vai para quarentena e não é projetada.
+- Ausência, conflito ou expiração da política resulta em quarentena, nunca em fallback global.
+
+O contexto confiável deve ser um objeto tipado criado na fronteira de autenticação/política. Não aceitar `scope_id` arbitrário de caller genérico como prova de autorização.
+
+### 11.3 Compartilhamento e isolamento entre escopos
+
+Manter a regra default: identidade canônica é isolada por escopo; fusão entre escopos é desabilitada.
+
+- Identidade provider-specific usa o par estruturado (`source_id`, `entity_type`) e o ID do provider; os componentes devem ser codificados sem ambiguidade antes do digest.
+- Identidade compartilhada só é permitida em namespace explicitamente allowlisted por política versionada, dentro do mesmo escopo.
+- Um snapshot `global` pode ser referenciado de forma read-only por outro escopo apenas por uma referência explícita de evidência pública. Isso não funde automaticamente a entidade global com uma entidade privada nem permite que dados privados alterem o registro global.
+- Snapshot privado nunca pode ser referenciado por outro escopo. Consultas e joins devem validar o escopo de cada lado.
+- Correspondência probabilística permanece `IdentityCandidate`; score não concede permissão de fusão.
+
+### 11.4 Confiança, identificadores sensíveis e tempo
+
+Manter quatro dimensões independentes: confiabilidade da fonte, confiança da observação, confiança do vínculo de identidade e confiança da afirmação. Cada valor é nullable, finito e limitado a [0, 1], acompanhado de método e versão da política. Ausência de valor permanece `null`; não assumir confiança perfeita.
+
+Identificadores de baixa entropia ou sensíveis não devem usar SHA-256 simples como proteção contra enumeração. A fronteira de identidade deve aplicar HMAC com segredo versionado, ou encaminhar o valor ao armazenamento sensível existente. Sem chave/política adequada, não emitir claim compartilhável nem persistir o identificador em claro no World Model.
+
+Normalizar instantes para UTC na geração de IDs/chaves de idempotência. Preservar `observed_at` como tempo informado pela fonte e gerar `ingested_at` no banco. `valid_from`/`valid_to` só são preenchidos quando sustentados pela fonte ou por regra documentada. Dados atrasados e contraditórios são preservados; não substituir estado atual apenas por ordem de chegada.
+
+### 11.5 Persistência e promoção de versões
+
+Manter PostgreSQL/Supabase e reutilizar os snapshots ADR-004. A primeira migration deve conter somente estruturas necessárias ao slice aceito; a lista da seção 3 é um modelo lógico, não uma obrigação de criar todas as tabelas de uma vez.
+
+A projeção deve ser rebuildable e identificada por `projector_id` e `projector_version`. A chave idempotente deve incluir escopo, referência natural do snapshot, versão do projetor e identidade/saída relevante. Uma versão nova produz revisão isolada; comparação e promoção para estado ativo são explícitas. Não sobrescrever silenciosamente a projeção ativa nem duplicar eventos visíveis.
+
+A validação de migration exige PostgreSQL descartável em CI, comparação schema-a-schema e Supabase Preview quando disponível, além de plano de rollback. A correspondência de nomes/versões do ledger não substitui essas verificações. Nenhuma migration de produção é autorizada por este ADR.
+
+### 11.6 Retenção e exclusão
+
+Cada fonte precisa de política de retenção e classificação de sensibilidade antes de ser habilitada para projeção. Sem política definida, usar quarentena. Referências do World Model não duplicam payload bruto. Expiração deve retirar dados da projeção consultável conforme política; pedidos de exclusão e obrigações legais devem acionar o procedimento de eliminação do armazenamento de origem/sensível e tombstones auditáveis quando aplicável. O caráter append-only não é justificativa para reter dado pessoal contra uma obrigação de exclusão.
+
+### 11.7 Critérios para aceitar este ADR
+
+A revisão arquitetural deve confirmar ou alterar explicitamente cada item abaixo:
+
+1. Taxonomia de escopos e ausência de hierarquia implícita.
+2. Autoridade server-side de `SourceScopePolicy` e quarentena fail-closed.
+3. Isolamento entre escopos; referências públicas read-only sem fusão entre escopos.
+4. Namespaces compartilhados allowlisted e versionados.
+5. Confiança multidimensional e tratamento de identificadores de baixa entropia/sensíveis.
+6. Semântica temporal UTC, ingestão e contradições.
+7. Estratégia mínima de persistência, idempotência, reconstrução e promoção de versões.
+8. Retenção, exclusão e validação de migrations em ambiente descartável/Preview.
+
+**Até a aprovação formal:** ADR-007 continua Proposed; nenhum worker recebe permissão nova; nenhum escopo é inferido; nenhuma migration ou integração de produção é habilitada. O primeiro slice puro pode continuar apenas com contratos que não dependam de autoridade de escopo, mantendo `scope_id` como dado obrigatório mas não tratando sua presença como prova de autorização.
