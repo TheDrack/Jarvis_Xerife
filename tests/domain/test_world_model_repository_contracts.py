@@ -642,3 +642,37 @@ def test_repository_port_exposes_persist_replay_read_and_cas_without_mutation_me
     assert required <= methods
     assert "delete" not in methods
     assert "update" not in methods
+
+
+
+def test_snapshot_view_rejects_shared_identity_not_allowlisted_by_snapshot_policy():
+    snapshot = observation()
+    scope_decision = decision()
+    write = write_for(snapshot=snapshot, scope_decision=scope_decision)
+    snapshot_record = snapshot_record_for(write)
+    claim = CanonicalIdentityClaim(
+        namespace=SHARED_NAMESPACE,
+        key_digest=sha256(b"aircraft-01").hexdigest(),
+        method="icao24",
+        version="v1",
+    )
+    shared_projection = projection(
+        snapshot,
+        scope_decision,
+        identity_claim=claim,
+        projector_namespaces=(SHARED_NAMESPACE,),
+    )
+    projection_record = WorldModelProjectionRecord(
+        record_id="projection-shared",
+        snapshot_record_id=snapshot_record.record_id,
+        scope=snapshot_record.scope,
+        projection=shared_projection,
+        recorded_at=NOW,
+        record_version=1,
+    )
+
+    with pytest.raises(ValidationError, match="not allowlisted"):
+        WorldModelSnapshotView(
+            snapshot=snapshot_record,
+            active_projection=projection_record,
+        )
