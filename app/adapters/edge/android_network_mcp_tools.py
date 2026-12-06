@@ -93,7 +93,7 @@ def read_android_chatgpt_app_activity() -> dict[str, Any]:
         "capture_reason": capture_reason,
         "flow_metadata_opt_in": True,
         "recent_flow_count": len(attributed),
-        "active_connection_count": sum(flow.get("closed") is not True for flow in attributed),
+        "active_connection_count": sum(flow.get("closed") is False for flow in attributed),
         "last_seen_at": max(timestamps) if timestamps else None,
         "tx_bytes": sum(byte_count(flow, "tx_bytes") for flow in attributed),
         "rx_bytes": sum(byte_count(flow, "rx_bytes") for flow in attributed),
@@ -111,3 +111,12 @@ def register_android_network_tools(mcp: Any) -> None:
         This tool never returns raw packet bytes or encrypted application content.
         """
         return read_android_network_flows_snapshot(package_filter)
+
+    @mcp.tool()
+    def android_chatgpt_app_activity() -> dict[str, Any]:
+        """Detect ChatGPT app network activity without UI or conversation-content access.
+
+        Requires Jarvis to own Android's active VPN and the existing flow-metadata
+        consent. Reports only uniquely attributed connection counters and timestamps.
+        """
+        return read_android_chatgpt_app_activity()
