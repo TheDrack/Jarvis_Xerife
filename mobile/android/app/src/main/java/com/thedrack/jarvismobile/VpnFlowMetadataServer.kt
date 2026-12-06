@@ -110,7 +110,11 @@ internal class VpnFlowMetadataServer(
                     respond(output, 401, JSONObject().put("error", "unauthorized"))
                     return
                 }
-                if (headers["content-length"]?.toIntOrNull()?.let { it > 0 } == true) {
+                val contentLength = headers["content-length"]
+                if (
+                    headers.containsKey("transfer-encoding") ||
+                    (contentLength != null && contentLength.toIntOrNull() != 0)
+                ) {
                     respond(output, 400, JSONObject().put("error", "request_body_not_supported"))
                     return
                 }
