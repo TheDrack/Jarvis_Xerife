@@ -1,15 +1,14 @@
 """Server-authoritative, fail-closed source-to-scope classification.
 
-This is a pure domain contract. Provider payloads never supply scope, owner,
-visibility, or grants. Private scope context is created by an authenticated
-server boundary and passed as a TrustedScopeContext.
+Provider payloads never supply scope, owner, visibility, or grants. Private
+scope context is created by an authenticated server boundary.
 """
 from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Annotated, Any, Mapping
 
 from pydantic import (
     BaseModel,
@@ -17,22 +16,21 @@ from pydantic import (
     Field,
     PrivateAttr,
     StrictBool,
+    StringConstraints,
     field_validator,
     model_validator,
 )
 
 
-def _required_text(value: object, field_name: str, max_length: int) -> str:
-    if not isinstance(value, str):
-        raise ValueError(f"{field_name} must be a string")
-    value = value.strip()
-    if not value or len(value) > max_length:
-        raise ValueError(f"{field_name} must be non-blank and <= {max_length} chars")
-    return value
-
-
-def _optional_text(value: object, field_name: str, max_length: int) -> str | None:
-    return None if value is None else _required_text(value, field_name, max_length)
+SourceId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+ScopeId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+PolicyId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+PolicyVersion = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+PrincipalId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+AuthorizationId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+IdentityNamespace = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+RetentionPolicyId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+SensitivityClass = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 
 
 def _is_aware(value: object) -> bool:
@@ -102,12 +100,7 @@ class ScopeReference(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     scope_class: ScopeClass
-    scope_id: str
-
-    @field_validator("scope_id")
-    @classmethod
-    def validate_scope_id(cls, value: str) -> str:
-        return _required_text(value, "scope_id", 200)
+    scope_id: ScopeId
 
 
 class SourceScopeDefinition(BaseModel):
@@ -115,40 +108,20 @@ class SourceScopeDefinition(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    source_id: str
+    source_id: SourceId
     scope_class: ScopeClass
     visibility: VisibilityClass
     projection_allowed: StrictBool
-    shared_identity_namespaces: frozenset[str] = Field(default_factory=frozenset)
-    retention_policy_id: str | None = None
-    sensitivity_class: str | None = None
-
-    @field_validator("source_id")
-    @classmethod
-    def validate_source_id(cls, value: str) -> str:
-        return _required_text(value, "source_id", 100)
+    shared_identity_namespaces: frozenset[IdentityNamespace] = Field(default_factory=frozenset)
+    retention_policy_id: RetentionPolicyId | None = None
+    sensitivity_class: SensitivityClass | None = None
 
     @field_validator("shared_identity_namespaces", mode="before")
     @classmethod
-    def validate_namespaces(cls, value: Any) -> frozenset[str]:
+    def require_namespace_collection(cls, value: Any) -> Any:
         if isinstance(value, str):
             raise ValueError("shared_identity_namespaces must be a collection")
-        try:
-            return frozenset(
-                _required_text(item, "identity namespace", 160) for item in value
-            )
-        except TypeError as exc:
-            raise ValueError("shared_identity_namespaces must be a collection") from exc
-
-    @field_validator("retention_policy_id")
-    @classmethod
-    def validate_retention_policy(cls, value: str | None) -> str | None:
-        return _optional_text(value, "retention_policy_id", 120)
-
-    @field_validator("sensitivity_class")
-    @classmethod
-    def validate_sensitivity(cls, value: str | None) -> str | None:
-        return _optional_text(value, "sensitivity_class", 80)
+        return value
 
 
 class TrustedScopeContext(BaseModel):
@@ -161,41 +134,25 @@ class TrustedScopeContext(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    policy_id: str
-    policy_version: str
-    principal_id: str
-    authorization_id: str
+    policy_id: PolicyId
+    policy_version: PolicyVersion
+    principal_id: PrincipalId
+    authorization_id: AuthorizationId
     scope: ScopeReference
-    authorized_source_ids: frozenset[str]
+    authorized_source_ids: frozenset[SourceId]
     issued_at: datetime
     expires_at: datetime
 
-    @field_validator("policy_id", "principal_id", "authorization_id")
-    @classmethod
-    def validate_required_ids(cls, value: str, info: Any) -> str:
-        limits = {"policy_id": 120, "principal_id": 200, "authorization_id": 200}
-        return _required_text(value, info.field_name, limits[info.field_name])
-
-    @field_validator("policy_version")
-    @classmethod
-    def validate_policy_version(cls, value: str) -> str:
-        return _required_text(value, "policy_version", 80)
-
     @field_validator("authorized_source_ids", mode="before")
     @classmethod
-    def validate_source_grants(cls, value: Any) -> frozenset[str]:
+    def require_source_grant_collection(cls, value: Any) -> Any:
         if isinstance(value, str):
             raise ValueError("authorized_source_ids must be a collection")
-        try:
-            return frozenset(
-                _required_text(item, "authorized source_id", 100) for item in value
-            )
-        except TypeError as exc:
-            raise ValueError("authorized_source_ids must be a collection") from exc
+        return value
 
     @field_validator("issued_at", "expires_at")
     @classmethod
-    def validate_aware_timestamps(cls, value: datetime) -> datetime:
+    def require_aware_timestamps(cls, value: datetime) -> datetime:
         if not _is_aware(value):
             raise ValueError("trusted context timestamps must be timezone-aware")
         return value
@@ -214,53 +171,23 @@ class SourceScopeDecision(BaseModel):
 
     status: ScopeDecisionStatus
     reason: ScopeDecisionReason
-    source_id: str
+    source_id: SourceId
     scope: ScopeReference | None
     visibility: VisibilityClass | None
     projection_allowed: StrictBool
-    shared_identity_namespaces: frozenset[str] = Field(default_factory=frozenset)
-    retention_policy_id: str | None = None
-    sensitivity_class: str | None = None
-    policy_id: str | None = None
-    policy_version: str | None = None
+    shared_identity_namespaces: frozenset[IdentityNamespace] = Field(default_factory=frozenset)
+    retention_policy_id: RetentionPolicyId | None = None
+    sensitivity_class: SensitivityClass | None = None
+    policy_id: PolicyId | None = None
+    policy_version: PolicyVersion | None = None
     public_read_only_reference_allowed: StrictBool = False
-
-    @field_validator("source_id")
-    @classmethod
-    def validate_source_id(cls, value: str) -> str:
-        return _required_text(value, "source_id", 100)
 
     @field_validator("shared_identity_namespaces", mode="before")
     @classmethod
-    def validate_namespaces(cls, value: Any) -> frozenset[str]:
+    def require_namespace_collection(cls, value: Any) -> Any:
         if isinstance(value, str):
             raise ValueError("shared_identity_namespaces must be a collection")
-        try:
-            return frozenset(
-                _required_text(item, "identity namespace", 160) for item in value
-            )
-        except TypeError as exc:
-            raise ValueError("shared_identity_namespaces must be a collection") from exc
-
-    @field_validator("policy_id")
-    @classmethod
-    def validate_policy_id(cls, value: str | None) -> str | None:
-        return _optional_text(value, "policy_id", 120)
-
-    @field_validator("policy_version")
-    @classmethod
-    def validate_policy_version(cls, value: str | None) -> str | None:
-        return _optional_text(value, "policy_version", 80)
-
-    @field_validator("retention_policy_id")
-    @classmethod
-    def validate_retention_policy(cls, value: str | None) -> str | None:
-        return _optional_text(value, "retention_policy_id", 120)
-
-    @field_validator("sensitivity_class")
-    @classmethod
-    def validate_sensitivity(cls, value: str | None) -> str | None:
-        return _optional_text(value, "sensitivity_class", 80)
+        return value
 
     @model_validator(mode="after")
     def validate_decision(self) -> "SourceScopeDecision":
@@ -275,14 +202,14 @@ class SourceScopeDecision(BaseModel):
             ):
                 raise ValueError("quarantined decisions cannot expose scope or grants")
             return self
-        if (
-            self.scope is None
-            or self.visibility is None
-            or not self.policy_id
-            or not self.policy_version
-            or not self.retention_policy_id
-            or not self.sensitivity_class
-        ):
+        if not all((
+            self.scope,
+            self.visibility,
+            self.policy_id,
+            self.policy_version,
+            self.retention_policy_id,
+            self.sensitivity_class,
+        )):
             raise ValueError("authorized decisions require scope, policy and classifications")
         if not self.projection_allowed and self.shared_identity_namespaces:
             raise ValueError("disabled projection cannot expose identity namespaces")
@@ -330,26 +257,11 @@ class PublicEvidenceReference(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    source_id: str
+    source_id: SourceId
     source_scope: ScopeReference
     target_scope: ScopeReference
-    policy_id: str
-    policy_version: str
-
-    @field_validator("source_id")
-    @classmethod
-    def validate_source_id(cls, value: str) -> str:
-        return _required_text(value, "source_id", 100)
-
-    @field_validator("policy_id")
-    @classmethod
-    def validate_policy_id(cls, value: str) -> str:
-        return _required_text(value, "policy_id", 120)
-
-    @field_validator("policy_version")
-    @classmethod
-    def validate_policy_version(cls, value: str) -> str:
-        return _required_text(value, "policy_version", 80)
+    policy_id: PolicyId
+    policy_version: PolicyVersion
 
     @model_validator(mode="after")
     def validate_scopes(self) -> "PublicEvidenceReference":
@@ -373,34 +285,19 @@ class SourceScopePolicy(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    policy_id: str
-    policy_version: str
+    policy_id: PolicyId
+    policy_version: PolicyVersion
     sources: tuple[SourceScopeDefinition, ...]
-    global_scope_id: str | None
+    global_scope_id: ScopeId | None
     valid_from: datetime
     valid_until: datetime | None = None
     _sources_by_id: Mapping[str, tuple[SourceScopeDefinition, ...]] = PrivateAttr(
         default_factory=dict
     )
 
-    @field_validator("policy_id")
-    @classmethod
-    def validate_policy_id(cls, value: str) -> str:
-        return _required_text(value, "policy_id", 120)
-
-    @field_validator("policy_version")
-    @classmethod
-    def validate_policy_version(cls, value: str) -> str:
-        return _required_text(value, "policy_version", 80)
-
-    @field_validator("global_scope_id")
-    @classmethod
-    def validate_global_scope_id(cls, value: str | None) -> str | None:
-        return _optional_text(value, "global_scope_id", 200)
-
     @field_validator("valid_from", "valid_until")
     @classmethod
-    def validate_policy_timestamps(cls, value: datetime | None) -> datetime | None:
+    def require_aware_timestamps(cls, value: datetime | None) -> datetime | None:
         if value is not None and not _is_aware(value):
             raise ValueError("policy timestamps must be timezone-aware")
         return value
@@ -427,10 +324,9 @@ class SourceScopePolicy(BaseModel):
         context: TrustedScopeContext | None = None,
     ) -> SourceScopeDecision:
         """Classify a source without accepting scope or owner data from its payload."""
-        try:
-            source_id = _required_text(source_id, "source_id", 100)
-        except ValueError:
+        if not isinstance(source_id, str) or not source_id.strip() or len(source_id.strip()) > 100:
             return self._quarantine("invalid_source", ScopeDecisionReason.INVALID_SOURCE_ID)
+        source_id = source_id.strip()
         if not _is_aware(now):
             return self._quarantine(source_id, ScopeDecisionReason.INVALID_EVALUATION_TIME)
         instant = _utc(now)
