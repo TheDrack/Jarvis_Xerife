@@ -44,39 +44,31 @@ def _is_aware(value: object) -> bool:
     )
 
 
-def _canonical_value(value: object) -> object:
-    if isinstance(value, BaseModel):
-        value = value.model_dump(mode="python")
-    if isinstance(value, datetime):
-        if not _is_aware(value):
-            raise ValueError("snapshot timestamps must be timezone-aware")
-        return value.astimezone(timezone.utc).isoformat()
-    if isinstance(value, Mapping):
-        return {
-            str(key): _canonical_value(item)
-            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
-        }
-    if isinstance(value, (tuple, list)):
-        return [_canonical_value(item) for item in value]
-    if isinstance(value, (set, frozenset)):
-        items = [_canonical_value(item) for item in value]
-        return sorted(items, key=lambda item: json.dumps(item, sort_keys=True))
-    return to_jsonable_python(value, bytes_mode="base64")
-
-
 def canonical_observation_hash(observation: IntelligenceObservation) -> str:
-    """Hash the complete normalized source snapshot with timestamps canonicalized to UTC."""
+    """Hash semantic content, excluding volatile observation and collection times."""
     if not isinstance(observation, IntelligenceObservation):
         raise TypeError("observation must be an IntelligenceObservation")
-    payload = _canonical_value(observation.model_dump(mode="python"))
-    canonical = json.dumps(
-        payload,
+    semantic = observation.model_dump(mode="json")
+    semantic.pop("observed_at", None)
+    evidence = semantic.get("evidence")
+    if isinstance(evidence, dict):
+        semantic["evidence"] = {
+            key: value for key, value in evidence.items() if key != "collected_at"
+        }
+    elif isinstance(evidence, list):
+        semantic["evidence"] = [
+            {key: value for key, value in item.items() if key != "collected_at"}
+            if isinstance(item, dict) else item
+            for item in evidence
+        ]
+    encoded = json.dumps(
+        semantic,
+        ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
-        ensure_ascii=False,
         allow_nan=False,
-    )
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 class WorldModelWrite(BaseModel):
@@ -143,6 +135,9 @@ class WorldModelWrite(BaseModel):
             "observation_id": self.source_snapshot.observation_id,
             "entity_type": self.source_snapshot.entity_type,
             "entity_id": self.source_snapshot.entity_id,
+            "observed_at": self.source_snapshot.observed_at.astimezone(
+                timezone.utc
+            ).isoformat(),
         }
         canonical = json.dumps(intent, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
