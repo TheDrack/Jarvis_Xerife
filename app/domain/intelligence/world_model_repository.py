@@ -6,6 +6,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from enum import Enum
+from collections.abc import Mapping
 from typing import Annotated
 
 from pydantic import (
@@ -18,6 +19,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_core import to_jsonable_python
 
 from app.domain.intelligence.contracts import IntelligenceObservation
 from app.domain.intelligence.source_scope_policy import (
@@ -43,18 +45,23 @@ def _is_aware(value: object) -> bool:
 
 
 def _canonical_value(value: object) -> object:
+    if isinstance(value, BaseModel):
+        value = value.model_dump(mode="python")
     if isinstance(value, datetime):
         if not _is_aware(value):
             raise ValueError("snapshot timestamps must be timezone-aware")
         return value.astimezone(timezone.utc).isoformat()
-    if isinstance(value, dict):
+    if isinstance(value, Mapping):
         return {
             str(key): _canonical_value(item)
             for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
         }
     if isinstance(value, (tuple, list)):
         return [_canonical_value(item) for item in value]
-    return value
+    if isinstance(value, (set, frozenset)):
+        items = [_canonical_value(item) for item in value]
+        return sorted(items, key=lambda item: json.dumps(item, sort_keys=True))
+    return to_jsonable_python(value, bytes_mode="base64")
 
 
 def canonical_observation_hash(observation: IntelligenceObservation) -> str:
