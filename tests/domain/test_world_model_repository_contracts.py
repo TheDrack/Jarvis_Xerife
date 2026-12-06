@@ -4,6 +4,7 @@ from hashlib import sha256
 import pytest
 from pydantic import ValidationError
 
+from app.application.ports.world_model_repository import WorldModelRepository
 from app.domain.intelligence.contracts import IntelligenceEvidence, IntelligenceObservation
 from app.domain.intelligence.source_scope_policy import (
     ScopeClass,
@@ -526,3 +527,85 @@ def test_promotion_result_version_conflict_reports_current_version():
     )
 
     assert result.current_projector_version == "v3"
+
+
+
+def test_snapshot_page_rejects_another_entity_inside_the_same_scope():
+    first = record_for(
+        observation(entity_id="aircraft-01"),
+        decision(),
+        record_id="record-01",
+    )
+    second = record_for(
+        observation(entity_id="aircraft-02"),
+        decision(),
+        record_id="record-02",
+    )
+
+    with pytest.raises(ValidationError, match="another entity"):
+        WorldModelSnapshotPage(
+            scope=first.write.scope_decision.scope,
+            entity_id=first.write.projection.entity_id,
+            records=(first, second),
+            next_cursor=None,
+            has_more=False,
+        )
+
+
+def test_append_result_inserted_requires_the_durable_record():
+    scope = ScopeReference(scope_class=ScopeClass.USER, scope_id="user_opaque_01")
+
+    with pytest.raises(ValidationError, match="require the stored record"):
+        WorldModelAppendResult(
+            status=WorldModelAppendStatus.INSERTED,
+            scope=scope,
+            idempotency_key=sha256(b"missing-record").hexdigest(),
+            record=None,
+        )
+
+
+def test_projection_promotion_rejects_source_mismatch():
+    scope_decision = decision(source_id="radar-a")
+    other_snapshot = observation(source_id="radar-b")
+    replacement = projection(other_snapshot, scope_decision, projector_version="v2")
+
+    with pytest.raises(ValidationError, match="another source"):
+        WorldModelPromotionCommand(
+            scope_decision=scope_decision,
+            expected_projector_version="v1",
+            replacement=replacement,
+        )
+
+
+def test_promotion_result_rejects_version_different_from_active_projection():
+    active = projection(
+        observation(),
+        decision(),
+        projector_version="v2",
+    )
+
+    with pytest.raises(ValidationError, match="match the active projection"):
+        WorldModelPromotionResult(
+            status=WorldModelPromotionStatus.PROMOTED,
+            current_projector_version="v3",
+            active_projection=active,
+        )
+
+
+def test_repository_port_exposes_scoped_append_replay_read_and_cas_only():
+    required = {
+        "append_snapshot",
+        "get_snapshot_by_idempotency_key",
+        "list_snapshots",
+        "get_active_projection",
+        "promote_projection",
+    }
+    methods = {
+        name
+        for name, value in WorldModelRepository.__dict__.items()
+        if callable(value) and not name.startswith("_")
+    }
+
+    assert required <= methods
+    assert "delete" not in methods
+    assert "update" not in methods
