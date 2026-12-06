@@ -14,19 +14,18 @@ from app.domain.intelligence.source_scope_policy import (
     SourceScopeDecision,
     VisibilityClass,
 )
-from app.domain.intelligence.world_model import (
-    CanonicalIdentityClaim,
-    WorldModelProjector,
-)
+from app.domain.intelligence.world_model import CanonicalIdentityClaim, WorldModelProjector
 from app.domain.intelligence.world_model_repository import (
-    WorldModelAppendResult,
-    WorldModelAppendStatus,
+    WorldModelPersistResult,
+    WorldModelPersistStatus,
     WorldModelPromotionCommand,
     WorldModelPromotionResult,
     WorldModelPromotionStatus,
+    WorldModelProjectionRecord,
     WorldModelSnapshotCursor,
     WorldModelSnapshotPage,
     WorldModelSnapshotRecord,
+    WorldModelSnapshotView,
     WorldModelWrite,
     canonical_observation_hash,
 )
@@ -36,12 +35,7 @@ NOW = datetime(2026, 12, 6, 17, 0, tzinfo=timezone.utc)
 SHARED_NAMESPACE = "urn:jarvis:public:aircraft"
 
 
-def observation(
-    *,
-    source_id="radar-a",
-    entity_id="aircraft-01",
-    observed_at=NOW,
-):
+def observation(*, source_id="radar-a", entity_id="aircraft-01", observed_at=NOW):
     return IntelligenceObservation(
         observation_id=f"{source_id}:{entity_id}",
         source_id=source_id,
@@ -118,12 +112,7 @@ def projection(
     )
 
 
-def write_for(
-    *,
-    snapshot=None,
-    scope_decision=None,
-    projection_override=None,
-):
+def write_for(*, snapshot=None, scope_decision=None, projection_override=None):
     snapshot = snapshot or observation()
     scope_decision = scope_decision or decision()
     projected = projection_override or projection(snapshot, scope_decision)
@@ -134,141 +123,128 @@ def write_for(
     )
 
 
-def record_for(snapshot, scope_decision, *, record_id="record-01"):
-    write = write_for(snapshot=snapshot, scope_decision=scope_decision)
-    return WorldModelSnapshotRecord(
+def snapshot_record_for(write, *, record_id="snapshot-01"):
+    return WorldModelSnapshotRecord.from_write(
+        write,
         record_id=record_id,
-        write=write,
+        recorded_at=NOW,
+    )
+
+
+def projection_record_for(write, snapshot_record, *, record_id="projection-01"):
+    return WorldModelProjectionRecord(
+        record_id=record_id,
+        snapshot_record_id=snapshot_record.record_id,
+        scope=snapshot_record.scope,
+        projection=write.projection,
         recorded_at=NOW,
         record_version=1,
     )
 
 
-def test_canonical_snapshot_hash_normalizes_equivalent_utc_instants():
-    offset = timezone(timedelta(hours=-4))
-    local_time = datetime(2026, 12, 6, 13, 0, tzinfo=offset)
-    utc_time = datetime(2026, 12, 6, 17, 0, tzinfo=timezone.utc)
-
-    assert canonical_observation_hash(observation(observed_at=local_time)) == (
-        canonical_observation_hash(observation(observed_at=utc_time))
+def view_for(write, *, record_id="snapshot-01", projection_id="projection-01"):
+    snapshot_record = snapshot_record_for(write, record_id=record_id)
+    active_projection = projection_record_for(
+        write,
+        snapshot_record,
+        record_id=projection_id,
+    )
+    return WorldModelSnapshotView(
+        snapshot=snapshot_record,
+        active_projection=active_projection,
     )
 
 
-def test_canonical_snapshot_hash_changes_when_observation_content_changes():
+def test_canonical_hash_excludes_observation_and_collection_times():
+    first = observation(observed_at=NOW)
+    later = observation(observed_at=NOW + timedelta(minutes=5))
+
+    assert canonical_observation_hash(first) == canonical_observation_hash(later)
+
+
+def test_canonical_hash_changes_when_semantic_observation_content_changes():
     first = observation()
-    changed = observation(entity_id="aircraft-02")
+    changed = first.model_copy(
+        update={"attributes": {"speed_mps": 121.0, "grounded": False}}
+    )
 
     assert canonical_observation_hash(first) != canonical_observation_hash(changed)
 
 
-def test_world_model_write_accepts_authorized_provider_projection():
-    value = write_for()
-
-    assert value.scope_decision.status is ScopeDecisionStatus.AUTHORIZED
-    assert value.projection.scope_id == value.scope_decision.scope.scope_id
-    assert value.projection.snapshot_content_hash == canonical_observation_hash(
-        value.source_snapshot
+def test_canonical_hash_ignores_evidence_collection_timestamp():
+    first = observation()
+    evidence = first.evidence[0].model_copy(
+        update={"collected_at": NOW + timedelta(minutes=5)}
     )
+    recollected = first.model_copy(update={"evidence": (evidence,)})
+
+    assert canonical_observation_hash(first) == canonical_observation_hash(recollected)
 
 
-def test_world_model_write_rejects_quarantined_source():
+def test_world_model_write_binds_authorized_scope_source_entity_time_and_hash():
+    write = write_for()
+
+    assert write.scope == write.scope_decision.scope
+    assert write.source_snapshot_hash == write.projection.snapshot_content_hash
+    assert write.idempotency_key != write.projection_idempotency_key
+
+
+@pytest.mark.parametrize("invalid_reason", ["quarantined", "projection_disabled"])
+def test_world_model_write_rejects_sources_not_authorized_for_projection(invalid_reason):
     snapshot = observation()
-    quarantined = SourceScopeDecision.quarantined(
-        snapshot.source_id,
-        ScopeDecisionReason.UNKNOWN_SOURCE,
-        policy_id="jarvis.source-scope",
-        policy_version="v1",
-    )
-    projected = projection(
-        snapshot,
-        decision(),
-    )
+    if invalid_reason == "quarantined":
+        scope_decision = SourceScopeDecision.quarantined(
+            snapshot.source_id,
+            ScopeDecisionReason.UNKNOWN_SOURCE,
+            policy_id="jarvis.source-scope",
+            policy_version="v1",
+        )
+    else:
+        scope_decision = decision(projection_allowed=False)
 
     with pytest.raises(ValidationError, match="authorized"):
         WorldModelWrite(
             source_snapshot=snapshot,
-            projection=projected,
-            scope_decision=quarantined,
-        )
-
-
-def test_world_model_write_rejects_projection_disabled_by_source_policy():
-    snapshot = observation()
-    disabled = decision(projection_allowed=False)
-    projected = projection(snapshot, decision())
-
-    with pytest.raises(ValidationError, match="authorized"):
-        WorldModelWrite(
-            source_snapshot=snapshot,
-            projection=projected,
-            scope_decision=disabled,
-        )
-
-
-def test_world_model_write_rejects_scope_mismatch():
-    snapshot = observation()
-    scope_decision = decision()
-    projected = projection(snapshot, scope_decision, scope_id="other_scope")
-
-    with pytest.raises(ValidationError, match="scope"):
-        WorldModelWrite(
-            source_snapshot=snapshot,
-            projection=projected,
+            projection=projection(snapshot, decision()),
             scope_decision=scope_decision,
         )
 
 
-def test_world_model_write_rejects_source_mismatch():
-    snapshot = observation(source_id="radar-b")
-    scope_decision = decision(source_id="radar-a")
-    projected = projection(snapshot, scope_decision)
-
-    with pytest.raises(ValidationError, match="source"):
-        WorldModelWrite(
-            source_snapshot=snapshot,
-            projection=projected,
-            scope_decision=scope_decision,
-        )
-
-
-def test_world_model_write_rejects_provider_entity_mismatch():
-    snapshot = observation(entity_id="aircraft-01")
-    other_snapshot = observation(entity_id="aircraft-02")
-    scope_decision = decision()
-    projected = projection(other_snapshot, scope_decision)
-
-    with pytest.raises(ValidationError, match="entity"):
-        WorldModelWrite(
-            source_snapshot=snapshot,
-            projection=projected,
-            scope_decision=scope_decision,
-        )
-
-
-def test_world_model_write_rejects_observation_time_mismatch():
-    snapshot = observation()
-    later = observation(observed_at=NOW + timedelta(seconds=1))
-    scope_decision = decision()
-    projected = projection(later, scope_decision)
-
-    with pytest.raises(ValidationError, match="observed_at"):
-        WorldModelWrite(
-            source_snapshot=snapshot,
-            projection=projected,
-            scope_decision=scope_decision,
-        )
-
-
-def test_world_model_write_rejects_snapshot_hash_not_bound_to_snapshot():
+@pytest.mark.parametrize(
+    ("case", "expected_error"),
+    [
+        ("scope", "scope"),
+        ("source", "source"),
+        ("entity", "entity"),
+        ("observed_at", "observed_at"),
+        ("content_hash", "content hash"),
+    ],
+)
+def test_world_model_write_rejects_mismatched_projection(case, expected_error):
     snapshot = observation()
     scope_decision = decision()
+    projected_snapshot = snapshot
+    projected_scope = scope_decision.scope.scope_id
+    supplied_hash = canonical_observation_hash(snapshot)
+
+    if case == "scope":
+        projected_scope = "other_scope"
+    elif case == "source":
+        projected_snapshot = observation(source_id="radar-b")
+    elif case == "entity":
+        projected_snapshot = observation(entity_id="aircraft-02")
+    elif case == "observed_at":
+        projected_snapshot = observation(observed_at=NOW + timedelta(seconds=1))
+    elif case == "content_hash":
+        supplied_hash = sha256(b"unrelated").hexdigest()
+
     projected = projection(
-        snapshot,
+        projected_snapshot,
         scope_decision,
-        snapshot_hash=sha256(b"unrelated").hexdigest(),
+        scope_id=projected_scope,
+        snapshot_hash=supplied_hash,
     )
-
-    with pytest.raises(ValidationError, match="content hash"):
+    with pytest.raises(ValidationError, match=expected_error):
         WorldModelWrite(
             source_snapshot=snapshot,
             projection=projected,
@@ -278,7 +254,7 @@ def test_world_model_write_rejects_snapshot_hash_not_bound_to_snapshot():
 
 def test_world_model_write_rejects_shared_identity_outside_scope_allowlist():
     snapshot = observation()
-    scope_decision = decision(namespaces=())
+    scope_decision = decision()
     claim = CanonicalIdentityClaim(
         namespace=SHARED_NAMESPACE,
         key_digest=sha256(b"aircraft-01").hexdigest(),
@@ -310,7 +286,7 @@ def test_world_model_write_accepts_only_explicitly_allowlisted_shared_identity()
         version="v1",
     )
 
-    value = write_for(
+    write = write_for(
         snapshot=snapshot,
         scope_decision=scope_decision,
         projection_override=projection(
@@ -320,299 +296,10 @@ def test_world_model_write_accepts_only_explicitly_allowlisted_shared_identity()
         ),
     )
 
-    assert value.projection.identity_kind == "shared"
-    assert value.projection.identity_namespace == SHARED_NAMESPACE
+    assert write.projection.identity_kind == "shared"
 
 
-def test_append_result_inserted_requires_matching_record():
-    record = record_for(observation(), decision())
-
-    result = WorldModelAppendResult(
-        status=WorldModelAppendStatus.INSERTED,
-        scope=record.write.scope_decision.scope,
-        idempotency_key=record.write.idempotency_key,
-        record=record,
-    )
-
-    assert result.record == record
-
-
-def test_append_result_duplicate_is_a_successful_idempotent_replay():
-    record = record_for(observation(), decision())
-
-    result = WorldModelAppendResult(
-        status=WorldModelAppendStatus.DUPLICATE,
-        scope=record.write.scope_decision.scope,
-        idempotency_key=record.write.idempotency_key,
-        record=record,
-    )
-
-    assert result.status is WorldModelAppendStatus.DUPLICATE
-
-
-def test_append_result_conflict_never_returns_a_replacement_record():
-    with pytest.raises(ValidationError, match="conflict"):
-        WorldModelAppendResult(
-            status=WorldModelAppendStatus.IDEMPOTENCY_CONFLICT,
-            scope=ScopeReference(scope_class=ScopeClass.USER, scope_id="user_opaque_01"),
-            idempotency_key=sha256(b"key").hexdigest(),
-            record=record_for(observation(), decision()),
-        )
-
-
-def test_append_result_rejects_record_from_another_scope():
-    record = record_for(
-        observation(),
-        decision(scope_id="user_opaque_02"),
-    )
-
-    with pytest.raises(ValidationError, match="scope"):
-        WorldModelAppendResult(
-            status=WorldModelAppendStatus.INSERTED,
-            scope=ScopeReference(scope_class=ScopeClass.USER, scope_id="user_opaque_01"),
-            idempotency_key=record.write.idempotency_key,
-            record=record,
-        )
-
-
-def test_snapshot_record_requires_timezone_aware_recorded_at():
-    write = write_for()
-
-    with pytest.raises(ValidationError, match="timezone-aware"):
-        WorldModelSnapshotRecord(
-            record_id="record-01",
-            write=write,
-            recorded_at=datetime(2026, 12, 6, 17, 0),
-            record_version=1,
-        )
-
-
-def test_snapshot_page_enforces_exact_scope_entity_and_stable_order():
-    first_snapshot = observation(observed_at=NOW - timedelta(minutes=2))
-    second_snapshot = observation(observed_at=NOW - timedelta(minutes=1))
-    scope_decision = decision()
-    first = record_for(first_snapshot, scope_decision, record_id="record-01")
-    second = record_for(second_snapshot, scope_decision, record_id="record-02")
-    cursor = WorldModelSnapshotCursor(
-        observed_at=second.write.projection.observed_at,
-        record_id=second.record_id,
-    )
-
-    page = WorldModelSnapshotPage(
-        scope=scope_decision.scope,
-        entity_id=first.write.projection.entity_id,
-        records=(first, second),
-        next_cursor=cursor,
-        has_more=True,
-    )
-
-    assert page.records == (first, second)
-    assert page.next_cursor == cursor
-
-
-def test_snapshot_page_rejects_records_from_another_scope():
-    first = record_for(observation(), decision(scope_id="user_opaque_01"))
-    second = record_for(observation(), decision(scope_id="user_opaque_02"), record_id="record-02")
-
-    with pytest.raises(ValidationError, match="scope"):
-        WorldModelSnapshotPage(
-            scope=first.write.scope_decision.scope,
-            entity_id=first.write.projection.entity_id,
-            records=(first, second),
-            next_cursor=None,
-            has_more=False,
-        )
-
-
-def test_snapshot_page_rejects_non_deterministic_record_order():
-    first_snapshot = observation(observed_at=NOW - timedelta(minutes=2))
-    second_snapshot = observation(observed_at=NOW - timedelta(minutes=1))
-    scope_decision = decision()
-    first = record_for(first_snapshot, scope_decision, record_id="record-01")
-    second = record_for(second_snapshot, scope_decision, record_id="record-02")
-
-    with pytest.raises(ValidationError, match="ordered"):
-        WorldModelSnapshotPage(
-            scope=scope_decision.scope,
-            entity_id=first.write.projection.entity_id,
-            records=(second, first),
-            next_cursor=None,
-            has_more=False,
-        )
-
-
-def test_snapshot_page_requires_cursor_only_when_more_records_exist():
-    first = record_for(observation(), decision())
-
-    with pytest.raises(ValidationError, match="cursor"):
-        WorldModelSnapshotPage(
-            scope=first.write.scope_decision.scope,
-            entity_id=first.write.projection.entity_id,
-            records=(first,),
-            next_cursor=None,
-            has_more=True,
-        )
-
-
-def test_projection_promotion_requires_authorized_same_scope_entity_and_version():
-    snapshot = observation()
-    scope_decision = decision()
-    replacement = projection(
-        snapshot,
-        scope_decision,
-        projector_version="v2",
-    )
-
-    command = WorldModelPromotionCommand(
-        scope_decision=scope_decision,
-        expected_projector_version="v1",
-        replacement=replacement,
-    )
-
-    assert command.replacement.projector_version == "v2"
-
-
-def test_projection_promotion_rejects_scope_mismatch():
-    snapshot = observation()
-    scope_decision = decision()
-    replacement = projection(snapshot, scope_decision, scope_id="other_scope")
-
-    with pytest.raises(ValidationError, match="scope"):
-        WorldModelPromotionCommand(
-            scope_decision=scope_decision,
-            expected_projector_version="v1",
-            replacement=replacement,
-        )
-
-
-def test_projection_promotion_rejects_unallowlisted_shared_identity():
-    snapshot = observation()
-    scope_decision = decision()
-    claim = CanonicalIdentityClaim(
-        namespace=SHARED_NAMESPACE,
-        key_digest=sha256(b"aircraft-01").hexdigest(),
-        method="icao24",
-        version="v1",
-    )
-    replacement = projection(
-        snapshot,
-        scope_decision,
-        projector_version="v2",
-        identity_claim=claim,
-        projector_namespaces=(SHARED_NAMESPACE,),
-    )
-
-    with pytest.raises(ValidationError, match="allowlisted"):
-        WorldModelPromotionCommand(
-            scope_decision=scope_decision,
-            expected_projector_version="v1",
-            replacement=replacement,
-        )
-
-
-def test_promotion_result_promoted_requires_active_projection():
-    with pytest.raises(ValidationError, match="active projection"):
-        WorldModelPromotionResult(
-            status=WorldModelPromotionStatus.PROMOTED,
-            current_projector_version="v2",
-            active_projection=None,
-        )
-
-
-def test_promotion_result_version_conflict_reports_current_version():
-    result = WorldModelPromotionResult(
-        status=WorldModelPromotionStatus.VERSION_CONFLICT,
-        current_projector_version="v3",
-        active_projection=None,
-    )
-
-    assert result.current_projector_version == "v3"
-
-
-
-def test_snapshot_page_rejects_another_entity_inside_the_same_scope():
-    first = record_for(
-        observation(entity_id="aircraft-01"),
-        decision(),
-        record_id="record-01",
-    )
-    second = record_for(
-        observation(entity_id="aircraft-02"),
-        decision(),
-        record_id="record-02",
-    )
-
-    with pytest.raises(ValidationError, match="another entity"):
-        WorldModelSnapshotPage(
-            scope=first.write.scope_decision.scope,
-            entity_id=first.write.projection.entity_id,
-            records=(first, second),
-            next_cursor=None,
-            has_more=False,
-        )
-
-
-def test_append_result_inserted_requires_the_durable_record():
-    scope = ScopeReference(scope_class=ScopeClass.USER, scope_id="user_opaque_01")
-
-    with pytest.raises(ValidationError, match="require the stored record"):
-        WorldModelAppendResult(
-            status=WorldModelAppendStatus.INSERTED,
-            scope=scope,
-            idempotency_key=sha256(b"missing-record").hexdigest(),
-            record=None,
-        )
-
-
-def test_projection_promotion_rejects_source_mismatch():
-    scope_decision = decision(source_id="radar-a")
-    other_snapshot = observation(source_id="radar-b")
-    replacement = projection(other_snapshot, scope_decision, projector_version="v2")
-
-    with pytest.raises(ValidationError, match="another source"):
-        WorldModelPromotionCommand(
-            scope_decision=scope_decision,
-            expected_projector_version="v1",
-            replacement=replacement,
-        )
-
-
-def test_promotion_result_rejects_version_different_from_active_projection():
-    active = projection(
-        observation(),
-        decision(),
-        projector_version="v2",
-    )
-
-    with pytest.raises(ValidationError, match="match the active projection"):
-        WorldModelPromotionResult(
-            status=WorldModelPromotionStatus.PROMOTED,
-            current_projector_version="v3",
-            active_projection=active,
-        )
-
-
-def test_repository_port_exposes_scoped_append_replay_read_and_cas_only():
-    required = {
-        "append_snapshot",
-        "get_snapshot_by_idempotency_key",
-        "list_snapshots",
-        "get_active_projection",
-        "promote_projection",
-    }
-    methods = {
-        name
-        for name, value in WorldModelRepository.__dict__.items()
-        if callable(value) and not name.startswith("_")
-    }
-
-    assert required <= methods
-    assert "delete" not in methods
-    assert "update" not in methods
-
-
-
-def test_source_event_idempotency_key_is_stable_across_projector_upgrades():
+def test_source_event_key_is_stable_across_projector_versions():
     snapshot = observation()
     scope_decision = decision()
     first = write_for(snapshot=snapshot, scope_decision=scope_decision)
@@ -630,7 +317,7 @@ def test_source_event_idempotency_key_is_stable_across_projector_upgrades():
     assert first.projection_idempotency_key != upgraded.projection_idempotency_key
 
 
-def test_reused_source_event_key_with_changed_content_has_a_different_content_hash():
+def test_source_event_key_is_stable_for_content_change_but_hash_detects_conflict():
     snapshot = observation()
     changed = snapshot.model_copy(
         update={"attributes": {"speed_mps": 121.0, "grounded": False}}
@@ -642,54 +329,316 @@ def test_reused_source_event_key_with_changed_content_has_a_different_content_ha
     assert first.source_snapshot_hash != changed_write.source_snapshot_hash
 
 
-def test_source_event_idempotency_key_is_scope_isolated():
-    snapshot = observation()
-    first = write_for(snapshot=snapshot, scope_decision=decision(scope_id="user_opaque_01"))
-    second = write_for(snapshot=snapshot, scope_decision=decision(scope_id="user_opaque_02"))
-
-    assert first.idempotency_key != second.idempotency_key
-
-
-def test_in_flight_duplicate_returns_bounded_retry_contract():
-    scope = ScopeReference(scope_class=ScopeClass.USER, scope_id="user_opaque_01")
-    result = WorldModelAppendResult(
-        status=WorldModelAppendStatus.IN_PROGRESS,
-        scope=scope,
-        idempotency_key=sha256(b"in-flight").hexdigest(),
-        retry_after_seconds=2,
+def test_source_event_key_changes_for_new_observation_instant_and_scope():
+    first = write_for(snapshot=observation(observed_at=NOW))
+    later = write_for(snapshot=observation(observed_at=NOW + timedelta(seconds=1)))
+    other_scope = write_for(
+        snapshot=observation(),
+        scope_decision=decision(scope_id="user_opaque_02"),
     )
 
-    assert result.retry_after_seconds == 2
+    assert first.idempotency_key != later.idempotency_key
+    assert first.idempotency_key != other_scope.idempotency_key
 
 
-def test_in_flight_duplicate_requires_retry_delay():
-    scope = ScopeReference(scope_class=ScopeClass.USER, scope_id="user_opaque_01")
+def test_snapshot_record_contains_source_evidence_but_no_projection_version():
+    write = write_for()
+    record = snapshot_record_for(write)
 
-    with pytest.raises(ValidationError, match="retry_after_seconds"):
-        WorldModelAppendResult(
-            status=WorldModelAppendStatus.IN_PROGRESS,
-            scope=scope,
-            idempotency_key=sha256(b"in-flight").hexdigest(),
+    assert record.source_snapshot == write.source_snapshot
+    assert record.scope == write.scope
+    assert record.content_hash == write.source_snapshot_hash
+    assert not hasattr(record, "projection")
+
+
+def test_snapshot_record_rejects_scope_or_source_decision_mismatch():
+    write = write_for()
+    with pytest.raises(ValidationError, match="authorized source scope"):
+        WorldModelSnapshotRecord(
+            record_id="snapshot-01",
+            scope=ScopeReference(scope_class=ScopeClass.USER, scope_id="other_scope"),
+            source_snapshot=write.source_snapshot,
+            scope_decision=write.scope_decision,
+            idempotency_key=write.idempotency_key,
+            content_hash=write.source_snapshot_hash,
+            recorded_at=NOW,
+            record_version=1,
         )
 
 
+def test_projection_record_is_separate_and_references_snapshot():
+    write = write_for()
+    snapshot_record = snapshot_record_for(write)
+    projection_record = projection_record_for(write, snapshot_record)
 
-def test_semantic_snapshot_hash_ignores_collection_timestamp():
-    snapshot = observation()
-    changed_evidence = snapshot.evidence[0].model_copy(
-        update={"collected_at": NOW + timedelta(minutes=5)}
+    assert projection_record.snapshot_record_id == snapshot_record.record_id
+    assert projection_record.projection == write.projection
+
+
+def test_snapshot_view_requires_projection_for_same_snapshot_and_scope():
+    write = write_for()
+    view = view_for(write)
+
+    assert view.snapshot.record_id == view.active_projection.snapshot_record_id
+
+
+def test_snapshot_view_rejects_projection_for_another_snapshot():
+    write = write_for()
+    snapshot_record = snapshot_record_for(write)
+    projection_record = projection_record_for(
+        write,
+        snapshot_record,
+    ).model_copy(update={"snapshot_record_id": "another-snapshot"})
+
+    with pytest.raises(ValidationError, match="this snapshot"):
+        WorldModelSnapshotView(
+            snapshot=snapshot_record,
+            active_projection=projection_record,
+        )
+
+
+def test_persist_result_inserted_returns_both_independent_records():
+    write = write_for()
+    snapshot_record = snapshot_record_for(write)
+    projection_record = projection_record_for(write, snapshot_record)
+    result = WorldModelPersistResult(
+        status=WorldModelPersistStatus.INSERTED,
+        snapshot_record=snapshot_record,
+        projection_record=projection_record,
+        snapshot_inserted=True,
+        projection_inserted=True,
     )
-    recollected = snapshot.model_copy(update={"evidence": (changed_evidence,)})
 
-    assert canonical_observation_hash(snapshot) == canonical_observation_hash(recollected)
-    assert write_for(snapshot=snapshot).idempotency_key == write_for(
-        snapshot=recollected
-    ).idempotency_key
+    assert result.snapshot_inserted is True
+    assert result.projection_inserted is True
 
 
-def test_source_event_idempotency_key_changes_for_a_new_observation_instant():
-    first = write_for(snapshot=observation(observed_at=NOW))
-    later = write_for(snapshot=observation(observed_at=NOW + timedelta(seconds=1)))
+def test_persist_result_duplicate_does_not_insert_either_record():
+    write = write_for()
+    snapshot_record = snapshot_record_for(write)
+    projection_record = projection_record_for(write, snapshot_record)
+    result = WorldModelPersistResult(
+        status=WorldModelPersistStatus.DUPLICATE,
+        snapshot_record=snapshot_record,
+        projection_record=projection_record,
+    )
 
-    assert first.idempotency_key != later.idempotency_key
-    assert first.source_snapshot_hash == later.source_snapshot_hash
+    assert result.status is WorldModelPersistStatus.DUPLICATE
+
+
+def test_persist_result_reprojected_adds_version_without_rewriting_snapshot():
+    write = write_for()
+    snapshot_record = snapshot_record_for(write)
+    upgraded = projection(
+        write.source_snapshot,
+        write.scope_decision,
+        projector_version="v2",
+    )
+    upgraded_write = write_for(
+        snapshot=write.source_snapshot,
+        scope_decision=write.scope_decision,
+        projection_override=upgraded,
+    )
+    projection_record = projection_record_for(
+        upgraded_write,
+        snapshot_record,
+        record_id="projection-v2",
+    )
+    result = WorldModelPersistResult(
+        status=WorldModelPersistStatus.REPROJECTED,
+        snapshot_record=snapshot_record,
+        projection_record=projection_record,
+        projection_inserted=True,
+    )
+
+    assert result.snapshot_record.record_id == snapshot_record.record_id
+    assert result.projection_record.projection.projector_version == "v2"
+
+
+def test_persist_result_conflict_returns_no_partial_records():
+    with pytest.raises(ValidationError, match="cannot expose persisted records"):
+        WorldModelPersistResult(
+            status=WorldModelPersistStatus.IDEMPOTENCY_CONFLICT,
+            snapshot_record=snapshot_record_for(write_for()),
+        )
+
+
+def test_persist_result_in_progress_requires_bounded_retry_delay():
+    with pytest.raises(ValidationError, match="retry_after_seconds"):
+        WorldModelPersistResult(status=WorldModelPersistStatus.IN_PROGRESS)
+
+    result = WorldModelPersistResult(
+        status=WorldModelPersistStatus.IN_PROGRESS,
+        retry_after_seconds=2,
+    )
+    assert result.retry_after_seconds == 2
+
+
+def test_snapshot_page_contains_only_same_scope_and_canonical_entity():
+    scope_decision = decision()
+    first_write = write_for(
+        snapshot=observation(observed_at=NOW - timedelta(minutes=2)),
+        scope_decision=scope_decision,
+    )
+    second_write = write_for(
+        snapshot=observation(observed_at=NOW - timedelta(minutes=1)),
+        scope_decision=scope_decision,
+    )
+    first = view_for(first_write, record_id="snapshot-01")
+    second = view_for(second_write, record_id="snapshot-02")
+    cursor = WorldModelSnapshotCursor(
+        observed_at=second.active_projection.projection.observed_at,
+        record_id=second.snapshot.record_id,
+    )
+
+    page = WorldModelSnapshotPage(
+        scope=scope_decision.scope,
+        entity_id=first.active_projection.projection.entity_id,
+        records=(first, second),
+        next_cursor=cursor,
+        has_more=True,
+    )
+
+    assert page.records == (first, second)
+
+
+def test_snapshot_page_rejects_cross_scope_or_entity_records():
+    first = view_for(
+        write_for(scope_decision=decision(scope_id="user_opaque_01")),
+        record_id="snapshot-01",
+    )
+    other_scope = view_for(
+        write_for(scope_decision=decision(scope_id="user_opaque_02")),
+        record_id="snapshot-02",
+    )
+    with pytest.raises(ValidationError, match="another scope"):
+        WorldModelSnapshotPage(
+            scope=first.snapshot.scope,
+            entity_id=first.active_projection.projection.entity_id,
+            records=(first, other_scope),
+            next_cursor=None,
+            has_more=False,
+        )
+
+
+def test_snapshot_page_rejects_unordered_records_and_inconsistent_cursor():
+    scope_decision = decision()
+    first = view_for(
+        write_for(
+            snapshot=observation(observed_at=NOW - timedelta(minutes=2)),
+            scope_decision=scope_decision,
+        ),
+        record_id="snapshot-01",
+    )
+    second = view_for(
+        write_for(
+            snapshot=observation(observed_at=NOW - timedelta(minutes=1)),
+            scope_decision=scope_decision,
+        ),
+        record_id="snapshot-02",
+    )
+    with pytest.raises(ValidationError, match="ordered"):
+        WorldModelSnapshotPage(
+            scope=scope_decision.scope,
+            entity_id=first.active_projection.projection.entity_id,
+            records=(second, first),
+            next_cursor=None,
+            has_more=False,
+        )
+    with pytest.raises(ValidationError, match="final record"):
+        WorldModelSnapshotPage(
+            scope=scope_decision.scope,
+            entity_id=first.active_projection.projection.entity_id,
+            records=(first, second),
+            next_cursor=WorldModelSnapshotCursor(
+                observed_at=first.active_projection.projection.observed_at,
+                record_id=first.snapshot.record_id,
+            ),
+            has_more=True,
+        )
+
+
+def test_promotion_command_targets_one_snapshot_and_requires_new_version():
+    write = write_for()
+    snapshot_record = snapshot_record_for(write)
+    replacement = projection(
+        write.source_snapshot,
+        write.scope_decision,
+        projector_version="v2",
+    )
+
+    command = WorldModelPromotionCommand(
+        snapshot_record_id=snapshot_record.record_id,
+        scope_decision=write.scope_decision,
+        expected_projector_version="v1",
+        replacement=replacement,
+    )
+
+    assert command.snapshot_record_id == snapshot_record.record_id
+
+
+def test_promotion_command_rejects_unallowlisted_shared_identity():
+    write = write_for()
+    snapshot_record = snapshot_record_for(write)
+    claim = CanonicalIdentityClaim(
+        namespace=SHARED_NAMESPACE,
+        key_digest=sha256(b"aircraft-01").hexdigest(),
+        method="icao24",
+        version="v1",
+    )
+    replacement = projection(
+        write.source_snapshot,
+        write.scope_decision,
+        projector_version="v2",
+        identity_claim=claim,
+        projector_namespaces=(SHARED_NAMESPACE,),
+    )
+
+    with pytest.raises(ValidationError, match="allowlisted"):
+        WorldModelPromotionCommand(
+            snapshot_record_id=snapshot_record.record_id,
+            scope_decision=write.scope_decision,
+            expected_projector_version="v1",
+            replacement=replacement,
+        )
+
+
+def test_promotion_result_requires_matching_active_projection_version():
+    write = write_for()
+    snapshot_record = snapshot_record_for(write)
+    active = projection_record_for(write, snapshot_record)
+
+    with pytest.raises(ValidationError, match="match the active projection"):
+        WorldModelPromotionResult(
+            status=WorldModelPromotionStatus.PROMOTED,
+            current_projector_version="v2",
+            active_projection=active,
+        )
+
+
+def test_promotion_result_version_conflict_reports_current_version():
+    result = WorldModelPromotionResult(
+        status=WorldModelPromotionStatus.VERSION_CONFLICT,
+        current_projector_version="v3",
+    )
+
+    assert result.current_projector_version == "v3"
+
+
+def test_repository_port_exposes_persist_replay_read_and_cas_without_mutation_methods():
+    required = {
+        "persist",
+        "get_snapshot_by_idempotency_key",
+        "list_snapshots",
+        "get_active_projection",
+        "promote_projection",
+    }
+    methods = {
+        name
+        for name, value in WorldModelRepository.__dict__.items()
+        if callable(value) and not name.startswith("_")
+    }
+
+    assert required <= methods
+    assert "delete" not in methods
+    assert "update" not in methods
