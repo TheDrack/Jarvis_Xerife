@@ -56,12 +56,12 @@ class VpnFlowMetadataServerTest {
 
     @Test
     fun rejectsUnknownRoutesWithoutInvokingSnapshotProvider() {
-        var snapshotCalled = false
+        val snapshotCalled = AtomicBoolean(false)
         val server = VpnFlowMetadataServer(
             port = 0,
             authorizer = { true },
             snapshotProvider = {
-                snapshotCalled = true
+                snapshotCalled.set(true)
                 JSONObject()
             }
         )
@@ -72,7 +72,7 @@ class VpnFlowMetadataServerTest {
                 "GET /v1/screenshot HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer test-token\r\nConnection: close\r\n\r\n"
             )
             assertTrue(response.startsWith("HTTP/1.1 404"))
-            assertFalse(snapshotCalled)
+            assertFalse(snapshotCalled.get())
         } finally {
             server.close()
         }
