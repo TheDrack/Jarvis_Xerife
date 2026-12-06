@@ -211,7 +211,7 @@ def test_android_network_snapshot_filter_requires_package_names_array(monkeypatc
 
     monkeypatch.setattr(
         module,
-        "accessibility_request",
+        "vpn_flow_request",
         lambda _path: {
             "flows": [
                 {"package_names": "com.example.chat"},
