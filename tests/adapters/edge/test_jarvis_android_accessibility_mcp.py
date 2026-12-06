@@ -268,3 +268,127 @@ def test_android_mcp_registers_allowlisted_llm_app_launcher():
     ).read_text(encoding="utf-8")
     assert "def android_accessibility_launch_llm_app" in source
     assert "build_accessibility_app_launch(app_id)" in source
+
+
+
+def test_chatgpt_app_activity_reports_only_uniquely_attributed_network_metadata(monkeypatch):
+    from app.adapters.edge import android_network_mcp_tools as module
+
+    monkeypatch.setattr(
+        module,
+        "read_android_network_flows_snapshot",
+        lambda _package: {
+            "capture_owner": "jarvis",
+            "capture_reason": "capturing",
+            "flow_metadata_opt_in": True,
+            "flows": [
+                {
+                    "package_names": ["com.openai.chatgpt"],
+                    "attribution_status": "resolved",
+                    "closed": False,
+                    "last_seen_at": "2026-12-06T15:30:00Z",
+                    "tx_bytes": 1200,
+                    "rx_bytes": 3400,
+                },
+                {
+                    "package_names": ["com.openai.chatgpt", "com.example.shared"],
+                    "attribution_status": "shared_uid",
+                    "closed": False,
+                    "last_seen_at": "2026-12-06T15:30:01Z",
+                    "tx_bytes": 9000,
+                    "rx_bytes": 9000,
+                },
+            ],
+        },
+    )
+
+    result = module.read_android_chatgpt_app_activity()
+
+    assert result["status"] == "traffic_observed"
+    assert result["connection_detected"] is True
+    assert result["recent_flow_count"] == 1
+    assert result["active_connection_count"] == 1
+    assert result["last_seen_at"] == "2026-12-06T15:30:00Z"
+    assert result["tx_bytes"] == 1200
+    assert result["rx_bytes"] == 3400
+    assert result["conversation_content_available"] is False
+    assert "content" not in result
+
+
+def test_chatgpt_app_activity_fails_closed_for_shared_uid_and_unresolved_attribution(monkeypatch):
+    from app.adapters.edge import android_network_mcp_tools as module
+
+    monkeypatch.setattr(
+        module,
+        "read_android_network_flows_snapshot",
+        lambda _package: {
+            "capture_owner": "jarvis",
+            "capture_reason": "capturing",
+            "flow_metadata_opt_in": True,
+            "flows": [
+                {
+                    "package_names": ["com.openai.chatgpt", "com.example.companion"],
+                    "attribution_status": "shared_uid",
+                    "closed": False,
+                    "tx_bytes": 500,
+                    "rx_bytes": 700,
+                },
+                {
+                    "package_names": ["com.openai.chatgpt"],
+                    "attribution_status": "unresolved",
+                    "closed": False,
+                    "tx_bytes": 100,
+                    "rx_bytes": 100,
+                },
+            ],
+        },
+    )
+
+    result = module.read_android_chatgpt_app_activity()
+
+    assert result["status"] == "not_observed"
+    assert result["connection_detected"] is False
+    assert result["recent_flow_count"] == 0
+    assert result["tx_bytes"] == 0
+    assert result["rx_bytes"] == 0
+
+
+def test_chatgpt_app_activity_is_unavailable_without_jarvis_vpn_and_flow_consent(monkeypatch):
+    from app.adapters.edge import android_network_mcp_tools as module
+
+    monkeypatch.setattr(
+        module,
+        "read_android_network_flows_snapshot",
+        lambda _package: {
+            "capture_owner": "external",
+            "capture_reason": "external_vpn_not_owned",
+            "flow_metadata_opt_in": True,
+            "flows": [],
+        },
+    )
+
+    result = module.read_android_chatgpt_app_activity()
+
+    assert result["status"] == "unavailable"
+    assert result["connection_detected"] is False
+    assert result["capture_reason"] == "external_vpn_not_owned"
+    assert result["conversation_content_available"] is False
+
+
+def test_chatgpt_app_activity_tool_is_registered_as_read_only():
+    from app.adapters.edge.android_network_mcp_tools import register_android_network_tools
+
+    class FakeMcp:
+        def __init__(self):
+            self.tools = {}
+
+        def tool(self):
+            def decorate(function):
+                self.tools[function.__name__] = function
+                return function
+            return decorate
+
+    server = FakeMcp()
+    register_android_network_tools(server)
+
+    assert "android_chatgpt_app_activity" in server.tools
