@@ -6,7 +6,6 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from enum import Enum
-from collections.abc import Mapping
 from typing import Annotated
 
 from pydantic import (
@@ -19,7 +18,6 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic_core import to_jsonable_python
 
 from app.domain.intelligence.contracts import IntelligenceObservation
 from app.domain.intelligence.source_scope_policy import (
