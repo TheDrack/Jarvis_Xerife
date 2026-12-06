@@ -102,7 +102,7 @@ graph LR
     app_domain_graph["<b>graph</b><br/><hr/>📄 confidence.py: is_strong_pivot, edge_confidence<br/>📄 edges.py: PivotType, edge_id, Edge<br/>📄 expander.py: from, ExpansionCost, Expansion<br/>📄 fuse.py: haversine_km, Fuse<br/>📄 graph.py: GraphIntegrityError, GraphDelta<br/>📄 loop.py: from, LoopPolicy<br/>📄 nodes.py: NodeType, only_digits<br/>📄 policy.py: from, GraphPolicyError, for<br/>📄 pruner.py: PrunePolicy, ttl_for<br/>📄 registry.py: from, GapReport, ready<br/>📄 resolver.py: AdapterBoundaryError<br/>📄 sensitive_store.py: utcnow, as_utc, AccessRecord"]
     class app_domain_graph support
     app_domain --> app_domain_graph
-    app_domain_intelligence["<b>intelligence</b><br/><hr/>📄 contracts.py: GeoPoint, IntelligenceEvidence, IntelligenceEvent<br/>📄 osint.py: Coordinate, finite_values, NetworkRange"]
+    app_domain_intelligence["<b>intelligence</b><br/><hr/>📄 contracts.py: GeoPoint, IntelligenceEvidence, IntelligenceEvent<br/>📄 osint.py: Coordinate, finite_values, NetworkRange<br/>📄 source_scope_policy.py: ScopeClass"]
     class app_domain_intelligence support
     app_domain --> app_domain_intelligence
     app_domain_memory["<b>memory</b><br/><hr/>📄 prospective_memory.py: ProspectiveMemory<br/>📄 semantic_memory.py: SemanticMemory, configure<br/>📄 working_memory.py: WorkingMemoryEntry, WorkingMemory"]
