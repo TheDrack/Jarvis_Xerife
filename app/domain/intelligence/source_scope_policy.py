@@ -1,16 +1,50 @@
 """Server-authoritative, fail-closed source-to-scope classification.
 
-This module is a pure domain contract. It never trusts scope, owner, visibility,
-or grant fields from provider payloads. Private scope context must be created by
-an authenticated server boundary and passed as a TrustedScopeContext.
+This is a pure domain contract. Provider payloads never supply scope, owner,
+visibility, or grants. Private scope context is created by an authenticated
+server boundary and passed as a TrustedScopeContext.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from types import MappingProxyType
-from typing import Mapping
+from typing import Any, Mapping
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    StrictBool,
+    field_validator,
+    model_validator,
+)
+
+
+def _required_text(value: object, field_name: str, max_length: int) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string")
+    value = value.strip()
+    if not value or len(value) > max_length:
+        raise ValueError(f"{field_name} must be non-blank and <= {max_length} chars")
+    return value
+
+
+def _optional_text(value: object, field_name: str, max_length: int) -> str | None:
+    return None if value is None else _required_text(value, field_name, max_length)
+
+
+def _is_aware(value: object) -> bool:
+    return (
+        isinstance(value, datetime)
+        and value.tzinfo is not None
+        and value.utcoffset() is not None
+    )
+
+
+def _utc(value: datetime) -> datetime:
+    return value.astimezone(timezone.utc)
 
 
 class ScopeClass(str, Enum):
@@ -62,102 +96,70 @@ class ScopeDecisionReason(str, Enum):
     SCOPE_CLASS_MISMATCH = "scope_class_mismatch"
 
 
-def _non_blank(value: object, *, field_name: str, max_length: int) -> str:
-    if not isinstance(value, str):
-        raise ValueError(f"{field_name} must be a string")
-    normalized = value.strip()
-    if not normalized:
-        raise ValueError(f"{field_name} must not be blank")
-    if len(normalized) > max_length:
-        raise ValueError(f"{field_name} must be <= {max_length} characters")
-    return normalized
-
-
-def _is_aware(value: object) -> bool:
-    return (
-        isinstance(value, datetime)
-        and value.tzinfo is not None
-        and value.utcoffset() is not None
-    )
-
-
-def _utc(value: datetime) -> datetime:
-    return value.astimezone(timezone.utc)
-
-
-@dataclass(frozen=True)
-class ScopeReference:
+class ScopeReference(BaseModel):
     """Typed pair (scope class, opaque scope ID); IDs are never parsed."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     scope_class: ScopeClass
     scope_id: str
 
-    def __post_init__(self) -> None:
-        if not isinstance(self.scope_class, ScopeClass):
-            raise ValueError("scope_class must be a ScopeClass")
-        object.__setattr__(
-            self,
-            "scope_id",
-            _non_blank(self.scope_id, field_name="scope_id", max_length=200),
-        )
+    @field_validator("scope_id")
+    @classmethod
+    def validate_scope_id(cls, value: str) -> str:
+        return _required_text(value, "scope_id", 200)
 
 
-@dataclass(frozen=True)
-class SourceScopeDefinition:
+class SourceScopeDefinition(BaseModel):
     """One explicit server-side classification for a provider source."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     source_id: str
     scope_class: ScopeClass
     visibility: VisibilityClass
-    projection_allowed: bool
-    shared_identity_namespaces: frozenset[str] = frozenset()
+    projection_allowed: StrictBool
+    shared_identity_namespaces: frozenset[str] = Field(default_factory=frozenset)
     retention_policy_id: str | None = None
     sensitivity_class: str | None = None
 
-    def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "source_id",
-            _non_blank(self.source_id, field_name="source_id", max_length=100),
-        )
-        if not isinstance(self.scope_class, ScopeClass):
-            raise ValueError("scope_class must be a ScopeClass")
-        if not isinstance(self.visibility, VisibilityClass):
-            raise ValueError("visibility must be a VisibilityClass")
-        if not isinstance(self.projection_allowed, bool):
-            raise ValueError("projection_allowed must be a bool")
+    @field_validator("source_id")
+    @classmethod
+    def validate_source_id(cls, value: str) -> str:
+        return _required_text(value, "source_id", 100)
 
-        if isinstance(self.shared_identity_namespaces, str):
+    @field_validator("shared_identity_namespaces", mode="before")
+    @classmethod
+    def validate_namespaces(cls, value: Any) -> frozenset[str]:
+        if isinstance(value, str):
             raise ValueError("shared_identity_namespaces must be a collection")
         try:
-            namespaces = frozenset(
-                _non_blank(item, field_name="identity namespace", max_length=160)
-                for item in self.shared_identity_namespaces
+            return frozenset(
+                _required_text(item, "identity namespace", 160) for item in value
             )
         except TypeError as exc:
             raise ValueError("shared_identity_namespaces must be a collection") from exc
-        object.__setattr__(self, "shared_identity_namespaces", namespaces)
 
-        for field_name in ("retention_policy_id", "sensitivity_class"):
-            value = getattr(self, field_name)
-            if value is None:
-                continue
-            normalized = _non_blank(
-                value,
-                field_name=field_name,
-                max_length=120 if field_name == "retention_policy_id" else 80,
-            )
-            object.__setattr__(self, field_name, normalized)
+    @field_validator("retention_policy_id")
+    @classmethod
+    def validate_retention_policy(cls, value: str | None) -> str | None:
+        return _optional_text(value, "retention_policy_id", 120)
+
+    @field_validator("sensitivity_class")
+    @classmethod
+    def validate_sensitivity(cls, value: str | None) -> str | None:
+        return _optional_text(value, "sensitivity_class", 80)
 
 
-@dataclass(frozen=True)
-class TrustedScopeContext:
+class TrustedScopeContext(BaseModel):
     """Server-issued principal and scope binding from an authenticated boundary.
 
-    Never construct this object from provider payload fields or an arbitrary
-    caller-supplied scope_id. The application adapter must bind it to the
-    authenticated principal and the active source policy version.
+    Never construct this value from provider payload fields or an arbitrary
+    caller-supplied scope_id. The application adapter binds it to the
+    authenticated principal and active source-policy version.
     """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     policy_id: str
     policy_version: str
@@ -168,104 +170,102 @@ class TrustedScopeContext:
     issued_at: datetime
     expires_at: datetime
 
-    def __post_init__(self) -> None:
-        for field_name, max_length in (
-            ("policy_id", 120),
-            ("policy_version", 80),
-            ("principal_id", 200),
-            ("authorization_id", 200),
-        ):
-            object.__setattr__(
-                self,
-                field_name,
-                _non_blank(
-                    getattr(self, field_name),
-                    field_name=field_name,
-                    max_length=max_length,
-                ),
-            )
-        if not isinstance(self.scope, ScopeReference):
-            raise ValueError("scope must be a ScopeReference")
-        if isinstance(self.authorized_source_ids, str):
+    @field_validator("policy_id", "principal_id", "authorization_id")
+    @classmethod
+    def validate_required_ids(cls, value: str, info: Any) -> str:
+        limits = {"policy_id": 120, "principal_id": 200, "authorization_id": 200}
+        return _required_text(value, info.field_name, limits[info.field_name])
+
+    @field_validator("policy_version")
+    @classmethod
+    def validate_policy_version(cls, value: str) -> str:
+        return _required_text(value, "policy_version", 80)
+
+    @field_validator("authorized_source_ids", mode="before")
+    @classmethod
+    def validate_source_grants(cls, value: Any) -> frozenset[str]:
+        if isinstance(value, str):
             raise ValueError("authorized_source_ids must be a collection")
         try:
-            source_ids = frozenset(
-                _non_blank(item, field_name="authorized source_id", max_length=100)
-                for item in self.authorized_source_ids
+            return frozenset(
+                _required_text(item, "authorized source_id", 100) for item in value
             )
         except TypeError as exc:
             raise ValueError("authorized_source_ids must be a collection") from exc
-        object.__setattr__(self, "authorized_source_ids", source_ids)
-        if not _is_aware(self.issued_at) or not _is_aware(self.expires_at):
+
+    @field_validator("issued_at", "expires_at")
+    @classmethod
+    def validate_aware_timestamps(cls, value: datetime) -> datetime:
+        if not _is_aware(value):
             raise ValueError("trusted context timestamps must be timezone-aware")
+        return value
+
+    @model_validator(mode="after")
+    def validate_window(self) -> "TrustedScopeContext":
         if _utc(self.expires_at) <= _utc(self.issued_at):
             raise ValueError("trusted context expires_at must follow issued_at")
+        return self
 
 
-@dataclass(frozen=True)
-class SourceScopeDecision:
+class SourceScopeDecision(BaseModel):
     """Immutable classification result; quarantined results carry no scope."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     status: ScopeDecisionStatus
     reason: ScopeDecisionReason
     source_id: str
     scope: ScopeReference | None
     visibility: VisibilityClass | None
-    projection_allowed: bool
-    shared_identity_namespaces: frozenset[str]
-    retention_policy_id: str | None
-    sensitivity_class: str | None
-    policy_id: str | None
-    policy_version: str | None
-    public_read_only_reference_allowed: bool
+    projection_allowed: StrictBool
+    shared_identity_namespaces: frozenset[str] = Field(default_factory=frozenset)
+    retention_policy_id: str | None = None
+    sensitivity_class: str | None = None
+    policy_id: str | None = None
+    policy_version: str | None = None
+    public_read_only_reference_allowed: StrictBool = False
 
-    def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "source_id",
-            _non_blank(self.source_id, field_name="source_id", max_length=100),
-        )
-        if not isinstance(self.status, ScopeDecisionStatus):
-            raise ValueError("status must be a ScopeDecisionStatus")
-        if not isinstance(self.reason, ScopeDecisionReason):
-            raise ValueError("reason must be a ScopeDecisionReason")
-        if not isinstance(self.projection_allowed, bool):
-            raise ValueError("projection_allowed must be a bool")
-        if not isinstance(self.public_read_only_reference_allowed, bool):
-            raise ValueError("public_read_only_reference_allowed must be a bool")
-        if self.scope is not None and not isinstance(self.scope, ScopeReference):
-            raise ValueError("scope must be a ScopeReference")
-        if self.visibility is not None and not isinstance(self.visibility, VisibilityClass):
-            raise ValueError("visibility must be a VisibilityClass")
-        if isinstance(self.shared_identity_namespaces, str):
+    @field_validator("source_id")
+    @classmethod
+    def validate_source_id(cls, value: str) -> str:
+        return _required_text(value, "source_id", 100)
+
+    @field_validator("shared_identity_namespaces", mode="before")
+    @classmethod
+    def validate_namespaces(cls, value: Any) -> frozenset[str]:
+        if isinstance(value, str):
             raise ValueError("shared_identity_namespaces must be a collection")
-        namespaces = frozenset(
-            _non_blank(item, field_name="identity namespace", max_length=160)
-            for item in self.shared_identity_namespaces
-        )
-        object.__setattr__(self, "shared_identity_namespaces", namespaces)
+        try:
+            return frozenset(
+                _required_text(item, "identity namespace", 160) for item in value
+            )
+        except TypeError as exc:
+            raise ValueError("shared_identity_namespaces must be a collection") from exc
+
+    @field_validator("policy_id")
+    @classmethod
+    def validate_policy_id(cls, value: str | None) -> str | None:
+        return _optional_text(value, "policy_id", 120)
+
+    @field_validator("policy_version")
+    @classmethod
+    def validate_policy_version(cls, value: str | None) -> str | None:
+        return _optional_text(value, "policy_version", 80)
+
+    @field_validator("retention_policy_id")
+    @classmethod
+    def validate_retention_policy(cls, value: str | None) -> str | None:
+        return _optional_text(value, "retention_policy_id", 120)
+
+    @field_validator("sensitivity_class")
+    @classmethod
+    def validate_sensitivity(cls, value: str | None) -> str | None:
+        return _optional_text(value, "sensitivity_class", 80)
+
+    @model_validator(mode="after")
+    def validate_decision(self) -> "SourceScopeDecision":
         if (self.policy_id is None) != (self.policy_version is None):
             raise ValueError("policy_id and policy_version must be present together")
-        if self.policy_id is not None:
-            object.__setattr__(
-                self, "policy_id",
-                _non_blank(self.policy_id, field_name="policy_id", max_length=120),
-            )
-            object.__setattr__(
-                self, "policy_version",
-                _non_blank(self.policy_version, field_name="policy_version", max_length=80),
-            )
-        for field_name, max_length in (
-            ("retention_policy_id", 120),
-            ("sensitivity_class", 80),
-        ):
-            value = getattr(self, field_name)
-            if value is not None:
-                object.__setattr__(
-                    self,
-                    field_name,
-                    _non_blank(value, field_name=field_name, max_length=max_length),
-                )
         if self.status is ScopeDecisionStatus.QUARANTINED:
             if (
                 self.scope is not None
@@ -274,13 +274,16 @@ class SourceScopeDecision:
                 or self.public_read_only_reference_allowed
             ):
                 raise ValueError("quarantined decisions cannot expose scope or grants")
-            return
-        if self.scope is None or self.visibility is None:
-            raise ValueError("authorized decisions require scope and visibility")
-        if not self.policy_id or not self.policy_version:
-            raise ValueError("authorized decisions require a versioned policy")
-        if not self.retention_policy_id or not self.sensitivity_class:
-            raise ValueError("authorized decisions require retention and sensitivity")
+            return self
+        if (
+            self.scope is None
+            or self.visibility is None
+            or not self.policy_id
+            or not self.policy_version
+            or not self.retention_policy_id
+            or not self.sensitivity_class
+        ):
+            raise ValueError("authorized decisions require scope, policy and classifications")
         if not self.projection_allowed and self.shared_identity_namespaces:
             raise ValueError("disabled projection cannot expose identity namespaces")
         if self.public_read_only_reference_allowed and not (
@@ -288,6 +291,7 @@ class SourceScopeDecision:
             and self.visibility is VisibilityClass.PUBLIC
         ):
             raise ValueError("only global public decisions allow read-only references")
+        return self
 
     @classmethod
     def quarantined(
@@ -321,9 +325,10 @@ class SourceScopeDecision:
         return cls.quarantined(source_id, ScopeDecisionReason.POLICY_MISSING)
 
 
-@dataclass(frozen=True)
-class PublicEvidenceReference:
-    """Explicit cross-scope evidence link; never an identity merge or projection."""
+class PublicEvidenceReference(BaseModel):
+    """Cross-scope evidence link; never an identity merge or projection."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     source_id: str
     source_scope: ScopeReference
@@ -331,28 +336,28 @@ class PublicEvidenceReference:
     policy_id: str
     policy_version: str
 
-    def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "source_id",
-            _non_blank(self.source_id, field_name="source_id", max_length=100),
-        )
-        if not isinstance(self.source_scope, ScopeReference):
-            raise ValueError("source_scope must be a ScopeReference")
-        if not isinstance(self.target_scope, ScopeReference):
-            raise ValueError("target_scope must be a ScopeReference")
+    @field_validator("source_id")
+    @classmethod
+    def validate_source_id(cls, value: str) -> str:
+        return _required_text(value, "source_id", 100)
+
+    @field_validator("policy_id")
+    @classmethod
+    def validate_policy_id(cls, value: str) -> str:
+        return _required_text(value, "policy_id", 120)
+
+    @field_validator("policy_version")
+    @classmethod
+    def validate_policy_version(cls, value: str) -> str:
+        return _required_text(value, "policy_version", 80)
+
+    @model_validator(mode="after")
+    def validate_scopes(self) -> "PublicEvidenceReference":
         if self.source_scope.scope_class is not ScopeClass.GLOBAL:
             raise ValueError("public evidence must originate in the global scope")
         if self.target_scope.scope_class is ScopeClass.GLOBAL:
             raise ValueError("public evidence target must be a private scope")
-        object.__setattr__(
-            self, "policy_id",
-            _non_blank(self.policy_id, field_name="policy_id", max_length=120),
-        )
-        object.__setattr__(
-            self, "policy_version",
-            _non_blank(self.policy_version, field_name="policy_version", max_length=80),
-        )
+        return self
 
     @property
     def read_only(self) -> bool:
@@ -363,9 +368,10 @@ class PublicEvidenceReference:
         return False
 
 
-@dataclass(frozen=True)
-class SourceScopePolicy:
+class SourceScopePolicy(BaseModel):
     """Versioned, server-side source classifier with quarantine as the default."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     policy_id: str
     policy_version: str
@@ -373,51 +379,44 @@ class SourceScopePolicy:
     global_scope_id: str | None
     valid_from: datetime
     valid_until: datetime | None = None
-    _sources_by_id: Mapping[str, tuple[SourceScopeDefinition, ...]] = field(
-        init=False, repr=False, compare=False
+    _sources_by_id: Mapping[str, tuple[SourceScopeDefinition, ...]] = PrivateAttr(
+        default_factory=dict
     )
 
-    def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "policy_id",
-            _non_blank(self.policy_id, field_name="policy_id", max_length=120),
-        )
-        object.__setattr__(
-            self,
-            "policy_version",
-            _non_blank(self.policy_version, field_name="policy_version", max_length=80),
-        )
-        if not _is_aware(self.valid_from):
-            raise ValueError("policy valid_from must be timezone-aware")
-        if self.valid_until is not None:
-            if not _is_aware(self.valid_until):
-                raise ValueError("policy valid_until must be timezone-aware")
-            if _utc(self.valid_until) <= _utc(self.valid_from):
-                raise ValueError("policy valid_until must follow valid_from")
-        if self.global_scope_id is not None:
-            object.__setattr__(
-                self,
-                "global_scope_id",
-                _non_blank(
-                    self.global_scope_id,
-                    field_name="global_scope_id",
-                    max_length=200,
-                ),
-            )
-        definitions = tuple(self.sources)
+    @field_validator("policy_id")
+    @classmethod
+    def validate_policy_id(cls, value: str) -> str:
+        return _required_text(value, "policy_id", 120)
+
+    @field_validator("policy_version")
+    @classmethod
+    def validate_policy_version(cls, value: str) -> str:
+        return _required_text(value, "policy_version", 80)
+
+    @field_validator("global_scope_id")
+    @classmethod
+    def validate_global_scope_id(cls, value: str | None) -> str | None:
+        return _optional_text(value, "global_scope_id", 200)
+
+    @field_validator("valid_from", "valid_until")
+    @classmethod
+    def validate_policy_timestamps(cls, value: datetime | None) -> datetime | None:
+        if value is not None and not _is_aware(value):
+            raise ValueError("policy timestamps must be timezone-aware")
+        return value
+
+    @model_validator(mode="after")
+    def validate_policy_window(self) -> "SourceScopePolicy":
+        if self.valid_until is not None and _utc(self.valid_until) <= _utc(self.valid_from):
+            raise ValueError("policy valid_until must follow valid_from")
+        return self
+
+    def model_post_init(self, __context: Any) -> None:
         grouped: dict[str, list[SourceScopeDefinition]] = {}
-        for definition in definitions:
-            if not isinstance(definition, SourceScopeDefinition):
-                raise ValueError("sources must contain SourceScopeDefinition values")
+        for definition in self.sources:
             grouped.setdefault(definition.source_id, []).append(definition)
-        object.__setattr__(self, "sources", definitions)
-        object.__setattr__(
-            self,
-            "_sources_by_id",
-            MappingProxyType(
-                {source_id: tuple(items) for source_id, items in grouped.items()}
-            ),
+        self._sources_by_id = MappingProxyType(
+            {source_id: tuple(items) for source_id, items in grouped.items()}
         )
 
     def classify(
@@ -429,101 +428,65 @@ class SourceScopePolicy:
     ) -> SourceScopeDecision:
         """Classify a source without accepting scope or owner data from its payload."""
         try:
-            normalized_source_id = _non_blank(
-                source_id, field_name="source_id", max_length=100
-            )
+            source_id = _required_text(source_id, "source_id", 100)
         except ValueError:
-            return SourceScopeDecision.quarantined(
-                "invalid_source",
-                ScopeDecisionReason.INVALID_SOURCE_ID,
-                policy_id=self.policy_id,
-                policy_version=self.policy_version,
-            )
+            return self._quarantine("invalid_source", ScopeDecisionReason.INVALID_SOURCE_ID)
         if not _is_aware(now):
-            return self._quarantine(
-                normalized_source_id, ScopeDecisionReason.INVALID_EVALUATION_TIME
-            )
+            return self._quarantine(source_id, ScopeDecisionReason.INVALID_EVALUATION_TIME)
         instant = _utc(now)
         if instant < _utc(self.valid_from):
-            return self._quarantine(
-                normalized_source_id, ScopeDecisionReason.POLICY_NOT_YET_VALID
-            )
+            return self._quarantine(source_id, ScopeDecisionReason.POLICY_NOT_YET_VALID)
         if self.valid_until is not None and instant >= _utc(self.valid_until):
-            return self._quarantine(
-                normalized_source_id, ScopeDecisionReason.POLICY_EXPIRED
-            )
+            return self._quarantine(source_id, ScopeDecisionReason.POLICY_EXPIRED)
 
-        definitions = self._sources_by_id.get(normalized_source_id, ())
+        definitions = self._sources_by_id.get(source_id, ())
         if not definitions:
-            return self._quarantine(
-                normalized_source_id, ScopeDecisionReason.UNKNOWN_SOURCE
-            )
+            return self._quarantine(source_id, ScopeDecisionReason.UNKNOWN_SOURCE)
         if len(definitions) != 1:
-            return self._quarantine(
-                normalized_source_id, ScopeDecisionReason.SOURCE_POLICY_CONFLICT
-            )
+            return self._quarantine(source_id, ScopeDecisionReason.SOURCE_POLICY_CONFLICT)
         definition = definitions[0]
         if not definition.retention_policy_id:
             return self._quarantine(
-                normalized_source_id,
-                ScopeDecisionReason.RETENTION_POLICY_MISSING,
-                definition=definition,
+                source_id, ScopeDecisionReason.RETENTION_POLICY_MISSING, definition
             )
         if not definition.sensitivity_class:
             return self._quarantine(
-                normalized_source_id,
-                ScopeDecisionReason.SENSITIVITY_CLASS_MISSING,
-                definition=definition,
+                source_id, ScopeDecisionReason.SENSITIVITY_CLASS_MISSING, definition
             )
 
         if definition.scope_class is ScopeClass.GLOBAL:
             if definition.visibility is not VisibilityClass.PUBLIC:
                 return self._quarantine(
-                    normalized_source_id,
-                    ScopeDecisionReason.GLOBAL_VISIBILITY_MISMATCH,
-                    definition=definition,
+                    source_id, ScopeDecisionReason.GLOBAL_VISIBILITY_MISMATCH, definition
                 )
             if not self.global_scope_id:
                 return self._quarantine(
-                    normalized_source_id,
-                    ScopeDecisionReason.GLOBAL_SCOPE_ID_MISSING,
-                    definition=definition,
+                    source_id, ScopeDecisionReason.GLOBAL_SCOPE_ID_MISSING, definition
                 )
-            scope = ScopeReference(ScopeClass.GLOBAL, self.global_scope_id)
             return self._authorized(
                 definition,
-                scope,
+                ScopeReference(ScopeClass.GLOBAL, self.global_scope_id),
                 public_read_only_reference_allowed=True,
             )
 
         if definition.visibility is VisibilityClass.PUBLIC:
             return self._quarantine(
-                normalized_source_id,
-                ScopeDecisionReason.PRIVATE_VISIBILITY_MISMATCH,
-                definition=definition,
+                source_id, ScopeDecisionReason.PRIVATE_VISIBILITY_MISMATCH, definition
             )
         context_reason = self._context_reason(context, instant)
         if context_reason is not None:
-            return self._quarantine(
-                normalized_source_id, context_reason, definition=definition
-            )
+            return self._quarantine(source_id, context_reason, definition)
         assert context is not None
         if context.scope.scope_class is not definition.scope_class:
             return self._quarantine(
-                normalized_source_id,
-                ScopeDecisionReason.SCOPE_CLASS_MISMATCH,
-                definition=definition,
+                source_id, ScopeDecisionReason.SCOPE_CLASS_MISMATCH, definition
             )
-        if normalized_source_id not in context.authorized_source_ids:
+        if source_id not in context.authorized_source_ids:
             return self._quarantine(
-                normalized_source_id,
-                ScopeDecisionReason.SOURCE_NOT_GRANTED,
-                definition=definition,
+                source_id, ScopeDecisionReason.SOURCE_NOT_GRANTED, definition
             )
         return self._authorized(
-            definition,
-            context.scope,
-            public_read_only_reference_allowed=False,
+            definition, context.scope, public_read_only_reference_allowed=False
         )
 
     def authorize_public_reference(
@@ -534,16 +497,16 @@ class SourceScopePolicy:
         now: datetime,
     ) -> PublicEvidenceReference | None:
         """Allow only a read-only global-public evidence link into a private scope."""
-        if not isinstance(source_decision, SourceScopeDecision):
-            return None
         if (
-            source_decision.status is not ScopeDecisionStatus.AUTHORIZED
+            not isinstance(source_decision, SourceScopeDecision)
+            or source_decision.status is not ScopeDecisionStatus.AUTHORIZED
             or source_decision.policy_id != self.policy_id
             or source_decision.policy_version != self.policy_version
             or not source_decision.public_read_only_reference_allowed
             or source_decision.scope is None
             or source_decision.scope.scope_class is not ScopeClass.GLOBAL
             or source_decision.scope.scope_id != self.global_scope_id
+            or not _is_aware(now)
         ):
             return None
         definitions = self._sources_by_id.get(source_decision.source_id, ())
@@ -557,12 +520,10 @@ class SourceScopePolicy:
             or not definition.sensitivity_class
         ):
             return None
-        if not _is_aware(now):
-            return None
         instant = _utc(now)
-        if instant < _utc(self.valid_from):
-            return None
-        if self.valid_until is not None and instant >= _utc(self.valid_until):
+        if instant < _utc(self.valid_from) or (
+            self.valid_until is not None and instant >= _utc(self.valid_until)
+        ):
             return None
         if self._context_reason(target_context, instant) is not None:
             return None
@@ -586,10 +547,7 @@ class SourceScopePolicy:
             return ScopeDecisionReason.TRUSTED_CONTEXT_REQUIRED
         if not isinstance(context, TrustedScopeContext):
             return ScopeDecisionReason.TRUSTED_CONTEXT_INVALID
-        if (
-            context.policy_id != self.policy_id
-            or context.policy_version != self.policy_version
-        ):
+        if context.policy_id != self.policy_id or context.policy_version != self.policy_version:
             return ScopeDecisionReason.CONTEXT_POLICY_MISMATCH
         if now < _utc(context.issued_at):
             return ScopeDecisionReason.CONTEXT_NOT_YET_VALID
@@ -617,9 +575,7 @@ class SourceScopePolicy:
             visibility=definition.visibility,
             projection_allowed=projection_allowed,
             shared_identity_namespaces=(
-                definition.shared_identity_namespaces
-                if projection_allowed
-                else frozenset()
+                definition.shared_identity_namespaces if projection_allowed else frozenset()
             ),
             retention_policy_id=definition.retention_policy_id,
             sensitivity_class=definition.sensitivity_class,
@@ -632,7 +588,6 @@ class SourceScopePolicy:
         self,
         source_id: str,
         reason: ScopeDecisionReason,
-        *,
         definition: SourceScopeDefinition | None = None,
     ) -> SourceScopeDecision:
         return SourceScopeDecision.quarantined(
