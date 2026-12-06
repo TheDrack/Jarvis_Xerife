@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
 from typing import Any
 
 from app.adapters.edge.android_vpn_flow_client import vpn_flow_request
@@ -80,11 +81,29 @@ def read_android_chatgpt_app_activity() -> dict[str, Any]:
             return value
         return 0
 
-    timestamps = [
-        value
-        for flow in attributed
-        if isinstance((value := flow.get("last_seen_at")), str) and value
-    ]
+    def timestamp_instant(value: Any) -> datetime | None:
+        if not isinstance(value, str) or not value:
+            return None
+        normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
+        try:
+            parsed = datetime.fromisoformat(normalized)
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+
+    timestamp_candidates = []
+    for flow in attributed:
+        value = flow.get("last_seen_at")
+        instant = timestamp_instant(value)
+        if instant is not None:
+            timestamp_candidates.append((instant, value))
+    latest_timestamp = (
+        max(timestamp_candidates, key=lambda candidate: candidate[0])[1]
+        if timestamp_candidates
+        else None
+    )
     return {
         "app_id": "chatgpt",
         "package_name": _CHATGPT_PACKAGE,
@@ -97,7 +116,7 @@ def read_android_chatgpt_app_activity() -> dict[str, Any]:
         "active_connection_count": sum(
             flow.get("closed") is False for flow in attributed
         ),
-        "last_seen_at": max(timestamps) if timestamps else None,
+        "last_seen_at": latest_timestamp,
         "tx_bytes": sum(byte_count(flow, "tx_bytes") for flow in attributed),
         "rx_bytes": sum(byte_count(flow, "rx_bytes") for flow in attributed),
         "capture_mode": "network_metadata_only",
