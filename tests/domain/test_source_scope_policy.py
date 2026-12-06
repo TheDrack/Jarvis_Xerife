@@ -201,6 +201,10 @@ def test_principal_must_have_an_explicit_grant_for_the_source():
             ScopeDecisionReason.CONTEXT_POLICY_MISMATCH,
         ),
         (
+            trusted_context(policy_id="other-policy"),
+            ScopeDecisionReason.CONTEXT_POLICY_MISMATCH,
+        ),
+        (
             trusted_context(expires_at=NOW),
             ScopeDecisionReason.CONTEXT_EXPIRED,
         ),
@@ -442,3 +446,32 @@ def test_invalid_evaluation_time_fails_closed():
 
     assert decision.status is ScopeDecisionStatus.QUARANTINED
     assert decision.reason is ScopeDecisionReason.INVALID_EVALUATION_TIME
+
+
+
+def test_classification_never_accepts_a_provider_supplied_scope_id():
+    import inspect
+
+    parameters = inspect.signature(SourceScopePolicy.classify).parameters
+
+    assert "scope_id" not in parameters
+    assert "owner_id" not in parameters
+
+
+def test_public_evidence_reference_rejects_target_context_from_another_policy():
+    current = policy(source("public_feed"))
+    source_decision = current.classify("public_feed", now=NOW)
+    target = trusted_context(
+        scope_class=ScopeClass.TENANT,
+        scope_id="tenant_opaque_02",
+        authorized_source_ids=(),
+        policy_id="other-policy",
+    )
+
+    reference = current.authorize_public_reference(
+        source_decision,
+        target_context=target,
+        now=NOW,
+    )
+
+    assert reference is None
