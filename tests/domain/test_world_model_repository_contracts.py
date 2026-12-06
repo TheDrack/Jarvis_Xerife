@@ -671,3 +671,25 @@ def test_in_flight_duplicate_requires_retry_delay():
             scope=scope,
             idempotency_key=sha256(b"in-flight").hexdigest(),
         )
+
+
+
+def test_semantic_snapshot_hash_ignores_collection_timestamp():
+    snapshot = observation()
+    changed_evidence = snapshot.evidence[0].model_copy(
+        update={"collected_at": NOW + timedelta(minutes=5)}
+    )
+    recollected = snapshot.model_copy(update={"evidence": (changed_evidence,)})
+
+    assert canonical_observation_hash(snapshot) == canonical_observation_hash(recollected)
+    assert write_for(snapshot=snapshot).idempotency_key == write_for(
+        snapshot=recollected
+    ).idempotency_key
+
+
+def test_source_event_idempotency_key_changes_for_a_new_observation_instant():
+    first = write_for(snapshot=observation(observed_at=NOW))
+    later = write_for(snapshot=observation(observed_at=NOW + timedelta(seconds=1)))
+
+    assert first.idempotency_key != later.idempotency_key
+    assert first.source_snapshot_hash == later.source_snapshot_hash
