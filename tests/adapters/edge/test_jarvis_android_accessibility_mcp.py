@@ -422,3 +422,40 @@ def test_chatgpt_app_activity_ignores_malformed_byte_counters(monkeypatch):
     assert result["connection_detected"] is True
     assert result["tx_bytes"] == 0
     assert result["rx_bytes"] == 0
+
+
+
+def test_chatgpt_app_activity_orders_mixed_precision_timestamps_by_instant(monkeypatch):
+    from app.adapters.edge import android_network_mcp_tools as module
+
+    monkeypatch.setattr(
+        module,
+        "read_android_network_flows_snapshot",
+        lambda _package: {
+            "capture_owner": "jarvis",
+            "capture_reason": "capturing",
+            "flow_metadata_opt_in": True,
+            "flows": [
+                {
+                    "package_names": ["com.openai.chatgpt"],
+                    "attribution_status": "resolved",
+                    "closed": True,
+                    "last_seen_at": "2026-12-06T15:30:00Z",
+                    "tx_bytes": 10,
+                    "rx_bytes": 20,
+                },
+                {
+                    "package_names": ["com.openai.chatgpt"],
+                    "attribution_status": "resolved",
+                    "closed": True,
+                    "last_seen_at": "2026-12-06T15:30:00.500Z",
+                    "tx_bytes": 30,
+                    "rx_bytes": 40,
+                },
+            ],
+        },
+    )
+
+    result = module.read_android_chatgpt_app_activity()
+
+    assert result["last_seen_at"] == "2026-12-06T15:30:00.500Z"
