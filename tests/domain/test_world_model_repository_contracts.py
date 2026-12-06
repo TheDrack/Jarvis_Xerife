@@ -613,3 +613,28 @@ def test_snapshot_view_rejects_shared_identity_not_allowlisted_by_snapshot_polic
             snapshot=snapshot_record,
             active_projection=projection_record,
         )
+
+
+
+def test_persist_result_rejects_projection_not_bound_to_snapshot_content():
+    write = write_for()
+    snapshot_record = snapshot_record_for(write)
+    other_snapshot = observation(entity_id="aircraft-02")
+    unrelated_projection = projection(other_snapshot, write.scope_decision)
+    projection_record = WorldModelProjectionRecord(
+        record_id="projection-unrelated",
+        snapshot_record_id=snapshot_record.record_id,
+        scope=snapshot_record.scope,
+        projection=unrelated_projection,
+        recorded_at=NOW,
+        record_version=1,
+    )
+
+    with pytest.raises(ValidationError, match="does not describe"):
+        WorldModelPersistResult(
+            status=WorldModelPersistStatus.INSERTED,
+            snapshot_record=snapshot_record,
+            projection_record=projection_record,
+            snapshot_inserted=True,
+            projection_inserted=True,
+        )
