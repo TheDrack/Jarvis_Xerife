@@ -1,6 +1,6 @@
 # ADR-007 — World Model: identidade canônica e projeção temporal
 
-- **Status:** Proposed — requer revisão arquitetural; não aceito nem implementado
+- **Status:** Accepted — aprovação arquitetural explícita registrada em 2026-12-06; implementação incremental pendente
 - **Data:** 2026-11-24
 - **Depende de:** ADR-002 e ADR-004
 - **Pré-requisito do roadmap:** C0-CAPABILITY-MAP, C0-GAPS-RECORDED e C0-NO-NAME-BASED-COMPLETION (verified em `docs/STATUS.md`)
@@ -190,9 +190,9 @@ A tabela tem RLS habilitado, sem policies; `service_role` tem SELECT/INSERT e a 
 
 A pendência C1 permanece arquitetural: definir a semântica de escopo/visibilidade na origem, além das decisões já listadas na seção 8. Nenhum dado foi escrito e nenhuma capacidade foi marcada como concluída.
 
-## 11. Proposta de resolução para revisão arquitetural — 2026-12-03
+## 11. Resolução arquitetural aprovada — 2026-12-06
 
-**Esta seção é uma proposta para revisão, não uma decisão aceita.** O status do ADR permanece `Proposed` até revisão arquitetural independente e aprovação explícita. As propostas abaixo resolvem as ambiguidades com defaults fail-closed e permitem implementar o primeiro slice sem inventar autoridade no worker.
+**Decisão:** os oito critérios desta seção foram aprovados explicitamente pelo responsável pelo projeto em 2026-12-06. Esta aprovação aceita a direção arquitetural e autoriza sua implementação incremental por PRs. Não autoriza migrations/DDL, alterações de grants, flags, segredos ou dados de produção. As regras abaixo são normativas para a implementação; qualquer desvio que altere escopo, visibilidade, isolamento ou retenção exige novo ADR ou revisão formal.
 
 ### 11.1 Taxonomia de escopo
 
@@ -259,4 +259,4 @@ A revisão arquitetural deve confirmar ou alterar explicitamente cada item abaix
 7. Estratégia mínima de persistência, idempotência, reconstrução e promoção de versões.
 8. Retenção, exclusão e validação de migrations em ambiente descartável/Preview.
 
-**Até a aprovação formal:** ADR-007 continua Proposed; nenhum worker recebe permissão nova; nenhum escopo é inferido; nenhuma migration ou integração de produção é habilitada. O primeiro slice puro pode continuar apenas com contratos que não dependam de autoridade de escopo, mantendo `scope_id` como dado obrigatório mas não tratando sua presença como prova de autorização.
+**Após a aprovação:** ADR-007 está Accepted. Nenhum worker recebe permissão nova por consequência deste ADR; nenhum escopo é inferido; nenhuma migration ou integração de produção é habilitada sem processo próprio de revisão e rollout. Todo incremento deve manter `scope_id` obrigatório e nunca tratar sua presença como prova de autorização.
