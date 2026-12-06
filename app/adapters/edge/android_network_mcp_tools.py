@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from app.adapters.edge.android_accessibility_client import accessibility_request
+from app.adapters.edge.android_vpn_flow_client import vpn_flow_request
 
 _PACKAGE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+\Z")
 
@@ -14,7 +14,7 @@ def read_android_network_flows_snapshot(package_filter: str = "") -> dict[str, A
     package_filter = package_filter.strip()
     if package_filter and not _PACKAGE_NAME.fullmatch(package_filter):
         raise ValueError("Invalid Android package name filter")
-    result = accessibility_request("/v1/network/flows")
+    result = vpn_flow_request("/v1/network/flows")
     flows = result.get("flows")
     if not isinstance(flows, list):
         raise RuntimeError("Android network snapshot returned an invalid flows collection")
