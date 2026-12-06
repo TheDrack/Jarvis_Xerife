@@ -229,13 +229,43 @@ class SourceScopeDecision:
             raise ValueError("status must be a ScopeDecisionStatus")
         if not isinstance(self.reason, ScopeDecisionReason):
             raise ValueError("reason must be a ScopeDecisionReason")
+        if not isinstance(self.projection_allowed, bool):
+            raise ValueError("projection_allowed must be a bool")
+        if not isinstance(self.public_read_only_reference_allowed, bool):
+            raise ValueError("public_read_only_reference_allowed must be a bool")
+        if self.scope is not None and not isinstance(self.scope, ScopeReference):
+            raise ValueError("scope must be a ScopeReference")
+        if self.visibility is not None and not isinstance(self.visibility, VisibilityClass):
+            raise ValueError("visibility must be a VisibilityClass")
         if isinstance(self.shared_identity_namespaces, str):
             raise ValueError("shared_identity_namespaces must be a collection")
-        object.__setattr__(
-            self, "shared_identity_namespaces", frozenset(self.shared_identity_namespaces)
+        namespaces = frozenset(
+            _non_blank(item, field_name="identity namespace", max_length=160)
+            for item in self.shared_identity_namespaces
         )
+        object.__setattr__(self, "shared_identity_namespaces", namespaces)
         if (self.policy_id is None) != (self.policy_version is None):
             raise ValueError("policy_id and policy_version must be present together")
+        if self.policy_id is not None:
+            object.__setattr__(
+                self, "policy_id",
+                _non_blank(self.policy_id, field_name="policy_id", max_length=120),
+            )
+            object.__setattr__(
+                self, "policy_version",
+                _non_blank(self.policy_version, field_name="policy_version", max_length=80),
+            )
+        for field_name, max_length in (
+            ("retention_policy_id", 120),
+            ("sensitivity_class", 80),
+        ):
+            value = getattr(self, field_name)
+            if value is not None:
+                object.__setattr__(
+                    self,
+                    field_name,
+                    _non_blank(value, field_name=field_name, max_length=max_length),
+                )
         if self.status is ScopeDecisionStatus.QUARANTINED:
             if (
                 self.scope is not None
@@ -307,12 +337,22 @@ class PublicEvidenceReference:
             "source_id",
             _non_blank(self.source_id, field_name="source_id", max_length=100),
         )
+        if not isinstance(self.source_scope, ScopeReference):
+            raise ValueError("source_scope must be a ScopeReference")
+        if not isinstance(self.target_scope, ScopeReference):
+            raise ValueError("target_scope must be a ScopeReference")
         if self.source_scope.scope_class is not ScopeClass.GLOBAL:
             raise ValueError("public evidence must originate in the global scope")
         if self.target_scope.scope_class is ScopeClass.GLOBAL:
             raise ValueError("public evidence target must be a private scope")
-        _non_blank(self.policy_id, field_name="policy_id", max_length=120)
-        _non_blank(self.policy_version, field_name="policy_version", max_length=80)
+        object.__setattr__(
+            self, "policy_id",
+            _non_blank(self.policy_id, field_name="policy_id", max_length=120),
+        )
+        object.__setattr__(
+            self, "policy_version",
+            _non_blank(self.policy_version, field_name="policy_version", max_length=80),
+        )
 
     @property
     def read_only(self) -> bool:
@@ -388,14 +428,17 @@ class SourceScopePolicy:
         context: TrustedScopeContext | None = None,
     ) -> SourceScopeDecision:
         """Classify a source without accepting scope or owner data from its payload."""
-        if not isinstance(source_id, str) or not source_id.strip():
+        try:
+            normalized_source_id = _non_blank(
+                source_id, field_name="source_id", max_length=100
+            )
+        except ValueError:
             return SourceScopeDecision.quarantined(
                 "invalid_source",
                 ScopeDecisionReason.INVALID_SOURCE_ID,
                 policy_id=self.policy_id,
                 policy_version=self.policy_version,
             )
-        normalized_source_id = source_id.strip()
         if not _is_aware(now):
             return self._quarantine(
                 normalized_source_id, ScopeDecisionReason.INVALID_EVALUATION_TIME
