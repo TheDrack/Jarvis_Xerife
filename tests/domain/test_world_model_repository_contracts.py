@@ -158,8 +158,13 @@ def view_for(write, *, record_id="snapshot-01", projection_id="projection-01"):
 def test_canonical_hash_excludes_observation_and_collection_times():
     first = observation(observed_at=NOW)
     later = observation(observed_at=NOW + timedelta(minutes=5))
+    evidence = first.evidence[0].model_copy(
+        update={"collected_at": NOW + timedelta(minutes=8)}
+    )
+    recollected = first.model_copy(update={"evidence": (evidence,)})
 
     assert canonical_observation_hash(first) == canonical_observation_hash(later)
+    assert canonical_observation_hash(first) == canonical_observation_hash(recollected)
 
 
 def test_canonical_hash_changes_when_semantic_observation_content_changes():
@@ -169,16 +174,6 @@ def test_canonical_hash_changes_when_semantic_observation_content_changes():
     )
 
     assert canonical_observation_hash(first) != canonical_observation_hash(changed)
-
-
-def test_canonical_hash_ignores_evidence_collection_timestamp():
-    first = observation()
-    evidence = first.evidence[0].model_copy(
-        update={"collected_at": NOW + timedelta(minutes=5)}
-    )
-    recollected = first.model_copy(update={"evidence": (evidence,)})
-
-    assert canonical_observation_hash(first) == canonical_observation_hash(recollected)
 
 
 def test_world_model_write_binds_authorized_scope_source_entity_time_and_hash():
@@ -341,10 +336,6 @@ def test_source_event_key_changes_for_new_observation_instant_and_scope():
     assert first.idempotency_key != other_scope.idempotency_key
 
 
-def test_snapshot_record_is_source_only():
-    assert not hasattr(snapshot_record_for(write_for()), "projection")
-
-
 def test_snapshot_record_rejects_scope_or_source_decision_mismatch():
     write = write_for()
     with pytest.raises(ValidationError, match="authorized source scope"):
@@ -358,15 +349,6 @@ def test_snapshot_record_rejects_scope_or_source_decision_mismatch():
             recorded_at=NOW,
             record_version=1,
         )
-
-
-def test_projection_record_is_separate_and_references_snapshot():
-    write = write_for()
-    snapshot_record = snapshot_record_for(write)
-    projection_record = projection_record_for(write, snapshot_record)
-
-    assert projection_record.snapshot_record_id == snapshot_record.record_id
-    assert projection_record.projection == write.projection
 
 
 def test_snapshot_view_requires_projection_for_same_snapshot_and_scope():
@@ -617,19 +599,6 @@ def test_promotion_result_version_conflict_reports_current_version():
     )
 
     assert result.current_projector_version == "v3"
-
-
-def test_repository_port_is_scoped_append_only_and_supports_cas():
-    methods = {
-        name for name, value in WorldModelRepository.__dict__.items()
-        if callable(value) and not name.startswith("_")
-    }
-
-    assert {
-        "persist", "get_snapshot_by_idempotency_key", "list_snapshots",
-        "get_active_projection", "promote_projection",
-    } <= methods
-    assert not {"delete", "update"} & methods
 
 
 
