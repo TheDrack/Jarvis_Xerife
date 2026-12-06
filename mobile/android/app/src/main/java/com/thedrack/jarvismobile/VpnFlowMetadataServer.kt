@@ -42,6 +42,9 @@ internal class VpnFlowMetadataServer(
     val boundPort: Int
         get() = serverSocket?.localPort ?: -1
 
+    val boundAddress: String?
+        get() = serverSocket?.inetAddress?.hostAddress
+
     @Synchronized
     fun start() {
         if (serverSocket?.isClosed == false) return
