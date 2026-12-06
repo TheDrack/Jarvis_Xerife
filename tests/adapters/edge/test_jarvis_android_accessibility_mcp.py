@@ -159,7 +159,7 @@ def test_android_network_flows_snapshot_uses_authenticated_loopback_route(monkey
             ],
         }
 
-    monkeypatch.setattr(module, "accessibility_request", fake_request)
+    monkeypatch.setattr(module, "vpn_flow_request", fake_request, raising=False)
     result = module.read_android_network_flows_snapshot("com.example.chat")
 
     assert captured["path"] == "/v1/network/flows"
