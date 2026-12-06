@@ -34,7 +34,9 @@ class WorldModelRepository(Protocol):
     (observed_at, record_id) keyset pagination. Projection promotion is a
     compare-and-swap of the active-version pointer only; prior snapshots and
     projection versions remain immutable. No delete or in-place snapshot update
-    operation is part of this port.
+    operation is part of this port. Idempotency claims must be retained for at
+    least the source snapshot's retention period and the maximum queue replay
+    horizon; they must not expire before a retry can be redelivered.
     """
 
     def append_snapshot(self, write: WorldModelWrite) -> WorldModelAppendResult:
