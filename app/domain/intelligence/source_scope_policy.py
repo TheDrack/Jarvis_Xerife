@@ -465,7 +465,7 @@ class SourceScopePolicy(BaseModel):
                 )
             return self._authorized(
                 definition,
-                ScopeReference(ScopeClass.GLOBAL, self.global_scope_id),
+                ScopeReference(scope_class=ScopeClass.GLOBAL, scope_id=self.global_scope_id),
                 public_read_only_reference_allowed=True,
             )
 
