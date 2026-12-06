@@ -130,7 +130,25 @@ class WorldModelWrite(BaseModel):
         return self.scope_decision.scope
 
     @property
+    def source_snapshot_hash(self) -> str:
+        return canonical_observation_hash(self.source_snapshot)
+
+    @property
     def idempotency_key(self) -> str:
+        """Stable source-event key; unchanged by payload edits or projector upgrades."""
+        intent = {
+            "scope_class": self.scope.scope_class.value,
+            "scope_id": self.scope.scope_id,
+            "source_id": self.source_snapshot.source_id,
+            "observation_id": self.source_snapshot.observation_id,
+            "entity_type": self.source_snapshot.entity_type,
+            "entity_id": self.source_snapshot.entity_id,
+        }
+        canonical = json.dumps(intent, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    @property
+    def projection_idempotency_key(self) -> str:
         return self.projection.idempotency_key
 
 
@@ -156,6 +174,7 @@ class WorldModelAppendStatus(str, Enum):
     INSERTED = "inserted"
     DUPLICATE = "duplicate"
     IDEMPOTENCY_CONFLICT = "idempotency_conflict"
+    IN_PROGRESS = "in_progress"
 
 
 class WorldModelAppendResult(BaseModel):
@@ -167,13 +186,29 @@ class WorldModelAppendResult(BaseModel):
     scope: ScopeReference
     idempotency_key: IdempotencyKey
     record: WorldModelSnapshotRecord | None = None
+    retry_after_seconds: StrictInt | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def validate_result(self) -> "WorldModelAppendResult":
-        if self.status is WorldModelAppendStatus.IDEMPOTENCY_CONFLICT:
+        if self.status in {
+            WorldModelAppendStatus.IDEMPOTENCY_CONFLICT,
+            WorldModelAppendStatus.IN_PROGRESS,
+        }:
             if self.record is not None:
-                raise ValueError("idempotency conflict cannot return a replacement record")
+                raise ValueError("conflict or in-progress results cannot return a record")
+            if (
+                self.status is WorldModelAppendStatus.IN_PROGRESS
+                and self.retry_after_seconds is None
+            ):
+                raise ValueError("in-progress result requires retry_after_seconds")
+            if (
+                self.status is WorldModelAppendStatus.IDEMPOTENCY_CONFLICT
+                and self.retry_after_seconds is not None
+            ):
+                raise ValueError("idempotency conflict is not a retryable lock timeout")
             return self
+        if self.retry_after_seconds is not None:
+            raise ValueError("completed append results cannot request a retry delay")
         if self.record is None:
             raise ValueError("inserted or duplicate append results require the stored record")
         if self.record.write.scope != self.scope:
