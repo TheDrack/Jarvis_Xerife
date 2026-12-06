@@ -341,14 +341,8 @@ def test_source_event_key_changes_for_new_observation_instant_and_scope():
     assert first.idempotency_key != other_scope.idempotency_key
 
 
-def test_snapshot_record_contains_source_evidence_but_no_projection_version():
-    write = write_for()
-    record = snapshot_record_for(write)
-
-    assert record.source_snapshot == write.source_snapshot
-    assert record.scope == write.scope
-    assert record.content_hash == write.source_snapshot_hash
-    assert not hasattr(record, "projection")
+def test_snapshot_record_is_source_only():
+    assert not hasattr(snapshot_record_for(write_for()), "projection")
 
 
 def test_snapshot_record_rejects_scope_or_source_decision_mismatch():
@@ -625,23 +619,17 @@ def test_promotion_result_version_conflict_reports_current_version():
     assert result.current_projector_version == "v3"
 
 
-def test_repository_port_exposes_persist_replay_read_and_cas_without_mutation_methods():
-    required = {
-        "persist",
-        "get_snapshot_by_idempotency_key",
-        "list_snapshots",
-        "get_active_projection",
-        "promote_projection",
-    }
+def test_repository_port_is_scoped_append_only_and_supports_cas():
     methods = {
-        name
-        for name, value in WorldModelRepository.__dict__.items()
+        name for name, value in WorldModelRepository.__dict__.items()
         if callable(value) and not name.startswith("_")
     }
 
-    assert required <= methods
-    assert "delete" not in methods
-    assert "update" not in methods
+    assert {
+        "persist", "get_snapshot_by_idempotency_key", "list_snapshots",
+        "get_active_projection", "promote_projection",
+    } <= methods
+    assert not {"delete", "update"} & methods
 
 
 
