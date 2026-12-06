@@ -28,6 +28,7 @@ class JarvisVpnService : VpnService() {
     private var hevTransport: ParcelFileDescriptor? = null
     private var packetRelay: TunPacketRelay? = null
     private var flowCollector: FlowAttributionCollector? = null
+    private var flowMetadataServer: VpnFlowMetadataServer? = null
     private val stopping = AtomicBoolean(false)
     private val startupRequested = AtomicBoolean(false)
     private val cleanupQueued = AtomicBoolean(false)
@@ -200,6 +201,18 @@ class JarvisVpnService : VpnService() {
         activeEngine = nativeEngine
         activeFlowCollector = collector
         isRunning = true
+        runCatching {
+            val metadataServer = VpnFlowMetadataServer(
+                authorizer = { authorization ->
+                    AccessibilityBridgeCredentials.isAuthorized(applicationContext, authorization)
+                },
+                snapshotProvider = { NetworkFlowSnapshotJson.build(applicationContext) }
+            )
+            metadataServer.start()
+            flowMetadataServer = metadataServer
+        }.onFailure {
+            Log.w(TAG, "VPN flow metadata bridge could not start", it)
+        }
     }
 
     private fun startVpnForeground() {
@@ -269,6 +282,8 @@ class JarvisVpnService : VpnService() {
         packetRelay = null
         runCatching { hevTransport?.close() }
         hevTransport = null
+        runCatching { flowMetadataServer?.close() }
+        flowMetadataServer = null
         activeEngine = null
         activeFlowCollector = null
         isRunning = false
