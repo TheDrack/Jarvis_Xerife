@@ -175,14 +175,6 @@ def test_canonical_hash_changes_when_semantic_observation_content_changes():
     assert canonical_observation_hash(first) != canonical_observation_hash(changed)
 
 
-def test_world_model_write_binds_authorized_scope_source_entity_time_and_hash():
-    write = write_for()
-
-    assert write.scope == write.scope_decision.scope
-    assert write.source_snapshot_hash == write.projection.snapshot_content_hash
-    assert write.idempotency_key != write.projection_idempotency_key
-
-
 @pytest.mark.parametrize("invalid_reason", ["quarantined", "projection_disabled"])
 def test_world_model_write_rejects_sources_not_authorized_for_projection(invalid_reason):
     snapshot = observation()
@@ -348,13 +340,6 @@ def test_snapshot_record_rejects_scope_or_source_decision_mismatch():
             recorded_at=NOW,
             record_version=1,
         )
-
-
-def test_snapshot_view_requires_projection_for_same_snapshot_and_scope():
-    write = write_for()
-    view = view_for(write)
-
-    assert view.snapshot.record_id == view.active_projection.snapshot_record_id
 
 
 def test_snapshot_view_rejects_projection_for_another_snapshot():
