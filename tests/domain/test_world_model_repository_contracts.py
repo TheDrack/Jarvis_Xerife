@@ -61,6 +61,7 @@ def decision(
     scope_id="user_opaque_01",
     namespaces=(),
     projection_allowed=True,
+    policy_version="v1",
 ):
     is_global = scope_class is ScopeClass.GLOBAL
     return SourceScopeDecision(
@@ -78,7 +79,7 @@ def decision(
         retention_policy_id="retention-90d",
         sensitivity_class="public" if is_global else "personal",
         policy_id="jarvis.source-scope",
-        policy_version="v1",
+        policy_version=policy_version,
         public_read_only_reference_allowed=is_global,
     )
 
@@ -134,7 +135,7 @@ def projection_record_for(write, snapshot_record, *, record_id="projection-01"):
     return WorldModelProjectionRecord(
         record_id=record_id,
         snapshot_record_id=snapshot_record.record_id,
-        scope=snapshot_record.scope,
+        scope_decision=write.scope_decision,
         projection=write.projection,
         recorded_at=NOW,
         record_version=1,
@@ -582,37 +583,43 @@ def test_promotion_result_version_conflict_reports_current_version():
 
 
 
-def test_snapshot_view_rejects_shared_identity_not_allowlisted_by_snapshot_policy():
+def test_reprojection_can_use_a_new_policy_allowlist_without_mutating_source_snapshot():
     snapshot = observation()
-    scope_decision = decision()
-    write = write_for(snapshot=snapshot, scope_decision=scope_decision)
+    original_decision = decision(policy_version="v1")
+    write = write_for(snapshot=snapshot, scope_decision=original_decision)
     snapshot_record = snapshot_record_for(write)
+    upgraded_decision = decision(
+        namespaces=(SHARED_NAMESPACE,),
+        policy_version="v2",
+    )
     claim = CanonicalIdentityClaim(
         namespace=SHARED_NAMESPACE,
         key_digest=sha256(b"aircraft-01").hexdigest(),
         method="icao24",
-        version="v1",
+        version="v2",
     )
     shared_projection = projection(
         snapshot,
-        scope_decision,
+        upgraded_decision,
+        projector_version="v2",
         identity_claim=claim,
-        projector_namespaces=(SHARED_NAMESPACE,),
     )
     projection_record = WorldModelProjectionRecord(
-        record_id="projection-shared",
+        record_id="projection-shared-v2",
         snapshot_record_id=snapshot_record.record_id,
-        scope=snapshot_record.scope,
+        scope_decision=upgraded_decision,
         projection=shared_projection,
         recorded_at=NOW,
-        record_version=1,
+        record_version=2,
     )
 
-    with pytest.raises(ValidationError, match="not allowlisted"):
-        WorldModelSnapshotView(
-            snapshot=snapshot_record,
-            active_projection=projection_record,
-        )
+    view = WorldModelSnapshotView(
+        snapshot=snapshot_record,
+        active_projection=projection_record,
+    )
+
+    assert view.snapshot.scope_decision.policy_version == "v1"
+    assert view.active_projection.scope_decision.policy_version == "v2"
 
 
 
@@ -624,7 +631,7 @@ def test_persist_result_rejects_projection_not_bound_to_snapshot_content():
     projection_record = WorldModelProjectionRecord(
         record_id="projection-unrelated",
         snapshot_record_id=snapshot_record.record_id,
-        scope=snapshot_record.scope,
+        scope_decision=write.scope_decision,
         projection=unrelated_projection,
         recorded_at=NOW,
         record_version=1,
