@@ -330,7 +330,7 @@ def test_append_result_inserted_requires_matching_record():
     result = WorldModelAppendResult(
         status=WorldModelAppendStatus.INSERTED,
         scope=record.write.scope_decision.scope,
-        idempotency_key=record.write.projection.idempotency_key,
+        idempotency_key=record.write.idempotency_key,
         record=record,
     )
 
@@ -343,7 +343,7 @@ def test_append_result_duplicate_is_a_successful_idempotent_replay():
     result = WorldModelAppendResult(
         status=WorldModelAppendStatus.DUPLICATE,
         scope=record.write.scope_decision.scope,
-        idempotency_key=record.write.projection.idempotency_key,
+        idempotency_key=record.write.idempotency_key,
         record=record,
     )
 
@@ -370,7 +370,7 @@ def test_append_result_rejects_record_from_another_scope():
         WorldModelAppendResult(
             status=WorldModelAppendStatus.INSERTED,
             scope=ScopeReference(scope_class=ScopeClass.USER, scope_id="user_opaque_01"),
-            idempotency_key=record.write.projection.idempotency_key,
+            idempotency_key=record.write.idempotency_key,
             record=record,
         )
 
@@ -609,3 +609,65 @@ def test_repository_port_exposes_scoped_append_replay_read_and_cas_only():
     assert required <= methods
     assert "delete" not in methods
     assert "update" not in methods
+
+
+
+def test_source_event_idempotency_key_is_stable_across_projector_upgrades():
+    snapshot = observation()
+    scope_decision = decision()
+    first = write_for(snapshot=snapshot, scope_decision=scope_decision)
+    upgraded = write_for(
+        snapshot=snapshot,
+        scope_decision=scope_decision,
+        projection_override=projection(
+            snapshot,
+            scope_decision,
+            projector_version="v2",
+        ),
+    )
+
+    assert first.idempotency_key == upgraded.idempotency_key
+    assert first.projection_idempotency_key != upgraded.projection_idempotency_key
+
+
+def test_reused_source_event_key_with_changed_content_has_a_different_content_hash():
+    snapshot = observation()
+    changed = snapshot.model_copy(
+        update={"attributes": {"speed_mps": 121.0, "grounded": False}}
+    )
+    first = write_for(snapshot=snapshot)
+    changed_write = write_for(snapshot=changed)
+
+    assert first.idempotency_key == changed_write.idempotency_key
+    assert first.source_snapshot_hash != changed_write.source_snapshot_hash
+
+
+def test_source_event_idempotency_key_is_scope_isolated():
+    snapshot = observation()
+    first = write_for(snapshot=snapshot, scope_decision=decision(scope_id="user_opaque_01"))
+    second = write_for(snapshot=snapshot, scope_decision=decision(scope_id="user_opaque_02"))
+
+    assert first.idempotency_key != second.idempotency_key
+
+
+def test_in_flight_duplicate_returns_bounded_retry_contract():
+    scope = ScopeReference(scope_class=ScopeClass.USER, scope_id="user_opaque_01")
+    result = WorldModelAppendResult(
+        status=WorldModelAppendStatus.IN_PROGRESS,
+        scope=scope,
+        idempotency_key=sha256(b"in-flight").hexdigest(),
+        retry_after_seconds=2,
+    )
+
+    assert result.retry_after_seconds == 2
+
+
+def test_in_flight_duplicate_requires_retry_delay():
+    scope = ScopeReference(scope_class=ScopeClass.USER, scope_id="user_opaque_01")
+
+    with pytest.raises(ValidationError, match="retry_after_seconds"):
+        WorldModelAppendResult(
+            status=WorldModelAppendStatus.IN_PROGRESS,
+            scope=scope,
+            idempotency_key=sha256(b"in-flight").hexdigest(),
+        )
