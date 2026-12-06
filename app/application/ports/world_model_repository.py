@@ -23,9 +23,12 @@ class WorldModelRepository(Protocol):
     """Append-only snapshot repository with scoped replay and CAS promotion.
 
     Implementations must atomically persist the source snapshot and projection.
-    Idempotency is unique within the exact (scope_class, scope_id) pair:
-    identical retries return DUPLICATE; reuse of a key with different content
-    returns IDEMPOTENCY_CONFLICT and never overwrites the original snapshot.
+    The source-event idempotency key is stable across projector upgrades and
+    unique within the exact (scope_class, scope_id) pair. Identical retries
+    return DUPLICATE; reuse of a key with different source content returns
+    IDEMPOTENCY_CONFLICT and never overwrites the original snapshot. A bounded
+    wait on an in-flight duplicate returns IN_PROGRESS with retry_after_seconds;
+    callers must retry with the same key, never mint a new one.
 
     Snapshot reads always require a typed ScopeReference and use stable
     (observed_at, record_id) keyset pagination. Projection promotion is a
@@ -35,7 +38,12 @@ class WorldModelRepository(Protocol):
     """
 
     def append_snapshot(self, write: WorldModelWrite) -> WorldModelAppendResult:
-        """Atomically append source evidence and its policy-bound projection."""
+        """Atomically append source evidence and its policy-bound projection.
+
+        Claim the scoped source-event key atomically. Same key/same content is a
+        duplicate; same key/different content is a conflict. A lock timeout on
+        an unresolved in-flight claim returns IN_PROGRESS for same-key retry.
+        """
         ...
 
     def get_snapshot_by_idempotency_key(
