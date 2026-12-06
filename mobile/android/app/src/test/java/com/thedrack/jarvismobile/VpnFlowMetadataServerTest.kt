@@ -2,6 +2,8 @@ package com.thedrack.jarvismobile
 
 import java.net.Socket
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -16,6 +18,7 @@ class VpnFlowMetadataServerTest {
         )
         server.start()
         try {
+            assertEquals("127.0.0.1", server.boundAddress)
             val response = exchange(
                 server.boundPort,
                 "GET /v1/network/flows HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer test-token\r\nConnection: close\r\n\r\n"
@@ -29,12 +32,12 @@ class VpnFlowMetadataServerTest {
 
     @Test
     fun rejectsRequestsWithoutThePairingBearerToken() {
-        var snapshotCalled = false
+        val snapshotCalled = AtomicBoolean(false)
         val server = VpnFlowMetadataServer(
             port = 0,
             authorizer = { false },
             snapshotProvider = {
-                snapshotCalled = true
+                snapshotCalled.set(true)
                 JSONObject().put("flow_count", 1)
             }
         )
@@ -45,7 +48,7 @@ class VpnFlowMetadataServerTest {
                 "GET /v1/network/flows HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
             )
             assertTrue(response.startsWith("HTTP/1.1 401"))
-            assertFalse(snapshotCalled)
+            assertFalse(snapshotCalled.get())
         } finally {
             server.close()
         }
