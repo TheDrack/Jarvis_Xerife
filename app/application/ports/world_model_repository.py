@@ -5,7 +5,10 @@ from __future__ import annotations
 from typing import Protocol
 
 from app.domain.intelligence.source_scope_policy import ScopeReference
+from app.domain.intelligence.world_model import WorldModelProjection
 from app.domain.intelligence.world_model_repository import (
+  EntityId,
+  IdempotencyKey,
     WorldModelAppendResult,
     WorldModelPromotionCommand,
     WorldModelPromotionResult,
@@ -33,26 +36,38 @@ class WorldModelRepository(Protocol):
 
     def append_snapshot(self, write: WorldModelWrite) -> WorldModelAppendResult:
         """Atomically append source evidence and its policy-bound projection."""
+        ...
 
     def get_snapshot_by_idempotency_key(
         self,
         scope: ScopeReference,
-        idempotency_key: str,
+        idempotency_key: IdempotencyKey,
     ) -> WorldModelSnapshotRecord | None:
         """Retrieve one record inside the exact typed scope."""
+        ...
 
     def list_snapshots(
         self,
         scope: ScopeReference,
-        entity_id: str,
+        entity_id: EntityId,
         *,
         cursor: WorldModelSnapshotCursor | None = None,
         limit: int = 100,
     ) -> WorldModelSnapshotPage:
         """Read an entity's immutable snapshots in deterministic keyset order."""
+        ...
+
+    def get_active_projection(
+        self,
+        scope: ScopeReference,
+        entity_id: EntityId,
+    ) -> WorldModelProjection | None:
+        """Read the active projection for one entity inside the exact scope."""
+        ...
 
     def promote_projection(
         self,
         command: WorldModelPromotionCommand,
     ) -> WorldModelPromotionResult:
         """CAS the active projector version without mutating stored snapshots."""
+        ...
