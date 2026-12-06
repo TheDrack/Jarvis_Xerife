@@ -97,7 +97,7 @@ def test_global_source_requires_explicit_public_policy_and_uses_opaque_global_sc
     decision = policy(source("public_feed")).classify("public_feed", now=NOW)
 
     assert decision.status is ScopeDecisionStatus.AUTHORIZED
-    assert decision.scope == ScopeReference(ScopeClass.GLOBAL, GLOBAL_SCOPE_ID)
+    assert decision.scope == ScopeReference(scope_class=ScopeClass.GLOBAL, scope_id=GLOBAL_SCOPE_ID)
     assert decision.visibility is VisibilityClass.PUBLIC
     assert decision.projection_allowed is True
     assert decision.public_read_only_reference_allowed is True
@@ -153,7 +153,7 @@ def test_private_source_uses_only_the_exact_trusted_scope_reference():
     )
 
     assert decision.status is ScopeDecisionStatus.AUTHORIZED
-    assert decision.scope == ScopeReference(ScopeClass.USER, "user_opaque_02")
+    assert decision.scope == ScopeReference(scope_class=ScopeClass.USER, scope_id="user_opaque_02")
     assert decision.public_read_only_reference_allowed is False
 
 
@@ -378,7 +378,7 @@ def test_global_public_evidence_can_be_referenced_read_only_from_private_scope()
     )
 
     assert isinstance(reference, PublicEvidenceReference)
-    assert reference.source_scope == ScopeReference(ScopeClass.GLOBAL, GLOBAL_SCOPE_ID)
+    assert reference.source_scope == ScopeReference(scope_class=ScopeClass.GLOBAL, scope_id=GLOBAL_SCOPE_ID)
     assert reference.target_scope == target.scope
     assert reference.read_only is True
     assert reference.identity_merge_allowed is False
