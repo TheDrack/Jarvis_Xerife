@@ -392,3 +392,33 @@ def test_chatgpt_app_activity_tool_is_registered_as_read_only():
     register_android_network_tools(server)
 
     assert "android_chatgpt_app_activity" in server.tools
+
+
+
+def test_chatgpt_app_activity_ignores_malformed_byte_counters(monkeypatch):
+    from app.adapters.edge import android_network_mcp_tools as module
+
+    monkeypatch.setattr(
+        module,
+        "read_android_network_flows_snapshot",
+        lambda _package: {
+            "capture_owner": "jarvis",
+            "capture_reason": "capturing",
+            "flow_metadata_opt_in": True,
+            "flows": [
+                {
+                    "package_names": ["com.openai.chatgpt"],
+                    "attribution_status": "resolved",
+                    "closed": False,
+                    "tx_bytes": -10,
+                    "rx_bytes": True,
+                }
+            ],
+        },
+    )
+
+    result = module.read_android_chatgpt_app_activity()
+
+    assert result["connection_detected"] is True
+    assert result["tx_bytes"] == 0
+    assert result["rx_bytes"] == 0
