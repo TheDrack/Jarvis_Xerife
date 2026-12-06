@@ -327,6 +327,10 @@ class WorldModelPersistResult(BaseModel):
             or self.projection_record.scope != self.snapshot_record.scope
         ):
             raise ValueError("persisted projection must reference the returned source snapshot")
+        WorldModelSnapshotView(
+            snapshot=self.snapshot_record,
+            active_projection=self.projection_record,
+        )
         if self.status is WorldModelPersistStatus.INSERTED and not self.snapshot_inserted:
             raise ValueError("inserted result must insert the source snapshot")
         if self.status is WorldModelPersistStatus.DUPLICATE and (
