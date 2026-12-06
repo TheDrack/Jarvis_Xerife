@@ -34,7 +34,10 @@ class WorldModelRepository(Protocol):
     retention period and the maximum queue replay horizon. Projection versions
     are immutable. Promotion changes only the active-version pointer using
     compare-and-swap against one snapshot record. No delete or in-place source
-    snapshot update operation is part of this port.
+    snapshot update operation is part of this port. Promotion implementations
+    reload the referenced snapshot in the exact scope and verify source,
+    provider entity, observed_at, semantic content hash and identity namespace
+    authorization before storing a replacement projection version.
     """
 
     def persist(self, write: WorldModelWrite) -> WorldModelPersistResult:
