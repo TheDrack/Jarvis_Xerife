@@ -4,7 +4,6 @@ from hashlib import sha256
 import pytest
 from pydantic import ValidationError
 
-from app.application.ports.world_model_repository import WorldModelRepository
 from app.domain.intelligence.contracts import IntelligenceEvidence, IntelligenceObservation
 from app.domain.intelligence.source_scope_policy import (
     ScopeClass,
