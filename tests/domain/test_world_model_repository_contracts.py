@@ -357,33 +357,29 @@ def test_snapshot_view_rejects_projection_for_another_snapshot():
         )
 
 
-def test_persist_result_inserted_returns_both_independent_records():
+@pytest.mark.parametrize(
+    ("status", "snapshot_inserted", "projection_inserted"),
+    [
+        (WorldModelPersistStatus.INSERTED, True, True),
+        (WorldModelPersistStatus.DUPLICATE, False, False),
+    ],
+)
+def test_persist_result_success_states_require_both_records(
+    status, snapshot_inserted, projection_inserted
+):
     write = write_for()
     snapshot_record = snapshot_record_for(write)
     projection_record = projection_record_for(write, snapshot_record)
     result = WorldModelPersistResult(
-        status=WorldModelPersistStatus.INSERTED,
+        status=status,
         snapshot_record=snapshot_record,
         projection_record=projection_record,
-        snapshot_inserted=True,
-        projection_inserted=True,
+        snapshot_inserted=snapshot_inserted,
+        projection_inserted=projection_inserted,
     )
 
-    assert result.snapshot_inserted is True
-    assert result.projection_inserted is True
-
-
-def test_persist_result_duplicate_does_not_insert_either_record():
-    write = write_for()
-    snapshot_record = snapshot_record_for(write)
-    projection_record = projection_record_for(write, snapshot_record)
-    result = WorldModelPersistResult(
-        status=WorldModelPersistStatus.DUPLICATE,
-        snapshot_record=snapshot_record,
-        projection_record=projection_record,
-    )
-
-    assert result.status is WorldModelPersistStatus.DUPLICATE
+    assert result.snapshot_inserted is snapshot_inserted
+    assert result.projection_inserted is projection_inserted
 
 
 def test_persist_result_reprojected_adds_version_without_rewriting_snapshot():
