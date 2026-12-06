@@ -265,6 +265,12 @@ class WorldModelSnapshotView(BaseModel):
             or projection.snapshot_content_hash != snapshot.content_hash
         ):
             raise ValueError("active projection does not describe the stored source snapshot")
+        if (
+            projection.identity_kind == "shared"
+            and projection.identity_namespace
+            not in snapshot.scope_decision.shared_identity_namespaces
+        ):
+            raise ValueError("active shared identity is not allowlisted by source policy")
         return self
 
 
