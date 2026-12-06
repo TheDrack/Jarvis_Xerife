@@ -29,7 +29,6 @@ def read_android_network_flows_snapshot(package_filter: str = "") -> dict[str, A
     return result
 
 
-
 _CHATGPT_PACKAGE = "com.openai.chatgpt"
 
 
@@ -77,7 +76,9 @@ def read_android_chatgpt_app_activity() -> dict[str, Any]:
 
     def byte_count(flow: dict[str, Any], key: str) -> int:
         value = flow.get(key, 0)
-        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return value
+        return 0
 
     timestamps = [
         value
@@ -93,7 +94,9 @@ def read_android_chatgpt_app_activity() -> dict[str, Any]:
         "capture_reason": capture_reason,
         "flow_metadata_opt_in": True,
         "recent_flow_count": len(attributed),
-        "active_connection_count": sum(flow.get("closed") is False for flow in attributed),
+        "active_connection_count": sum(
+            flow.get("closed") is False for flow in attributed
+        ),
         "last_seen_at": max(timestamps) if timestamps else None,
         "tx_bytes": sum(byte_count(flow, "tx_bytes") for flow in attributed),
         "rx_bytes": sum(byte_count(flow, "rx_bytes") for flow in attributed),
