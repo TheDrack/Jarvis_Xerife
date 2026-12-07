@@ -29,7 +29,7 @@ class ToolRequest(BaseModel):
     tool_version: Optional[str] = Field(
         default=None, min_length=5, max_length=64
     )
-    capability: Optional[str] = Field(default=None, min_length=1)
+    capability: str | None = Field(default=None, min_length=1, max_length=128)
     arguments: dict[str, Any] = Field(default_factory=dict)
     caller: str = Field(
         default="anonymous",
@@ -110,6 +110,9 @@ class ToolExecutionEvent(BaseModel):
     task_id: Optional[str] = None
     attempt_id: Optional[str] = None
     tool_id: str
+    capability_alias: str | None = Field(default=None, max_length=128)
+    capability_intent: str | None = Field(default=None, max_length=128)
+    capability_id: str | None = Field(default=None, max_length=128)
     tool_version: Optional[str] = None
     provider: Optional[str] = None
     request_fingerprint: Optional[str] = None

@@ -16,6 +16,10 @@ from typing import Any, Callable, Optional
 
 from jsonschema import Draft202012Validator, ValidationError
 
+from app.domain.models.capability_alias_registry import (
+    AliasRegistryError,
+    CapabilityAliasRegistry,
+)
 from app.runtime.toolbox.contracts import (
     ToolAuthorizationDecision,
     ToolExecutionEvent,
@@ -64,6 +68,7 @@ class ToolDispatcher:
         resolver: Optional[Callable[[str], Any]] = None,
         authorizer: Any = None,
         event_sink: Optional[Callable[[ToolExecutionEvent], None]] = None,
+        capability_alias_registry: CapabilityAliasRegistry | None = None,
         max_idempotency_entries: int = 10000,
     ) -> None:
         self.registry = registry
@@ -74,6 +79,7 @@ class ToolDispatcher:
         self._resolver = resolver
         self._authorizer = authorizer
         self._event_sink = event_sink
+        self._capability_alias_registry = capability_alias_registry
         self._max_idempotency_entries = max(1, int(max_idempotency_entries))
         self._lock = threading.RLock()
         self._inflight: dict[tuple[str, str, str, str, str, str], str] = {}
@@ -102,12 +108,36 @@ class ToolDispatcher:
         )
         started = time.monotonic()
         started_at = datetime.now(timezone.utc)
+        capability_alias: str | None = None
+        capability_intent: str | None = None
+        canonical_capability: str | None = None
+
+        def finish(
+            request_envelope: ToolRequest,
+            manifest: ToolManifest | None,
+            started_at_monotonic: float,
+            request_started_at: Any,
+            result: ToolResult,
+            authorization_decision: ToolAuthorizationDecision | None = None,
+        ) -> ToolResult:
+            return self._finish(
+                request_envelope,
+                manifest,
+                started_at_monotonic,
+                request_started_at,
+                result,
+                authorization_decision,
+                capability_alias=capability_alias,
+                capability_intent=capability_intent,
+                capability_id=canonical_capability,
+            )
+
         try:
             manifest = self.registry.get(
                 envelope.tool_id, envelope.tool_version
             )
         except ValueError as exc:
-            return self._finish(
+            return finish(
                 envelope,
                 None,
                 started,
@@ -121,7 +151,7 @@ class ToolDispatcher:
             )
 
         if manifest is None:
-            return self._finish(
+            return finish(
                 envelope,
                 None,
                 started,
@@ -138,11 +168,41 @@ class ToolDispatcher:
         requested_capability = envelope.capability
         if requested_capability is None and len(manifest.capabilities) == 1:
             requested_capability = manifest.capabilities[0]
-        if (
-            requested_capability is None
-            or requested_capability not in manifest.capabilities
-        ):
-            return self._finish(
+            canonical_capability = requested_capability
+            envelope = envelope.model_copy(update={"capability": canonical_capability})
+        elif requested_capability in manifest.capabilities:
+            canonical_capability = requested_capability
+        elif requested_capability and self._capability_alias_registry is not None:
+            capability_alias = requested_capability
+            try:
+                alias_binding, alias_capability = self._capability_alias_registry.resolve(
+                    requested_capability
+                )
+            except AliasRegistryError:
+                return finish(
+                    envelope, manifest, started, started_at,
+                    self._failure(
+                        envelope, "rejected", "capability_not_declared",
+                        "A capability solicitada não está declarada nem possui alias registrado.",
+                    ),
+                )
+            capability_alias = alias_binding.alias
+            capability_intent = alias_binding.intent
+            canonical_capability = alias_capability.capability_id
+            if canonical_capability not in manifest.capabilities:
+                return finish(
+                    envelope, manifest, started, started_at,
+                    self._failure(
+                        envelope, "rejected", "capability_not_declared",
+                        "O alias resolve para uma capability não declarada neste manifesto.",
+                    ),
+                )
+            requested_capability = canonical_capability
+            envelope = envelope.model_copy(update={"capability": canonical_capability})
+        else:
+            if requested_capability and self._capability_alias_registry is not None:
+                capability_alias = requested_capability
+            return finish(
                 envelope,
                 manifest,
                 started,
@@ -155,7 +215,7 @@ class ToolDispatcher:
                 ),
             )
         if not manifest.enabled:
-            return self._finish(
+            return finish(
                 envelope,
                 manifest,
                 started,
@@ -168,7 +228,7 @@ class ToolDispatcher:
             fnmatch.fnmatchcase(envelope.scope, pattern)
             for pattern in manifest.allowed_scopes
         ):
-            return self._finish(
+            return finish(
                 envelope,
                 manifest,
                 started,
@@ -185,7 +245,7 @@ class ToolDispatcher:
             manifest, envelope.arguments
         )
         if validation_error:
-            return self._finish(
+            return finish(
                 envelope,
                 manifest,
                 started,
@@ -196,7 +256,7 @@ class ToolDispatcher:
             )
 
         if manifest.risk_level != "read_only" and not envelope.approval_id:
-            return self._finish(
+            return finish(
                 envelope,
                 manifest,
                 started,
@@ -209,7 +269,7 @@ class ToolDispatcher:
                 ),
             )
         if manifest.requires_idempotency_key and not envelope.idempotency_key:
-            return self._finish(
+            return finish(
                 envelope,
                 manifest,
                 started,
@@ -277,7 +337,7 @@ class ToolDispatcher:
                     if completed is not None:
                         completed_digest, previous = completed
                         if completed_digest != idempotency_digest:
-                            return self._finish(
+                            return finish(
                                 envelope,
                                 manifest,
                                 started,
@@ -298,14 +358,14 @@ class ToolDispatcher:
                                 "request_id": envelope.request_id,
                             }
                         )
-                        return self._finish(
+                        return finish(
                             envelope, manifest, started, started_at, duplicate
                         )
 
                     inflight_digest = self._inflight.get(idempotency_ref)
                     if inflight_digest is not None:
                         if inflight_digest != idempotency_digest:
-                            return self._finish(
+                            return finish(
                                 envelope,
                                 manifest,
                                 started,
@@ -317,7 +377,7 @@ class ToolDispatcher:
                                     "A idempotency_key já está em uso com argumentos diferentes.",
                                 ),
                             )
-                        return self._finish(
+                        return finish(
                             envelope,
                             manifest,
                             started,
@@ -545,7 +605,7 @@ class ToolDispatcher:
                     self._inflight.pop(idempotency_ref, None)
 
         self._record_circuit_result(manifest, result, operation_started)
-        return self._finish(
+        return finish(
             envelope,
             manifest,
             started,
@@ -734,11 +794,15 @@ class ToolDispatcher:
     def _finish(
         self,
         request: ToolRequest,
-        manifest: Optional[ToolManifest],
+        manifest: ToolManifest | None,
         started: float,
         started_at: Any,
         result: ToolResult,
-        authorization_decision: Optional[ToolAuthorizationDecision] = None,
+        authorization_decision: ToolAuthorizationDecision | None = None,
+        *,
+        capability_alias: str | None = None,
+        capability_intent: str | None = None,
+        capability_id: str | None = None,
     ) -> ToolResult:
         latency = int((time.monotonic() - started) * 1000)
         updates = {}
@@ -755,6 +819,9 @@ class ToolDispatcher:
             request_id=request.request_id,
             correlation_id=request.correlation_id,
             tool_id=request.tool_id,
+            capability_alias=capability_alias,
+            capability_intent=capability_intent,
+            capability_id=capability_id,
             tool_version=manifest.version if manifest else None,
             provider=manifest.provider if manifest else None,
             request_fingerprint=self._arguments_digest(
