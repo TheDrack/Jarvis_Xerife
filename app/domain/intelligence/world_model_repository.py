@@ -219,7 +219,7 @@ class WorldModelProjectionRecord(BaseModel):
 
     record_id: RecordId
     snapshot_record_id: RecordId
-    scope: ScopeReference
+    scope_decision: SourceScopeDecision
     projection: WorldModelProjection
     recorded_at: datetime
     record_version: StrictInt = Field(ge=1)
@@ -231,10 +231,27 @@ class WorldModelProjectionRecord(BaseModel):
             raise ValueError("recorded_at must be timezone-aware")
         return value
 
+    @property
+    def scope(self) -> ScopeReference:
+        assert self.scope_decision.scope is not None
+        return self.scope_decision.scope
+
     @model_validator(mode="after")
     def validate_projection_scope(self) -> "WorldModelProjectionRecord":
-        if self.projection.scope_id != self.scope.scope_id:
-            raise ValueError("projection record belongs to a different scope")
+        decision = self.scope_decision
+        if (
+            decision.status is not ScopeDecisionStatus.AUTHORIZED
+            or not decision.projection_allowed
+            or decision.scope is None
+            or self.projection.scope_id != decision.scope.scope_id
+            or self.projection.source_id != decision.source_id
+        ):
+            raise ValueError("projection record must preserve its authorized source scope")
+        if (
+            self.projection.identity_kind == "shared"
+            and self.projection.identity_namespace not in decision.shared_identity_namespaces
+        ):
+            raise ValueError("projection shared identity is not allowlisted by its policy")
         return self
 
 
@@ -252,6 +269,7 @@ class WorldModelSnapshotView(BaseModel):
         projection_record = self.active_projection
         projection = projection_record.projection
         source = snapshot.source_snapshot
+        projection_decision = projection_record.scope_decision
         if (
             projection_record.snapshot_record_id != snapshot.record_id
             or projection_record.scope != snapshot.scope
@@ -259,18 +277,13 @@ class WorldModelSnapshotView(BaseModel):
             raise ValueError("active projection must reference this snapshot in the same scope")
         if (
             projection.source_id != source.source_id
+            or projection_decision.source_id != source.source_id
             or projection.entity_type != source.entity_type
             or projection.provider_entity_id != source.entity_id
             or projection.observed_at != source.observed_at.astimezone(timezone.utc)
             or projection.snapshot_content_hash != snapshot.content_hash
         ):
             raise ValueError("active projection does not describe the stored source snapshot")
-        if (
-            projection.identity_kind == "shared"
-            and projection.identity_namespace
-            not in snapshot.scope_decision.shared_identity_namespaces
-        ):
-            raise ValueError("active shared identity is not allowlisted by source policy")
         return self
 
 
