@@ -301,6 +301,16 @@ def queue_app(monkeypatch):
     # Serve the real app on loopback so the sync worker uses real HTTP.
     import uvicorn
 
+    # Guard against a mocked uvicorn: tests/test_main.py used to replace
+    # sys.modules['uvicorn'] with a MagicMock at import time, which made
+    # this fixture silently start a mock server that never listens and
+    # every worker request fail with "Connection refused" in the full
+    # suite (while passing in isolation). Fail loudly instead.
+    if not (hasattr(uvicorn, "Config") and hasattr(uvicorn, "Server")):
+        pytest.fail("real uvicorn is not importable in this session")
+    if uvicorn.Config.__module__.startswith("unittest.mock"):
+        pytest.fail("uvicorn was replaced by a mock in this session")
+
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -310,13 +320,27 @@ def queue_app(monkeypatch):
     thread.start()
     base_url = f"http://127.0.0.1:{port}"
     deadline = time.monotonic() + 10
+    started = False
     while time.monotonic() < deadline:
-        try:
-            with httpx.Client(timeout=1.0, trust_env=False) as probe:
-                probe.post(f"{base_url}/v1/agent-tasks/claim-next", json={"agent_id": "mini-1"})
+        if getattr(server, "started", False):
+            try:
+                with httpx.Client(timeout=1.0, trust_env=False) as probe:
+                    probe.post(f"{base_url}/v1/agent-tasks/claim-next", json={"agent_id": "mini-1"})
+                started = True
+                break
+            except Exception:
+                pass
+        if not thread.is_alive():
             break
-        except Exception:
-            time.sleep(0.05)
+        time.sleep(0.05)
+    if not started:
+        server.should_exit = True
+        thread.join(timeout=5)
+        pytest.fail(
+            "uvicorn test server did not become ready within 10s "
+            f"(thread alive: {thread.is_alive()}, server.started: "
+            f"{getattr(server, 'started', None)})"
+        )
     yield fake, app, base_url
     server.should_exit = True
     thread.join(timeout=5)
