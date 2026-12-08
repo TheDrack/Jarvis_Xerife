@@ -137,9 +137,10 @@ def queue_group() -> tuple[str, dict[str, bool]]:
         # Once individual identity is configured, do not silently fall back to
         # the shared service-role path when one slot is missing its credential.
         return "missing", presence(_queue_variable_names())
-    legacy = presence(LEGACY_QUEUE_ACCESS)
-    if all(legacy.values()):
-        return "supabase_native_legacy", presence(_queue_variable_names())
+    # The Supabase service-role fallback was removed from the worker runtime
+    # (ADR-008 §2.4): SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY alone no longer
+    # grant queue access. They are still reported in `variables` (presence
+    # only), but the mode is "missing" so the verdict stays blocked.
     return "missing", presence(_queue_variable_names())
 
 
@@ -274,7 +275,7 @@ def main() -> int:
         blockers.append(
             "no queue access configured: set JARVIS_TASK_QUEUE_API_URL and one "
             "JARVIS_TASK_QUEUE_WORKER_TOKEN per configured agent; a user JWT is not required; "
-            "the legacy Supabase service-role path is reported separately"
+            "the Supabase service-role path no longer grants queue access (ADR-008)"
         )
     if missing_inference_agents:
         blockers.append(
@@ -301,7 +302,7 @@ def main() -> int:
 
     report["limitations"] = [
         "Presence only: this checker never reads or prints variable values.",
-        "The Supabase service-role path is a legacy fallback and does not bind a request to an individual worker credential.",
+        "The Supabase service-role path was removed from the worker runtime (ADR-008); its variables are reported for presence only and do not grant queue access.",
         "Worker queue routes authenticate with the per-agent worker token; a separate user JWT is not required.",
         "Remote inference relies on server-side provider configuration, which this local checker does not validate.",
         "Android app inference requires an enabled, paired local AccessibilityService and a visible, authenticated consumer app session.",

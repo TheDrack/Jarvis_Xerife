@@ -150,6 +150,25 @@ intervenção manual e sem service-role no runtime do worker:
 - **`report_final.json` (2,5 MB, suíte falhando de março/2026) não removido:**
   ação pendente de confirmação do dono.
 
+## 9. Atualização — 2026-12-08 (branch `feat/multiagent-real-postgres-observability`)
+
+- **E2E Postgres real concluído:** `tests/multiagent/test_http_e2e_postgres.py` — 6 testes contra
+  PostgreSQL 16 local com as RPCs reais (ver `docs/STATUS.md`). O fake in-memory
+  continua existindo para o E2E rápido, mas agora se sabe onde ele mente
+  (status do agente e trilha de auditoria).
+- **Observabilidade (item 7 da seção 5) implementada:** `queue_health()` em
+  `AgentTaskQueueService` + log de leases recuperados em `claim_next()`.
+- **Dockerfile cloud:** `app/multiagent/` agora é copiado (sem ele a API nem
+  subia na imagem cloud); HEALTHCHECK alinhado com a porta padrão 10000.
+- **Fallback service-role REMOVIDO em 2026-12-08:** o dono confirmou que os
+  tokens por slot existem no dashboard do Render; o ramo `elif` em
+  `agent_worker_runtime.start_configured_worker()` foi apagado e, sem token
+  por agente, o runtime levanta `RuntimeError` explícito. O checker de
+  ambiente também não reporta mais o modo legado como pronto. Nenhum valor
+  de token foi usado ou registrado — só a confirmação de existência.
+- **LLM real / auth worker real:** continua pendente de credencial legítima;
+  o E2E usa handler fake.
+
 ## 8. Alternativas consideradas
 
 - **Manter os três caminhos como iguais:** rejeitada. Sem canônico, "terminar"
