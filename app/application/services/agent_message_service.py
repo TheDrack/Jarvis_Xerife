@@ -254,19 +254,25 @@ class AgentMessageService:
             conditions.append("created_at >= :since")
             params["since"] = since
         where = " and ".join(conditions)
+        # Without a cursor, start at the newest bounded window so polling
+        # does not get stuck replaying the oldest page. With a cursor, page
+        # forward from the oldest unseen row to avoid skipping intermediate
+        # messages when more than one page exists after the cursor.
+        order = "desc" if since is None else "asc"
         with self.engine.connect() as conn:
             rows = conn.execute(
                 text(f"""
                     select {_MESSAGE_COLUMNS}
                       from public.jarvis_agent_message_ledger
                      where {where}
-                     order by created_at desc, message_id desc
+                     order by created_at {order}, message_id {order}
                      limit :limit
                 """),
                 params,
             ).mappings().all()
-        # Select the newest bounded window, then expose it in chronological order.
-        return [dict(row) for row in reversed(rows)]
+        if since is None:
+            rows = reversed(rows)
+        return [dict(row) for row in rows]
 
     def get_message(self, message_id: str, *, owner_id: str) -> dict[str, Any] | None:
         self._ensure_postgres()
