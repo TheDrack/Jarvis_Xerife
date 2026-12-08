@@ -392,3 +392,17 @@ def test_ledger_e2e_service_role_cannot_rewrite_immutable_fields(ledger_app):
     assert row is not None
     assert row["content"] == "Mensagem imutavel."
     assert row["owner_id"] == "owner-1"
+
+    # The service role may perform only the one-way supersede transition.
+    with engine.begin() as conn:
+        conn.execute(text("set local role service_role"))
+        conn.execute(
+            text(
+                "update public.jarvis_agent_message_ledger "
+                "set status = 'superseded', superseded_at = now(), updated_at = now() "
+                "where message_id = cast(:message_id as uuid) "
+                "and owner_id = 'owner-1' and status = 'active'"
+            ),
+            {"message_id": message["message_id"]},
+        )
+    assert _db_message(engine, message["message_id"])["status"] == "superseded"
