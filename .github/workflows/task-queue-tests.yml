@@ -95,7 +95,7 @@ jobs:
           psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
           CREATE ROLE anon NOLOGIN;
           CREATE ROLE authenticated NOLOGIN;
-          CREATE ROLE service_role NOLOGIN;
+          CREATE ROLE service_role NOLOGIN BYPASSRLS;
           CREATE ROLE jarvis_test LOGIN PASSWORD 'jarvis_test_local' IN ROLE service_role;
           CREATE DATABASE jarvis_test OWNER jarvis_test;
           SQL
