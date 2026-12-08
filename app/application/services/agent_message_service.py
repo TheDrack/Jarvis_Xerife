@@ -76,8 +76,9 @@ class AgentMessageService:
     def _ensure_postgres(self) -> None:
         if self.engine.dialect.name != "postgresql":
             raise MessageLedgerUnavailable(
-                "The shared agent message ledger requires PostgreSQL and migration "
-                "20261208130000_agent_message_ledger.sql."
+                "The shared agent message ledger requires PostgreSQL and migrations "
+                "20261208130000_agent_message_ledger.sql and "
+                "20261208190000_agent_message_ledger_integrity.sql."
             )
 
     @staticmethod
