@@ -131,7 +131,8 @@ def ledger_app(monkeypatch):
         engine.dispose()
         pytest.fail(
             "Postgres E2E database is missing the jarvis_agent_message_ledger "
-            "table (apply supabase/migrations/20261208130000_agent_message_ledger.sql first)"
+            "table (apply supabase/migrations/20261208130000_agent_message_ledger.sql and "
+            "20261208190000_agent_message_ledger_integrity.sql first)"
         )
     _truncate(engine)
 
