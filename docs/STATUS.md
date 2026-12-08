@@ -1,7 +1,7 @@
 # Estado do projeto — leitura do código versionado
 
-**Data da revisão documental:** 2026-11-20
-**Base de código auditada:** main @ fdc51057c84cef8a0949ca59ccba6bcafe71da8a  
+**Data da revisão documental:** 2026-12-08 20:27 BRT
+**Base de código auditada:** main @ 83c5dfe575f9b03d7251dbe51ca9ab8e8240b08f  
 **Escopo:** árvore de código e documentação versionada. Não foi realizada nesta página uma inspeção autenticada do deploy, banco, dispositivos ou serviços externos.
 
 ## Como interpretar este documento
@@ -263,3 +263,42 @@ Este bloco é consumido por `RoadmapMissionSelector`. Um critério só pode ser 
 - Python travado em 3.12 (`.python-version`, `jarvis-pr-validation.yml`, `Dockerfile.evolution-sandbox`); Dockerfile já era 3.12. Estágio cloud do Dockerfile corrigido para copiar `app/core/` inteiro e `app/utils/` (antes só `config.py` + `__init__.py`, mas `serve.py` importa `app.core.nexus`). **Não validado por `docker build`** (sem Docker no ambiente).
 - Não verificado nesta branch: RPCs SQL reais, autenticação worker real, LLM real, build Docker cloud, observabilidade da fila (alerta de tarefas `ready` sem worker elegível) e remoção do fallback service-role em `agent_worker_runtime.py`.
 - `report_final.json` não foi removido: ação pendente de confirmação do dono.
+
+## Revalidação C1 — 2026-12-08 20:27 BRT
+
+### Base, índice e governança
+- Base confirmada pela referência Git refs/heads/main: 83c5dfe575f9b03d7251dbe51ca9ab8e8240b08f.
+- Graphify está alinhado a esse SHA: build 1b6a1e42-55c2-4249-962f-232b1698217b, 16.293 nós, 37.793 arestas, indexado em 2026-12-08T17:51:10Z.
+- ADR-007 está Accepted; o documento versionado registra aprovação explícita em 2026-12-06. A aceitação autoriza implementação incremental, não DDL/migrations/grants/segredos/dados de produção.
+- Endpoint de branch protection retornou 403 (Resource not accessible by integration); leitura de rulesets retornou lista vazia. Portanto, branch protection não pôde ser verificada integralmente e não se presume que revisão ou checks sejam dispensáveis.
+
+### PRs abertas confirmadas
+- PR #896 (https://github.com/TheDrack/Jarvis_Xerife/pull/896), branch adr006-r4-r5, head 1063652a076dee0cdf11154603b88174e8b86a4c, base SHA 4aa7626d04ecc6854d5c887652d26617094eb6fe, mergeable=false. Actions no head: JARVIS PR Validation #47726289661 e Task Queue Tests #47726289668, ambos success. Devin Review status success. Nenhuma review formal; Graphify reporta not_reviewed; Codex review falhou por limite de uso; Strix não executou por trial expirado. O autor solicitou revisão read-only ao Copilot, sem resultado confirmável nesta auditoria.
+- PR #899 (https://github.com/TheDrack/Jarvis_Xerife/pull/899), branch feat/chatgpt-muse-handoff, head 3c2fe1f5b336ce7a0d6af254da695b269cb6db12, base SHA 8882dbf474e19f55b99f5175a61473ae9398689c, mergeable=false. JARVIS PR Validation #48095815312 success; Graphify ignorou review IA por ser documentação e reportou gate estático pass, com aviso de 7 funções não verificadas. Codex review falhou por limite de uso; Strix indisponível.
+- PR #876 (https://github.com/TheDrack/Jarvis_Xerife/pull/876), branch freebuff/d7bbc3332315c566a81faec5-r2, head eacb1685b71a1439b695a5acb173b321665de865, base SHA 69edb7a43a829d883d60ee6a627a184c8332b8ea, mergeable=false. Reviews antigas são COMMENTED; threads antigas retornadas estão resolvidas, mas Codex review falhou e Strix não executou. Checks antigos do head: PR Validation #45039454264 e Task Queue #45039454286 success; não são evidência de CI após a main atual.
+- Nenhuma PR foi mesclada nesta revalidação. A busca de branches não encontrou branch com world-model; adr006-r4-r5 existe.
+
+### CI da main e workers
+- A consulta de workflow runs para evento push no SHA atual não retornou runs; o combined commit status também retornou zero statuses. Isso não prova falha nem sucesso de workflows que não publicam status.
+- Não foi realizada consulta autenticada atual ao Supabase/queue nesta execução. Workers, heartbeats, leases e contagens de fila ficam UNVERIFIED; não reutilizar snapshots históricos como estado atual.
+
+### World Model — grafo e testes
+- Graphify localiza WorldModelProjector em app/domain/intelligence/world_model.py e IntelligenceObservation em app/domain/intelligence/contracts.py.
+- Callers estritos identificados para o projetor são os testes em tests/domain/test_world_model_projection_contracts.py e tests/domain/test_world_model_repository_contracts.py; não foi identificado caller de aplicação no grafo.
+- O grafo liga o projetor ao contrato app/domain/intelligence/world_model_repository.py; 29 testes ligados ao arquivo/repositório foram retornados, incluindo contratos de escrita, idempotência, reprojeção e promoção. Cobertura de grafo não equivale a execução de testes.
+- ADR-007 exige integrar o worker existente, reutilizar snapshots ADR-004, manter trilha append-only, tratar observações atrasadas/contraditórias, suportar replay/reconstrução, escopo server-side e fail-closed. Não criar outro worker/fila nem assumir que os contratos atuais provam integração PostgreSQL operacional.
+- Ledger C1 permanece pending. Evidência de domínio/contratos existentes não comprova adapter PostgreSQL integrado, fluxo de aplicação, atomicidade, reconstrução integral, observações atrasadas sem regressão, conflitos preservados ou grants insuficientes no adapter.
+
+### Findings de PRs já integradas que exigem follow-up
+Graphify Review identificou bugs sustentados por código em PRs já merged:
+- PR #900: service-role pode alterar conteúdo/owner de mensagens do ledger após publicação; polling sem since pode repetir a primeira página e ocultar mensagens posteriores.
+- PR #898: queue_health() pode considerar elegível worker incorreto para tarefa pinned e ignorar restrição de provider Venice.
+- PR #897: deduplicação de tarefas produzidas por caminhos diferentes pode falhar; composição de source/observation pode colidir.
+- PR #891: last_seen_at pode ser anterior ao timestamp fracionário mais recente do fluxo.
+Esses findings não foram corrigidos nesta execução; devem receber testes de regressão e PRs corretivas isoladas, priorizadas por impacto. O finding de ledger append-only deve ser avaliado sem reescrever migration já aplicada; qualquer SQL novo fica apenas em PR e nunca é aplicado à produção por este executor.
+
+### Próximas unidades
+1. Tratar os findings de regressão das PRs merged, começando pela integridade append-only e paginação do ledger #900, com testes de reprodução antes do fix.
+2. Atualizar/reconciliar as PRs abertas #896, #899 e #876 contra a main atual; não mesclar enquanto não forem mergeable, revisadas e com checks obrigatórios no SHA exato.
+3. Depois do saneamento, implementar a próxima unidade C1 em branch isolada: testes de integração PostgreSQL descartável para atomicidade/replay/reconstrução, sem DDL ou dados de produção.
+4. Registrar cada evidência e estado neste arquivo; manter C1 como pending até todos os critérios de aceitação do ADR-007 serem comprovados.
