@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 from typing import Any
 from uuid import uuid4
@@ -16,6 +17,12 @@ from uuid import uuid4
 from sqlalchemy import text
 
 logger = logging.getLogger(__name__)
+
+# ADR-008 §5.7: a ready task with no eligible worker for over one hour is an
+# orphan and must raise an alert. A worker heartbeats on every poll (about
+# every 2s when idle), so an agent unseen for 5 minutes is treated as gone.
+QUEUE_HEALTH_STALE_AGENT_SECONDS = 300
+QUEUE_HEALTH_ORPHANED_READY_SECONDS = 3600
 
 
 class TaskQueueUnavailable(RuntimeError):
@@ -199,11 +206,192 @@ class AgentTaskQueueService:
     def claim_next(self, agent_id: str, lease_seconds: int = 90) -> dict[str, Any] | None:
         self._ensure_postgres()
         with self.engine.begin() as conn:
-            conn.execute(text("select public.recover_expired_jarvis_agent_tasks()"))
+            recovered = conn.execute(
+                text("select public.recover_expired_jarvis_agent_tasks()")
+            ).scalar_one()
+            if recovered:
+                # The RPC already requeued (or failed) the tasks; the count is
+                # the only signal that leases expired, so log it instead of
+                # discarding it.
+                logger.warning(
+                    "Recovered %s agent task(s) with expired leases before claim",
+                    recovered,
+                )
             row = conn.execute(text("""
                 select * from public.claim_next_jarvis_agent_task(:agent_id, :lease_seconds)
             """), {"agent_id": agent_id, "lease_seconds": lease_seconds}).mappings().first()
         return dict(row) if row else None
+
+    @staticmethod
+    def _tools_as_set(value: Any) -> set[str]:
+        """Normalize a jsonb tools column (list or JSON string) to a set."""
+        if value is None:
+            return set()
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+            except ValueError:
+                return set()
+            return {str(tool) for tool in parsed} if isinstance(parsed, list) else set()
+        if isinstance(value, (list, tuple, set)):
+            return {str(tool) for tool in value}
+        return set()
+
+    def queue_health(
+        self,
+        *,
+        stale_agent_seconds: int = QUEUE_HEALTH_STALE_AGENT_SECONDS,
+        orphaned_ready_seconds: int = QUEUE_HEALTH_ORPHANED_READY_SECONDS,
+    ) -> dict[str, Any]:
+        """Snapshot queue observability: orphaned ready tasks and stuck leases.
+
+        A ready task is *without an eligible worker* when no recently seen
+        agent (``status`` available/busy, ``last_seen_at`` within
+        ``stale_agent_seconds``) has spare capacity and announces every tool
+        the task requires — the same eligibility rule the claim RPC applies
+        (``available_tools @> required_tools``), minus the red/blue-team
+        provider rule, which only matters for non-canonical tools. A task
+        without an eligible worker for over ``orphaned_ready_seconds``
+        (default 1h, ADR-008 §5.7) is *orphaned* and raises a warning log.
+        Tasks still claimed with an expired lease are *stuck*; the claim RPC
+        recovers them on the next claim, so a non-empty list here means
+        recovery has not run since the lease expired.
+        """
+        self._ensure_postgres()
+        if stale_agent_seconds <= 0 or orphaned_ready_seconds <= 0:
+            raise ValueError("queue_health thresholds must be positive")
+        seen_since = datetime.now(timezone.utc) - timedelta(seconds=stale_agent_seconds)
+        with self.engine.connect() as conn:
+            status_counts = {
+                str(row["status"]): int(row["task_count"])
+                for row in conn.execute(
+                    text("""
+                        select status, count(*) as task_count
+                          from public.jarvis_agent_tasks
+                         group by status
+                    """)
+                ).mappings()
+            }
+            ready_rows = conn.execute(
+                text("""
+                    select task_id, required_tools,
+                           extract(epoch from now() - created_at) as age_seconds
+                      from public.jarvis_agent_tasks
+                     where status = 'ready'
+                       and (parent_task_id is null or exists (
+                               select 1 from public.jarvis_agent_tasks parent
+                                where parent.task_id = jarvis_agent_tasks.parent_task_id
+                                  and parent.status = 'completed'
+                           ))
+                     order by created_at asc
+                """)
+            ).mappings().all()
+            agent_rows = conn.execute(
+                text("""
+                    select agent_id, available_tools, status,
+                           active_tasks, concurrency_limit
+                      from public.jarvis_agents
+                     where status in ('available', 'busy')
+                       and last_seen_at >= :seen_since
+                """),
+                {"seen_since": seen_since},
+            ).mappings().all()
+            stuck_rows = conn.execute(
+                text("""
+                    select task_id, assigned_agent_id,
+                           extract(epoch from now() - lease_expires_at)
+                               as lease_overdue_seconds
+                      from public.jarvis_agent_tasks
+                     where status in ('claimed', 'in_progress', 'verifying')
+                       and lease_expires_at is not null
+                       and lease_expires_at <= now()
+                     order by lease_expires_at asc
+                """)
+            ).mappings().all()
+
+        live_agents = [
+            {
+                "agent_id": str(row["agent_id"]),
+                "tools": self._tools_as_set(row.get("available_tools")),
+                "status": str(row["status"]),
+                "active_tasks": int(row.get("active_tasks") or 0),
+                "concurrency_limit": int(row.get("concurrency_limit") or 1),
+            }
+            for row in agent_rows
+        ]
+        without_eligible: list[dict[str, Any]] = []
+        for row in ready_rows:
+            required = self._tools_as_set(row.get("required_tools"))
+            eligible = any(
+                agent["status"] in {"available", "busy"}
+                and agent["active_tasks"] < agent["concurrency_limit"]
+                and required <= agent["tools"]
+                for agent in live_agents
+            )
+            if not eligible:
+                without_eligible.append(
+                    {
+                        "task_id": str(row["task_id"]),
+                        "age_seconds": float(row.get("age_seconds") or 0),
+                        "required_tools": sorted(required),
+                    }
+                )
+        orphaned = [
+            task
+            for task in without_eligible
+            if task["age_seconds"] >= orphaned_ready_seconds
+        ]
+        stuck = [
+            {
+                "task_id": str(row["task_id"]),
+                "assigned_agent_id": (
+                    str(row["assigned_agent_id"])
+                    if row.get("assigned_agent_id")
+                    else None
+                ),
+                "lease_overdue_seconds": float(
+                    row.get("lease_overdue_seconds") or 0
+                ),
+            }
+            for row in stuck_rows
+        ]
+        if orphaned:
+            logger.warning(
+                "Agent task queue has %d ready task(s) without an eligible "
+                "worker for over %d seconds: %s",
+                len(orphaned),
+                orphaned_ready_seconds,
+                ", ".join(task["task_id"] for task in orphaned),
+            )
+        elif without_eligible:
+            logger.info(
+                "Agent task queue has %d ready task(s) without an eligible "
+                "worker (not yet orphaned): %s",
+                len(without_eligible),
+                ", ".join(task["task_id"] for task in without_eligible),
+            )
+        if stuck:
+            logger.warning(
+                "Agent task queue has %d task(s) with an expired lease: %s",
+                len(stuck),
+                ", ".join(task["task_id"] for task in stuck),
+            )
+        return {
+            "status_counts": status_counts,
+            "ready_count": int(status_counts.get("ready", 0)),
+            "live_agents": len(live_agents),
+            "ready_without_eligible_worker": [
+                task["task_id"] for task in without_eligible
+            ],
+            "ready_without_eligible_count": len(without_eligible),
+            "orphaned_ready_tasks": orphaned,
+            "orphaned_ready_count": len(orphaned),
+            "oldest_orphaned_ready_age_seconds": (
+                max(task["age_seconds"] for task in orphaned) if orphaned else None
+            ),
+            "stuck_tasks": stuck,
+            "stuck_count": len(stuck),
+        }
 
     def renew_lease(
         self,
