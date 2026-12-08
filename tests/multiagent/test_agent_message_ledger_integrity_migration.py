@@ -24,3 +24,4 @@ def test_service_role_can_only_apply_a_valid_supersede_transition():
     assert "new.superseded_at is null" in normalized
     assert "new.content is distinct from old.content" in normalized
     assert "new.owner_id is distinct from old.owner_id" in normalized
+    assert "revoke delete, truncate" in normalized
