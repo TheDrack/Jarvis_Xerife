@@ -108,7 +108,7 @@ def ledger_app(monkeypatch):
         pytest.skip(
             f"{E2E_URL_ENV} is not set; this module needs a local PostgreSQL "
             "with the Jarvis message-ledger migration applied (see the module "
-            "docstring). CI has no Postgres and must not fail here."
+            "docstring). CI jobs without the dedicated disposable PostgreSQL service skip these tests."
         )
     engine = create_engine(_normalize_pg_url(pg_url), pool_pre_ping=True)
     try:
