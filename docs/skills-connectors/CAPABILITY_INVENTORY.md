@@ -137,3 +137,10 @@ Ao adicionar/remover manifests, skills, adapters, consumers ou grants:
 - **Mapa:** interface empresarial Desktop e endpoint autenticado de leitura geográfica implementados pela PR #871; a consulta usa somente o cache existente e não geocodifica sob demanda. Não reutilizar a watchlist de dispositivos.
 - **Mapa Desktop:** PR #871 em main. A API autenticada enriquece resultados apenas com cache existente; DuckDB é aberto em modo read-only e não migra schema durante GET. O mapa local distingue precisão, CRS e clusters, permitindo selecionar empresas individualmente.
 - **Estado:** contratos, provider opcional, integração ao runner e mapa empresarial estão em main; execução real CNEFE, benchmark e smoke test Desktop/Android não verificados.
+
+## Atualização multiagente — 2026-12-08 (branch `feat/multiagent-canonical-http`, não main)
+
+- Caminho canônico de produção: HTTP (`app/multiagent/priority_queue_mini_agent.py` + `agent_worker_runtime.py`), conforme ADR-008. Caminhos Supabase direto e script standalone são legado documentado.
+- Vocabulário canônico de ferramentas de worker: `text_reasoning` (único grant da allowlist). Corrigido nesta branch: `scripts/run_multiagent_worker.py` anunciava `("text.analysis", "task.respond")`, nomes sem grant e sem outro uso no repo; agora anuncia `("text_reasoning",)`.
+- Produtor mínimo: `app/multiagent/text_reasoning_producer.py` — constrói `TaskSpec` com `required_tools=("text_reasoning",)` e enfileira via `AgentTaskQueueService.enqueue()`, sem LLM e sem Supabase. Testado: `tests/multiagent/test_text_reasoning_producer.py`.
+- E2E HTTP verificado localmente (10 testes passando, ver `docs/STATUS.md`): enqueue → claim → execução → finish, fila vazia, worker sem grant não reivindica, lease expirado volta à fila e finish com attempt stale é rejeitado (409), falha do handler libera a tarefa. Limite: fila em memória, não Postgres real; RPCs SQL, autenticação worker real e LLM real continuam não verificados.
