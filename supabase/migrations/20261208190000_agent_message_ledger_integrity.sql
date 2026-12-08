@@ -57,3 +57,6 @@ create trigger jarvis_agent_message_ledger_immutable_update
 before update on public.jarvis_agent_message_ledger
 for each row
 execute function public.jarvis_guard_agent_message_ledger_update();
+
+revoke all on function public.jarvis_guard_agent_message_ledger_update()
+    from public, anon, authenticated, service_role;
