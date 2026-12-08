@@ -76,8 +76,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 COPY app/domain/ ./app/domain/
 COPY app/application/ ./app/application/
 COPY app/adapters/infrastructure/ ./app/adapters/infrastructure/
-COPY app/core/config.py ./app/core/config.py
-COPY app/core/__init__.py ./app/core/__init__.py
+COPY app/core/ ./app/core/
+COPY app/utils/ ./app/utils/
 COPY app/container.py ./app/container.py
 COPY serve.py ./serve.py
 COPY static/ ./static/
