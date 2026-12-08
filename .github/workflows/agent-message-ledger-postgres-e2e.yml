@@ -1,0 +1,81 @@
+name: Agent Message Ledger PostgreSQL E2E
+
+on:
+  pull_request:
+    paths:
+      - "app/application/services/agent_message_service.py"
+      - "app/adapters/infrastructure/routers/agent_messages.py"
+      - "tests/multiagent/test_agent_messages_e2e_postgres.py"
+      - "tests/multiagent/test_agent_message_ledger_integrity_migration.py"
+      - "supabase/migrations/*agent_message_ledger*.sql"
+      - ".github/workflows/agent-message-ledger-postgres-e2e.yml"
+  push:
+    branches: [main]
+    paths:
+      - "app/application/services/agent_message_service.py"
+      - "app/adapters/infrastructure/routers/agent_messages.py"
+      - "tests/multiagent/test_agent_messages_e2e_postgres.py"
+      - "tests/multiagent/test_agent_message_ledger_integrity_migration.py"
+      - "supabase/migrations/*agent_message_ledger*.sql"
+
+permissions:
+  contents: read
+
+jobs:
+  ledger-postgres-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements/dev.txt
+            requirements/edge.txt
+      - name: Install project test dependencies
+        run: |
+          python -m pip install -r requirements/dev.txt
+          python -m pip install -r requirements/edge.txt
+      - name: Create disposable database roles and database
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE anon NOLOGIN;
+          CREATE ROLE authenticated NOLOGIN;
+          CREATE ROLE service_role NOLOGIN;
+          CREATE ROLE jarvis_test LOGIN PASSWORD 'jarvis_test_local' IN ROLE service_role;
+          CREATE DATABASE jarvis_test OWNER jarvis_test;
+          SQL
+      - name: Apply ledger migrations to disposable PostgreSQL
+        env:
+          PGPASSWORD: jarvis_test_local
+        run: |
+          psql -h 127.0.0.1 -U jarvis_test -d jarvis_test -v ON_ERROR_STOP=1 -q \
+            -f supabase/migrations/20261208130000_agent_message_ledger.sql
+          psql -h 127.0.0.1 -U jarvis_test -d jarvis_test -v ON_ERROR_STOP=1 -q \
+            -f supabase/migrations/20261208190000_agent_message_ledger_integrity.sql
+      - name: Run ledger unit, migration and PostgreSQL E2E tests
+        env:
+          JARVIS_TASK_QUEUE_E2E_POSTGRES_URL: postgresql+psycopg2://jarvis_test:jarvis_test_local@127.0.0.1:5432/jarvis_test
+        run: |
+          python -m pytest \
+            tests/application/test_agent_message_service.py \
+            tests/multiagent/test_agent_message_ledger_integrity_migration.py \
+            tests/multiagent/test_agent_messages_e2e_postgres.py -q
