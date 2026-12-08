@@ -10,7 +10,9 @@ falhas e diagnóstico. O desenho da fila está em
 
 - **API Jarvis** (`main.py`) expõe `/v1/agents/heartbeat`, `/v1/agent-tasks`,
   `/v1/agent-tasks/claim-next`, `/v1/agent-tasks/{task_id}/finish`,
-  `/v1/agent-tasks/{task_id}/release` e `/v1/routines`.
+  `/v1/agent-tasks/{task_id}/release`, `/v1/routines` e o ledger de mensagens
+  entre agentes `/v1/agent-messages` (ADR-009, Fase 1: publicar, listar por
+  polling, ler e superseder).
 - **Fila no PostgreSQL**: as funções SQL são a fonte de verdade da atribuição
   (`FOR UPDATE SKIP LOCKED`, lease/fencing e limite de tentativas).
 - **Workers**: o processo da API inicia N threads supervisionadas quando
@@ -53,6 +55,7 @@ Aplique nesta ordem, no banco compartilhado. Nada é aplicado automaticamente pe
 | `20261107183000_agent_worker_credentials.sql` | credenciais opacas por agente, hash-only, grants de capability, expiração, revogação e ACL service-role-only |
 | `20261108120000_agent_task_ownership.sql` | `owner_id` e `created_by` em tarefas e rotinas; registros legados permanecem NULL |
 | `20261108193000_durable_tool_approvals.sql` | aprovações duráveis de intenção exata, single-use e ACL service-role-only; ainda sem API/policy de produção |
+| `20261208130000_agent_message_ledger.sql` | `jarvis_agent_message_ledger`: ledger append-only de mensagens entre agentes (ADR-009, Fase 1); tabela distinta da fila legada `jarvis_agent_messages` |
 
 ```bash
 # Somente em ambiente descartável/staging, após revisar a sequência e o diff:
