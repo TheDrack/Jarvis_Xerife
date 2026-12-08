@@ -166,9 +166,7 @@ class AgentMessageService:
                         :idempotency_key, :created_by, :owner_id, 'active'
                     )
                     on conflict (idempotency_key) where idempotency_key is not null
-                    do update set idempotency_key = excluded.idempotency_key
-                    where public.jarvis_agent_message_ledger.owner_id
-                          is not distinct from excluded.owner_id
+                    do nothing
                     returning {_MESSAGE_COLUMNS}
                 """),
                 {
@@ -185,7 +183,22 @@ class AgentMessageService:
                 },
             ).mappings().first()
             if row is None:
-                raise PermissionError("idempotency_key already belongs to another owner")
+                if normalized_idempotency is None:
+                    raise RuntimeError("message insert returned no row without an idempotency conflict")
+                row = conn.execute(
+                    text(f"""
+                        select {_MESSAGE_COLUMNS}
+                          from public.jarvis_agent_message_ledger
+                         where idempotency_key = :idempotency_key
+                           and owner_id is not distinct from :owner_id
+                    """),
+                    {
+                        "idempotency_key": normalized_idempotency,
+                        "owner_id": normalized_owner,
+                    },
+                ).mappings().first()
+                if row is None:
+                    raise PermissionError("idempotency_key already belongs to another owner")
         return dict(row)
 
     def list_messages(
@@ -247,12 +260,13 @@ class AgentMessageService:
                     select {_MESSAGE_COLUMNS}
                       from public.jarvis_agent_message_ledger
                      where {where}
-                     order by created_at asc, message_id asc
+                     order by created_at desc, message_id desc
                      limit :limit
                 """),
                 params,
             ).mappings().all()
-        return [dict(row) for row in rows]
+        # Select the newest bounded window, then expose it in chronological order.
+        return [dict(row) for row in reversed(rows)]
 
     def get_message(self, message_id: str, *, owner_id: str) -> dict[str, Any] | None:
         self._ensure_postgres()
