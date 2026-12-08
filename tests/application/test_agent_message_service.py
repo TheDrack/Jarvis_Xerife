@@ -252,7 +252,8 @@ def test_list_with_since_returns_oldest_page_in_chronological_order():
         message_id="00000000-0000-0000-0000-000000000002",
         created_at="2026-12-08T00:00:02+00:00",
     )
-    connection = _mocked_connection(service, all_rows=[older, newer])
+    # The fake database returns the first row selected by ORDER BY + LIMIT.
+    connection = _mocked_connection(service, all_rows=[older])
 
     messages = service.list_messages(
         owner_id="owner-1",
