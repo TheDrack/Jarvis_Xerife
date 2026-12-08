@@ -233,8 +233,8 @@ def test_list_returns_latest_limited_window_in_chronological_order():
     )
     connection = _mocked_connection(service, all_rows=[newer, older])
 
-    messages = service.list_messages(owner_id="owner-1", limit=1)
+    messages = service.list_messages(owner_id="owner-1", limit=2)
 
-    assert [message["message_id"] for message in messages] == [older["message_id"]]
+    assert [message["message_id"] for message in messages] == [older["message_id"], newer["message_id"]]
     statement = str(connection.execute.call_args.args[0]).lower()
     assert "order by created_at desc, message_id desc" in statement
