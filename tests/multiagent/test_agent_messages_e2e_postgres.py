@@ -343,33 +343,33 @@ def test_ledger_e2e_secret_like_content_is_rejected(ledger_app):
 
 def test_ledger_e2e_default_poll_returns_latest_page_in_chronological_order(ledger_app):
     engine, client, _ = ledger_app
-    published = [
-        _publish(client, content=f"Mensagem {index}.")
-        for index in range(55)
-    ]
     start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    inserted_ids = []
     with engine.begin() as conn:
-        for index, message in enumerate(published):
-            conn.execute(
+        for index in range(55):
+            message_id = conn.execute(
                 text(
-                    "update public.jarvis_agent_message_ledger "
-                    "set created_at = :created_at "
-                    "where message_id = cast(:message_id as uuid)"
+                    "insert into public.jarvis_agent_message_ledger ("
+                    "sender_agent, project, message_type, content, evidence, "
+                    "created_by, owner_id, status, created_at"
+                    ") values ("
+                    "'muse', 'jarvis_xerife', 'PROPOSAL', :content, '{}'::jsonb, "
+                    "'owner-1', 'owner-1', 'active', :created_at"
+                    ") returning message_id"
                 ),
                 {
+                    "content": f"Mensagem {index}.",
                     "created_at": start + timedelta(seconds=index),
-                    "message_id": message["message_id"],
                 },
-            )
+            ).scalar_one()
+            inserted_ids.append(str(message_id))
 
     response = client.get("/v1/agent-messages")
     assert response.status_code == 200, response.text
     messages = response.json()["messages"]
 
     assert len(messages) == 50
-    assert [item["message_id"] for item in messages] == [
-        item["message_id"] for item in published[-50:]
-    ]
+    assert [item["message_id"] for item in messages] == inserted_ids[-50:]
 
 
 def test_ledger_e2e_service_role_cannot_rewrite_immutable_fields(ledger_app):
