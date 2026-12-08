@@ -71,7 +71,9 @@ services:
       # Supervised text-only mini-agent; credentials are set in the Render dashboard.
       - key: JARVIS_MINI_AGENT_ENABLED
         value: true
-      # Preferred queue backend: the worker uses the shared Supabase admin client.
+      # Queue backend: per-agent worker tokens (JARVIS_TASK_QUEUE_WORKER_TOKEN_*
+      # per slot, set in the Render dashboard). The legacy Supabase
+      # service-role fallback was removed from the worker runtime (ADR-008).
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY

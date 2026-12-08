@@ -73,9 +73,14 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install --system google-generativeai groq tiktoken
 
 # Copy application code
+# app/multiagent/ is required: the agent-tasks router imports
+# app.multiagent.transport unconditionally, and serve.py starts the
+# supervised worker from app.multiagent.agent_worker_runtime. Without it
+# the cloud image fails to import the API server at boot.
 COPY app/domain/ ./app/domain/
 COPY app/application/ ./app/application/
 COPY app/adapters/infrastructure/ ./app/adapters/infrastructure/
+COPY app/multiagent/ ./app/multiagent/
 COPY app/core/ ./app/core/
 COPY app/utils/ ./app/utils/
 COPY app/container.py ./app/container.py
@@ -86,9 +91,9 @@ ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1
 RUN mkdir -p data logs
 
-# Health check
+# Health check (default port matches serve.py: PORT/API_PORT, default 10000)
 HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:${PORT:-8000}/health').read()" || exit 1
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:${PORT:-10000}/health').read()" || exit 1
 
 # Start the API server
 CMD ["python", "serve.py"]

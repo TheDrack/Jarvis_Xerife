@@ -102,11 +102,13 @@ def test_runtime_starts_configured_worker_and_can_be_stopped(monkeypatch):
             return None
 
     monkeypatch.setenv("JARVIS_MINI_AGENT_ENABLED", "true")
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_API_URL", "https://jarvis.example")
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_WORKER_TOKEN", "worker-credential")
     monkeypatch.delenv("SUPABASE_URL", raising=False)
     monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
     monkeypatch.setattr(
         "app.multiagent.agent_worker_runtime.PriorityQueueMiniAgent.from_env",
-        lambda agent_id=None: IdleWorker(),
+        lambda agent_id=None, worker_token=None: IdleWorker(),
     )
     runtime = start_configured_worker()
     assert runtime is not None
@@ -151,27 +153,38 @@ def test_runtime_prefers_bound_http_worker_when_both_backends_exist(monkeypatch)
     assert not group.is_alive()
 
 
-def test_runtime_prefers_supabase_native_worker_when_admin_credentials_exist(monkeypatch):
-    class IdleWorker:
-        agent_id = "supabase-mini-agent"
+def test_runtime_refuses_service_role_fallback_when_only_admin_credentials_exist(
+    monkeypatch, caplog
+):
+    """With only Supabase admin credentials, the worker must fail loudly.
 
-        def run_once(self):
-            return None
-
+    The legacy service-role fallback was removed (ADR-008 §2.4): the
+    runtime must never start a SupabaseTaskQueueMiniAgent, and the
+    failure must name the missing per-agent token instead of silently
+    starting no worker at all.
+    """
+    caplog.set_level(logging.ERROR, logger="app.multiagent.agent_worker_runtime")
     monkeypatch.setenv("JARVIS_MINI_AGENT_ENABLED", "true")
     monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
     monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "test-service-role")
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_API_URL", "https://jarvis.example")
+    monkeypatch.delenv("JARVIS_TASK_QUEUE_WORKER_TOKEN", raising=False)
+    monkeypatch.delenv("JARVIS_TASK_QUEUE_API_TOKEN", raising=False)
+    monkeypatch.delenv("JARVIS_TASK_QUEUE_USERNAME", raising=False)
+    monkeypatch.delenv("JARVIS_TASK_QUEUE_PASSWORD", raising=False)
     monkeypatch.setattr(
         "app.multiagent.supabase_task_worker.SupabaseTaskQueueMiniAgent.from_env",
-        lambda agent_id=None: IdleWorker(),
+        lambda agent_id=None: (_ for _ in ()).throw(
+            AssertionError("legacy service-role path must never run")
+        ),
     )
-    runtime = start_configured_worker()
-    assert runtime is not None
-    thread, stop = runtime
-    assert thread.name == "JarvisAgentWorker-supabase-mini-agent"
-    stop.set()
-    thread.join(timeout=1)
-    assert not thread.is_alive()
+
+    with pytest.raises(
+        RuntimeError, match="one dedicated worker token per agent slot"
+    ):
+        start_configured_worker()
+    assert "Mini-agent runtime configuration incomplete" in caplog.text
+    assert "JARVIS_TASK_QUEUE_WORKER_TOKEN" in caplog.text
 
 
 def test_agent_ids_derive_distinct_slots_from_the_base_identity():
@@ -201,11 +214,16 @@ def test_runtime_starts_one_worker_per_configured_slot(monkeypatch):
     monkeypatch.setenv("JARVIS_MINI_AGENT_ENABLED", "true")
     monkeypatch.setenv("JARVIS_MINI_AGENT_WORKERS", "3")
     monkeypatch.setenv("JARVIS_AGENT_ID", "mini-freellmapi-1")
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_API_URL", "https://jarvis.example")
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_WORKER_TOKEN_MINI_FREELLMAPI_1", "token-one")
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_WORKER_TOKEN_MINI_FREELLMAPI_2", "token-two")
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_WORKER_TOKEN_MINI_FREELLMAPI_3", "token-three")
+    monkeypatch.delenv("JARVIS_TASK_QUEUE_WORKER_TOKEN", raising=False)
     monkeypatch.delenv("SUPABASE_URL", raising=False)
     monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
     monkeypatch.setattr(
         "app.multiagent.agent_worker_runtime.PriorityQueueMiniAgent.from_env",
-        lambda agent_id=None: IdleWorker(agent_id),
+        lambda agent_id=None, worker_token=None: IdleWorker(agent_id),
     )
 
     runtime = start_configured_worker()
@@ -246,11 +264,16 @@ def test_configured_workers_poll_simultaneously(monkeypatch):
     monkeypatch.setenv("JARVIS_MINI_AGENT_ENABLED", "true")
     monkeypatch.setenv("JARVIS_MINI_AGENT_WORKERS", str(parties))
     monkeypatch.setenv("JARVIS_AGENT_ID", "mini-freellmapi-1")
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_API_URL", "https://jarvis.example")
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_WORKER_TOKEN_MINI_FREELLMAPI_1", "token-one")
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_WORKER_TOKEN_MINI_FREELLMAPI_2", "token-two")
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_WORKER_TOKEN_MINI_FREELLMAPI_3", "token-three")
+    monkeypatch.delenv("JARVIS_TASK_QUEUE_WORKER_TOKEN", raising=False)
     monkeypatch.delenv("SUPABASE_URL", raising=False)
     monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
     monkeypatch.setattr(
         "app.multiagent.agent_worker_runtime.PriorityQueueMiniAgent.from_env",
-        lambda agent_id=None: SynchronizingWorker(agent_id),
+        lambda agent_id=None, worker_token=None: SynchronizingWorker(agent_id),
     )
 
     runtime = start_configured_worker()
