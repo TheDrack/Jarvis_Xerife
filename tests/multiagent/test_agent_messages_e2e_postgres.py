@@ -52,6 +52,7 @@ see each other's messages. The queue tables are untouched.
 from __future__ import annotations
 
 import os
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -337,3 +338,57 @@ def test_ledger_e2e_secret_like_content_is_rejected(ledger_app):
         },
     )
     assert response.status_code == 422, response.text
+
+
+def test_ledger_e2e_default_poll_returns_latest_page_in_chronological_order(ledger_app):
+    engine, client, _ = ledger_app
+    published = [
+        _publish(client, content=f"Mensagem {index}.")
+        for index in range(55)
+    ]
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with engine.begin() as conn:
+        for index, message in enumerate(published):
+            conn.execute(
+                text(
+                    "update public.jarvis_agent_message_ledger "
+                    "set created_at = :created_at "
+                    "where message_id = cast(:message_id as uuid)"
+                ),
+                {
+                    "created_at": start + timedelta(seconds=index),
+                    "message_id": message["message_id"],
+                },
+            )
+
+    response = client.get("/v1/agent-messages")
+    assert response.status_code == 200, response.text
+    messages = response.json()["messages"]
+
+    assert len(messages) == 50
+    assert [item["message_id"] for item in messages] == [
+        item["message_id"] for item in published[-50:]
+    ]
+
+
+def test_ledger_e2e_service_role_cannot_rewrite_immutable_fields(ledger_app):
+    from sqlalchemy.exc import DBAPIError
+
+    engine, client, _ = ledger_app
+    message = _publish(client, content="Mensagem imutavel.")
+
+    for statement in (
+        "update public.jarvis_agent_message_ledger set content = 'alterada' "
+        "where message_id = cast(:message_id as uuid)",
+        "update public.jarvis_agent_message_ledger set owner_id = 'owner-2' "
+        "where message_id = cast(:message_id as uuid)",
+    ):
+        with pytest.raises(DBAPIError):
+            with engine.begin() as conn:
+                conn.execute(text("set local role service_role"))
+                conn.execute(text(statement), {"message_id": message["message_id"]})
+
+    row = _db_message(engine, message["message_id"])
+    assert row is not None
+    assert row["content"] == "Mensagem imutavel."
+    assert row["owner_id"] == "owner-1"
