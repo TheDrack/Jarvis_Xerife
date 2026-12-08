@@ -116,6 +116,7 @@ def test_publish_inserts_with_idempotency_conflict_clause():
     params = connection.execute.call_args.args[1]
     assert "jarvis_agent_message_ledger" in statement
     assert "on conflict (idempotency_key)" in statement
+    assert "do nothing" in statement.lower()
     assert params["sender_agent"] == "muse"
     assert params["recipient_agent"] == "chatgpt"
     assert params["message_type"] == "PROPOSAL"
