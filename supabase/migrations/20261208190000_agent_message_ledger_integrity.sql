@@ -60,4 +60,6 @@ for each row
 execute function public.jarvis_guard_agent_message_ledger_update();
 
 revoke all on function public.jarvis_guard_agent_message_ledger_update()
-    from public, anon, authenticated, service_role;
+    from public, anon, authenticated;
+grant execute on function public.jarvis_guard_agent_message_ledger_update()
+    to service_role;
