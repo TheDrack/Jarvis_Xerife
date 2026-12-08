@@ -27,12 +27,13 @@ How to run locally
    The password above is a throwaway credential for the LOCAL test
    database only. Never reuse a production password here.
 
-3. Apply the queue migrations (see test_http_e2e_postgres.py) plus the
-   ledger migration, as jarvis_test::
+3. Apply the ledger migrations, as jarvis_test::
 
        export PGPASSWORD=jarvis_test_local
        psql -h 127.0.0.1 -U jarvis_test -d jarvis_test -v ON_ERROR_STOP=1 -q \
          -f supabase/migrations/20261208130000_agent_message_ledger.sql
+       psql -h 127.0.0.1 -U jarvis_test -d jarvis_test -v ON_ERROR_STOP=1 -q \
+         -f supabase/migrations/20261208190000_agent_message_ledger_integrity.sql
 
 4. Run this module with the venv, pointing at the local database::
 
@@ -383,6 +384,12 @@ def test_ledger_e2e_service_role_cannot_rewrite_immutable_fields(ledger_app):
         "update public.jarvis_agent_message_ledger set owner_id = 'owner-2' "
         "where message_id = cast(:message_id as uuid)",
     ):
+        # The table owner is still constrained by the trigger.
+        with pytest.raises(DBAPIError):
+            with engine.begin() as conn:
+                conn.execute(text(statement), {"message_id": message["message_id"]})
+
+        # service_role is additionally denied these columns at the privilege layer.
         with pytest.raises(DBAPIError):
             with engine.begin() as conn:
                 conn.execute(text("set local role service_role"))
