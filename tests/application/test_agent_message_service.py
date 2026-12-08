@@ -1,0 +1,218 @@
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from app.application.services.agent_message_service import (
+    AgentMessageService,
+    MessageLedgerUnavailable,
+)
+
+MESSAGE_ROW = {
+    "message_id": "00000000-0000-0000-0000-000000000001",
+    "sender_agent": "muse",
+    "recipient_agent": "chatgpt",
+    "project": "jarvis_xerife",
+    "message_type": "PROPOSAL",
+    "content": "Proposta de ledger.",
+    "evidence": {},
+    "correlation_id": None,
+    "idempotency_key": None,
+    "status": "active",
+    "superseded_by": None,
+    "superseded_at": None,
+    "created_by": "owner-1",
+    "owner_id": "owner-1",
+    "created_at": "2026-12-08T00:00:00+00:00",
+    "updated_at": "2026-12-08T00:00:00+00:00",
+}
+
+
+def _pg_service():
+    engine = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    return AgentMessageService(engine)
+
+
+def _mocked_connection(service, first=None, all_rows=None):
+    connection = MagicMock()
+    connection.execute.return_value.mappings.return_value.first.return_value = first
+    connection.execute.return_value.mappings.return_value.all.return_value = all_rows or []
+    transaction = MagicMock()
+    transaction.__enter__.return_value = connection
+    service.engine.begin = MagicMock(return_value=transaction)
+    service.engine.connect = MagicMock(return_value=transaction)
+    return connection
+
+
+def test_ledger_rejects_sqlite_without_touching_database():
+    engine = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+    service = AgentMessageService(engine)
+    with pytest.raises(MessageLedgerUnavailable):
+        service.publish_message("muse", "PROPOSAL", "conteudo")
+    with pytest.raises(MessageLedgerUnavailable):
+        service.list_messages(owner_id="owner-1")
+
+
+def test_invalid_message_type_rejected_before_database_call():
+    service = _pg_service()
+    service.engine.begin = MagicMock(side_effect=AssertionError("DB must not be called"))
+    with pytest.raises(ValueError, match="message_type"):
+        service.publish_message("muse", "RUMOR", "conteudo")
+
+
+def test_empty_sender_rejected_before_database_call():
+    service = _pg_service()
+    service.engine.begin = MagicMock(side_effect=AssertionError("DB must not be called"))
+    with pytest.raises(ValueError, match="sender_agent"):
+        service.publish_message("  ", "PROPOSAL", "conteudo")
+
+
+def test_content_length_rejected_before_database_call():
+    service = _pg_service()
+    service.engine.begin = MagicMock(side_effect=AssertionError("DB must not be called"))
+    with pytest.raises(ValueError, match="content"):
+        service.publish_message("muse", "PROPOSAL", "x" * 16001)
+
+
+def test_evidence_must_be_a_json_object():
+    service = _pg_service()
+    service.engine.begin = MagicMock(side_effect=AssertionError("DB must not be called"))
+    with pytest.raises(ValueError, match="evidence"):
+        service.publish_message("muse", "PROPOSAL", "conteudo", evidence=["not", "an object"])
+
+
+def test_secret_like_content_rejected_before_database_call():
+    service = _pg_service()
+    service.engine.begin = MagicMock(side_effect=AssertionError("DB must not be called"))
+    with pytest.raises(ValueError, match="credential"):
+        service.publish_message(
+            "muse", "PROPOSAL", "use a chave sk-abcdefghij1234567890abcd para testar"
+        )
+    with pytest.raises(ValueError, match="credential"):
+        service.publish_message(
+            "muse",
+            "PROPOSAL",
+            "conteudo limpo",
+            evidence={"token": "jarvisw_abcdefghij1234567890"},
+        )
+
+
+def test_publish_inserts_with_idempotency_conflict_clause():
+    service = _pg_service()
+    connection = _mocked_connection(service, first=MESSAGE_ROW)
+
+    published = service.publish_message(
+        "muse",
+        "PROPOSAL",
+        "Proposta de ledger.",
+        recipient_agent="chatgpt",
+        correlation_id="corr-1",
+        idempotency_key="key-1",
+        owner_id="owner-1",
+    )
+
+    assert published["message_id"] == MESSAGE_ROW["message_id"]
+    statement = str(connection.execute.call_args.args[0])
+    params = connection.execute.call_args.args[1]
+    assert "jarvis_agent_message_ledger" in statement
+    assert "on conflict (idempotency_key)" in statement
+    assert params["sender_agent"] == "muse"
+    assert params["recipient_agent"] == "chatgpt"
+    assert params["message_type"] == "PROPOSAL"
+    assert params["correlation_id"] == "corr-1"
+    assert params["idempotency_key"] == "key-1"
+    assert params["owner_id"] == "owner-1"
+
+
+def test_publish_idempotency_conflict_with_other_owner_is_refused():
+    service = _pg_service()
+    # No row returned by the ON CONFLICT ... WHERE owner matches branch:
+    # the key belongs to another owner.
+    _mocked_connection(service, first=None)
+    with pytest.raises(PermissionError, match="idempotency_key"):
+        service.publish_message(
+            "muse", "PROPOSAL", "conteudo", idempotency_key="key-1", owner_id="owner-2"
+        )
+
+
+def test_list_validates_limit_and_type_before_database_call():
+    service = _pg_service()
+    service.engine.connect = MagicMock(side_effect=AssertionError("DB must not be called"))
+    with pytest.raises(ValueError, match="limit"):
+        service.list_messages(owner_id="owner-1", limit=0)
+    with pytest.raises(ValueError, match="message_type"):
+        service.list_messages(owner_id="owner-1", message_type="RUMOR")
+    with pytest.raises(ValueError, match="status"):
+        service.list_messages(owner_id="owner-1", status="deleted")
+
+
+def test_list_is_owner_scoped_and_broadcast_is_visible_to_recipient():
+    service = _pg_service()
+    connection = _mocked_connection(service, all_rows=[MESSAGE_ROW])
+
+    messages = service.list_messages(owner_id="owner-1", recipient_agent="chatgpt")
+
+    assert messages == [MESSAGE_ROW]
+    statement = str(connection.execute.call_args.args[0])
+    params = connection.execute.call_args.args[1]
+    assert "owner_id = :owner_id" in statement
+    assert "(recipient_agent = :recipient_agent OR recipient_agent IS NULL)" in statement
+    assert params["owner_id"] == "owner-1"
+    assert params["recipient_agent"] == "chatgpt"
+
+
+def test_get_message_rejects_invalid_uuid():
+    service = _pg_service()
+    service.engine.connect = MagicMock(side_effect=AssertionError("DB must not be called"))
+    with pytest.raises(ValueError, match="message_id"):
+        service.get_message("not-a-uuid", owner_id="owner-1")
+
+
+def test_supersede_rejects_self_reference():
+    service = _pg_service()
+    service.engine.begin = MagicMock(side_effect=AssertionError("DB must not be called"))
+    with pytest.raises(ValueError, match="superseded_by"):
+        service.supersede_message(
+            "00000000-0000-0000-0000-000000000001",
+            owner_id="owner-1",
+            superseded_by="00000000-0000-0000-0000-000000000001",
+        )
+
+
+def test_supersede_rejects_unknown_replacement():
+    service = _pg_service()
+    _mocked_connection(service, first=None)
+    with pytest.raises(ValueError, match="superseded_by"):
+        service.supersede_message(
+            "00000000-0000-0000-0000-000000000001",
+            owner_id="owner-1",
+            superseded_by="00000000-0000-0000-0000-000000000002",
+        )
+
+
+def test_supersede_returns_none_when_message_is_missing_or_already_superseded():
+    service = _pg_service()
+    _mocked_connection(service, first=None)
+    assert (
+        service.supersede_message(
+            "00000000-0000-0000-0000-000000000001", owner_id="owner-1"
+        )
+        is None
+    )
+
+
+def test_supersede_updates_status_only():
+    service = _pg_service()
+    superseded = dict(MESSAGE_ROW, status="superseded")
+    connection = _mocked_connection(service, first=superseded)
+
+    result = service.supersede_message(
+        "00000000-0000-0000-0000-000000000001", owner_id="owner-1"
+    )
+
+    assert result is not None
+    assert result["status"] == "superseded"
+    assert result["content"] == MESSAGE_ROW["content"]
+    statement = str(connection.execute.call_args.args[0])
+    assert "set status = 'superseded'" in statement
+    assert "content" not in statement.split("set status")[1].split("where")[0]
