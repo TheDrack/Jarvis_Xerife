@@ -263,3 +263,36 @@ def test_model_provider_update_rejects_unknown_agent_and_provider():
         assert "unsupported worker model provider" in str(exc)
     else:
         raise AssertionError("unknown provider must be rejected")
+
+
+def test_issue_accepts_ledger_capabilities_and_authenticate_returns_them():
+    """ADR-010: ledger grants are opt-in per credential, never retroactive."""
+    _, store = _store()
+    token = store.issue(
+        agent_id="ledger-worker",
+        principal_id="worker:ledger-worker",
+        available_tools=["text_reasoning", "agent_message.publish", "agent_message.read"],
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+    principal = store.authenticate(token)
+    assert principal is not None
+    assert principal.available_tools == (
+        "agent_message.publish",
+        "agent_message.read",
+        "text_reasoning",
+    )
+
+
+def test_issue_rejects_unattested_ledger_capabilities():
+    _, store = _store()
+    try:
+        store.issue(
+            agent_id="ledger-worker-2",
+            principal_id="worker:ledger-worker-2",
+            available_tools=["agent_message.admin"],
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        )
+    except ValueError as exc:
+        assert "unsupported worker capabilities" in str(exc)
+    else:
+        raise AssertionError("unattested ledger capabilities must not be provisioned")
