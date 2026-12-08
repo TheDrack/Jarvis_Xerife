@@ -33,7 +33,11 @@ def _required_env(name: str) -> str:
 def _build_profile(agent_id: str) -> AgentProfile:
     return AgentProfile(
         agent_id=agent_id,
-        available_tools=("text.analysis", "task.respond"),
+        # Canonical worker tool vocabulary (ADR-008): text_reasoning is the
+        # only grant the credential allowlist accepts. The legacy names
+        # "text.analysis"/"task.respond" made this worker ineligible for every
+        # text_reasoning task in claim_next.
+        available_tools=("text_reasoning",),
         status="available",
         concurrency_limit=1,
         estimated_cost=float(os.getenv("JARVIS_AGENT_ESTIMATED_COST", "0.1")),
