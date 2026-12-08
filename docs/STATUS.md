@@ -325,3 +325,34 @@ Esses findings não foram corrigidos nesta execução; devem receber testes de r
 - As duas tarefas ready são prod-agent-audit-20261027-01 e prod-agent-optimize-20261027-02; ambas exigem repository_read, github_read e production_read, sem assigned_agent_id. Não existe agente online com heartbeat recente e grants/capabilities compatíveis.
 - Nenhuma tarefa foi reivindicada, atribuída ou delegada. Não foram alterados leases, agentes, grants ou dados.
 - Estado operacional confirmado: sem worker elegível; fila com 2 tarefas ready bloqueadas por falta de agente/grants. Não afirmar que os workers estão ativos apenas porque o campo status está available.
+
+## Revalidação World Model e checkpoint CI — 2026-12-08 20:43 BRT
+
+### PostgreSQL de produção — leitura somente
+- Projeto Supabase saibtpdehhprttqlgqdt; consulta de contagem executada em 2026-12-08T23:38:14Z.
+- intelligence_event_snapshots: 0; intelligence_observation_snapshots: 0; jarvis_intelligence_worker_runs: 0.
+- jarvis_intelligence_worker_lease singleton: worker_id NULL, lease_expires_at NULL; updated_at 2026-11-07T03:22:23.746969Z.
+- RLS está habilitado nas tabelas de snapshots. role_table_grants confirma somente SELECT e INSERT para service_role nas duas tabelas; não há grants retornados para anon, authenticated ou PUBLIC. Isso confirma os grants atuais de origem, não grants de futuras tabelas World Model.
+- Nenhum DDL/DML foi executado. A consulta de schema/listagem e os SELECTs foram read-only.
+
+### Lacunas de integração C1 confirmadas pelo Graphify
+- WorldModelRepository existe apenas como Protocol em app/application/ports/world_model_repository.py; Graphify não identifica implementação nem caller de aplicação.
+- WorldModelProjector tem callers estritos apenas nos dois módulos de testes de domínio/repositório; não existe fluxo de aplicação identificado.
+- SourceScopePolicy e CanonicalIdentityClaim têm callers estritos apenas nos testes. Não existe classificação server-side de fontes nem geração operacional de identity claims.
+- IntelligenceRecurringWorker usa SupabaseIntelligenceHistoryAdapter e SupabaseIntelligenceWorkerStore. A composição start_configured_intelligence_worker() não injeta WorldModelRepository nem WorldModelProjector.
+- O worker atual persiste ADR-004 snapshots por upsert idempotente e registra run; não há integração de projeção, política de escopo ou quarentena no caminho operacional.
+- O domínio WorldModelSnapshotRecord atualmente contém o objeto completo source_snapshot. ADR-007 11.5/11.6 exige referenciar os snapshots ADR-004 sem duplicar payload bruto. Antes do adapter, alinhar o contrato para que a persistência guarde a referência natural/ID do snapshot existente; a visão pode carregar payload por join/read, mas não duplicá-lo em tabela World Model.
+- Cobertura existente: 16 testes de projeção e 24 contratos de repositório. Ainda sem evidência de testes de observações atrasadas, claims contraditórios, falha parcial transacional, reconstrução integral, replay após restart e grants insuficientes fail-closed no adapter.
+
+### PR #902 — estado CI atualizado
+- Head atual: 76636b047c189e795e1c6542ff58692749af8e9b; mergeable=true no último get_pr_info; base 83c5dfe575f9b03d7251dbe51ca9ab8e8240b08f.
+- [JARVIS PR Validation #48188925974](https://github.com/TheDrack/Jarvis_Xerife/actions/runs/48188925974) e [Jarvis Task Queue Tests #48188925954](https://github.com/TheDrack/Jarvis_Xerife/actions/runs/48188925954) estão in progress no SHA atual.
+- A execução anterior #48188487635 aplicou as duas migrations no PostgreSQL descartável e passou os testes E2E de imutabilidade/owner/service_role/supersede, mas falhou em um teste unitário porque o mock não simulava LIMIT. A fixture foi corrigida em 76636; o novo CI deve confirmar.
+- A execução anterior #48188487738 ainda estava rodando no SHA anterior e não é evidência para 76636.
+- Revisão Graphify indisponível (15/15); Copilot read-only solicitado, sem resposta; Codex excedeu limite; Strix trial expirado. Nenhuma review formal recebida.
+
+### Estado consolidado
+- ADR-007 Accepted; ADR-004 snapshots existentes e grants read/insert verificados.
+- C1 ainda não está operacional: zero snapshots, zero worker runs, lease sem proprietário/expiração, sem caller/adapter World Model e sem política de escopo em runtime.
+- Próximo incremento C1, depois do saneamento de PRs e regressões: alinhar WorldModelSnapshotRecord ao princípio de referência ADR-004; em seguida testes primeiro para adapter transacional sobre snapshot existente, chave de idempotência scoped, conflito sem overwrite, atomicidade da projeção e reconstrução. Integrar ao worker existente somente depois de política server-side versionada para fontes, com quarantine fail-closed.
+- Não habilitar flags, criar worker/queue, alterar grants, executar migrations remotas ou gravar dados de produção.
