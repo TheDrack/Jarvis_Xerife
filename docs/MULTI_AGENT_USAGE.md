@@ -12,7 +12,18 @@ falhas e diagnóstico. O desenho da fila está em
   `/v1/agent-tasks/claim-next`, `/v1/agent-tasks/{task_id}/finish`,
   `/v1/agent-tasks/{task_id}/release`, `/v1/routines` e o ledger de mensagens
   entre agentes `/v1/agent-messages` (ADR-009, Fase 1: publicar, listar por
-  polling, ler e superseder).
+  polling, ler e superseder; ADR-010, Fase 2: identidade por agente via
+  token de worker com grants `agent_message.publish`/`agent_message.read`,
+  polling com cursor opaco `next_cursor`, e camada MCP fina
+  `app/adapters/edge/jarvis_ledger_mcp.py` com 4 ferramentas).
+  O ledger aceita JWT de usuário **ou** token de worker
+  (`X-Jarvis-Worker-Token`); com worker, `sender_agent` é forçado ao
+  `agent_id` do token e a leitura é restrita a mensagens para ele,
+  broadcast, ou enviadas por ele. JWT não pode publicar como `muse` ou
+  `chatgpt`. O owner do ledger para workers é
+  `JARVIS_LEDGER_WORKER_OWNER_ID` (ver ADR-010) e as credenciais precisam
+  ser reemitidas com os grants do ledger; tokens antigos não ganham os
+  grants automaticamente.
 - **Fila no PostgreSQL**: as funções SQL são a fonte de verdade da atribuição
   (`FOR UPDATE SKIP LOCKED`, lease/fencing e limite de tentativas).
 - **Workers**: o processo da API inicia N threads supervisionadas quando
