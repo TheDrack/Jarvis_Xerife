@@ -80,7 +80,15 @@ def test_without_configuration_the_verdict_is_blocked(clean_env, capsys):
     assert len(report["blockers"]) == 3
 
 
-def test_supabase_native_configuration_is_ready_without_http_access(clean_env, capsys):
+def test_supabase_only_configuration_is_blocked_after_service_role_removal(
+    clean_env, capsys
+):
+    """SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY alone must not read as ready.
+
+    The service-role fallback was removed from the worker runtime
+    (ADR-008 §2.4), so the checker must report queue access as missing
+    and block the verdict instead of reporting a legacy ready state.
+    """
     clean_env.setenv("JARVIS_MINI_AGENT_ENABLED", "true")
     clean_env.setenv("SUPABASE_URL", "https://example.supabase.co")
     clean_env.setenv("SUPABASE_SERVICE_ROLE_KEY", "service-role-value")
@@ -88,12 +96,13 @@ def test_supabase_native_configuration_is_ready_without_http_access(clean_env, c
 
     report, output = run_cli(capsys)
 
-    assert report["verdict"] == "ready"
-    assert report["exit_code"] == 0
-    assert report["groups"]["queue_access"] == "supabase_native_legacy"
-    assert report["groups"]["queue_access_is_legacy"] is True
+    assert report["verdict"] == "blocked"
+    assert report["exit_code"] == 1
+    assert report["groups"]["queue_access"] == "missing"
+    assert report["groups"]["queue_access_is_legacy"] is False
     assert report["groups"]["inference_credential"] == ["GROQ_API_KEY"]
-    assert report["blockers"] == []
+    assert any("no queue access configured" in blocker for blocker in report["blockers"])
+    assert "service-role-value" not in output
 
 
 def test_http_token_configuration_is_accepted(clean_env, capsys):

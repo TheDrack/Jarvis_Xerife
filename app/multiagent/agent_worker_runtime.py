@@ -141,17 +141,15 @@ def start_configured_worker() -> tuple[WorkerGroup, threading.Event] | None:
         )
         return None
 
-    # Prefer the API path when a per-agent credential is provisioned. The
-    # service-role consumer remains a legacy fallback until every deployment
-    # has been migrated; it is not equivalent to an individual worker identity.
+    # The HTTP path is the only queue backend. The legacy Supabase
+    # service-role fallback was removed (ADR-008 §2.4): a worker without
+    # per-agent tokens must fail loudly instead of silently running with
+    # a shared privileged key. The owner confirmed on 2026-12-08 that
+    # per-slot worker tokens exist in the Render dashboard.
     stop_event = threading.Event()
     slots = _configured_worker_count()
     agent_ids = _agent_ids(_configured_agent_id(), slots)
 
-    has_supabase_admin = bool(
-        os.getenv("SUPABASE_URL", "").strip()
-        and os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
-    )
     allow_global_worker_token = len(agent_ids) == 1
     worker_tokens = {
         agent_id: (
@@ -199,34 +197,28 @@ def start_configured_worker() -> tuple[WorkerGroup, threading.Event] | None:
             )
             for agent_id in agent_ids
         ]
-    elif has_supabase_admin:
-        logger.warning(
-            "Mini-agent runtime using legacy Supabase service-role queue access; "
-            "per-agent worker identity is not enforced on this path"
-        )
-        from .supabase_task_worker import SupabaseTaskQueueMiniAgent
-
-        workers = [
-            SupabaseTaskQueueMiniAgent.from_env(agent_id=agent_id) for agent_id in agent_ids
-        ]
     else:
-        # Log presence only, never values, to diagnose incomplete deployment config.
-        required = (
-            "JARVIS_TASK_QUEUE_API_URL",
-            "JARVIS_TASK_QUEUE_WORKER_TOKEN",
-            "FREELLMAPI_API_KEY",
-        )
-        missing = [key for key in required if not os.getenv(key, "").strip()]
-        if missing:
-            logger.error(
-                "Mini-agent runtime configuration incomplete; missing variables: %s",
-                ", ".join(missing),
+        # Fail closed and loud: without a per-agent token there is no
+        # worker, and no shared service-role key may stand in for one.
+        missing = []
+        if not os.getenv("JARVIS_TASK_QUEUE_API_URL", "").strip():
+            missing.append("JARVIS_TASK_QUEUE_API_URL")
+        if not all(worker_tokens.values()):
+            missing.append(
+                "JARVIS_TASK_QUEUE_WORKER_TOKEN[_<AGENT_ID>] "
+                "one dedicated worker token per agent slot"
             )
-        else:
-            logger.info("Mini-agent runtime using authenticated HTTP queue backend")
-        workers = [
-            PriorityQueueMiniAgent.from_env(agent_id=agent_id) for agent_id in agent_ids
-        ]
+        logger.error(
+            "Mini-agent runtime configuration incomplete; missing variables: %s",
+            ", ".join(missing),
+        )
+        raise RuntimeError(
+            "Mini-agent runtime requires per-agent worker tokens; missing: "
+            + ", ".join(missing)
+            + ". Configure JARVIS_TASK_QUEUE_API_URL and one "
+            "JARVIS_TASK_QUEUE_WORKER_TOKEN[_<AGENT_ID>] per slot; the "
+            "legacy Supabase service-role fallback was removed (ADR-008)."
+        )
 
     for worker in workers:
         handler = getattr(worker, "handler", None)

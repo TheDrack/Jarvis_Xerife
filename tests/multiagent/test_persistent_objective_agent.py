@@ -207,13 +207,13 @@ def test_runtime_wraps_each_worker_handler_when_enabled(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_AGENT_ID", "jarvis-termux-mini-1")
     monkeypatch.setenv("JARVIS_OBJECTIVE_JOURNAL_ENABLED", "true")
     monkeypatch.setenv("JARVIS_OBJECTIVE_JOURNAL_PATH", str(tmp_path / "journal.sqlite3"))
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_API_URL", "https://jarvis.example")
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_WORKER_TOKEN", "worker-credential")
     monkeypatch.delenv("SUPABASE_URL", raising=False)
     monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
-    monkeypatch.delenv("JARVIS_TASK_QUEUE_API_URL", raising=False)
-    monkeypatch.delenv("JARVIS_TASK_QUEUE_WORKER_TOKEN", raising=False)
     built: list[IdleWorker] = []
 
-    def build_worker(agent_id=None):
+    def build_worker(agent_id=None, worker_token=None):
         worker = IdleWorker(agent_id)
         built.append(worker)
         return worker
