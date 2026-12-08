@@ -16,7 +16,7 @@ def test_service_role_can_only_apply_a_valid_supersede_transition():
     assert "revoke update on table public.jarvis_agent_message_ledger from service_role" in normalized
     assert (
         "grant update (status, superseded_by, superseded_at, updated_at) "
-        "on public.jarvis_agent_message_ledger to service_role"
+        "on table public.jarvis_agent_message_ledger to service_role"
     ) in normalized
     assert "before update on public.jarvis_agent_message_ledger" in normalized
     assert "old.status <> 'active'" in normalized
