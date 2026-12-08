@@ -316,3 +316,12 @@ Esses findings não foram corrigidos nesta execução; devem receber testes de r
 - Finding #891 está resolvido no código atual da main: read_android_chatgpt_app_activity compara instantes UTC parseados em vez de comparar strings, com teste de timestamps de precisão mista em tests/adapters/edge/test_jarvis_android_accessibility_mcp.py.
 - Workers e fila continuam UNVERIFIED nesta execução; nenhuma consulta Supabase atual foi feita e nenhum worker recebeu tarefa.
 - C1-WORLD-MODEL continua pending. O próximo trabalho de implementação C1 só começa depois do saneamento dos findings ativos e da reconciliação das PRs antigas. ADR-007 permanece Accepted.
+
+### Consulta operacional Supabase — 2026-12-08T23:38:14Z (somente leitura)
+- Projeto confirmado: saibtpdehhprttqlgqdt, status ACTIVE_HEALTHY, PostgreSQL 17.6.1.
+- Agentes registrados: 6. Termux mini está offline (último heartbeat 2026-12-07T22:58:06Z). Três FreeLLMAPI aparecem com status available, mas os últimos heartbeats são 2026-12-08T15:34:47Z/15:34:48Z, cerca de 8 horas antes da consulta; não são heartbeats recentes e não podem receber tarefas. Todos os três anunciam somente text_reasoning.
+- Dois probes de concorrência estão offline, sem heartbeat.
+- Fila jarvis_agent_tasks: 11 completed, 3 cancelled, 2 ready.
+- As duas tarefas ready são prod-agent-audit-20261027-01 e prod-agent-optimize-20261027-02; ambas exigem repository_read, github_read e production_read, sem assigned_agent_id. Não existe agente online com heartbeat recente e grants/capabilities compatíveis.
+- Nenhuma tarefa foi reivindicada, atribuída ou delegada. Não foram alterados leases, agentes, grants ou dados.
+- Estado operacional confirmado: sem worker elegível; fila com 2 tarefas ready bloqueadas por falta de agente/grants. Não afirmar que os workers estão ativos apenas porque o campo status está available.
