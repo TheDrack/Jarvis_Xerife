@@ -34,3 +34,4 @@ def test_service_role_can_only_apply_a_valid_supersede_transition():
         "grant execute on function public.jarvis_guard_agent_message_ledger_update() "
         "to service_role"
     ) in normalized
+    assert "as $$" in normalized
