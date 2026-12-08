@@ -79,4 +79,73 @@ def test_produce_from_routine_reuses_routine_key_format():
     queue = FakeQueue()
     producer = TextReasoningProducer(queue)
     producer.produce_from_routine("texto", routine_key="daily", run_key="2026-12-08")
-    assert queue.calls[0]["idempotency_key"] == "routine:daily:2026-12-08"
+    # Must match AgentTaskQueueService.trigger_routine's key exactly:
+    # f"routine:{routine_key}:{run_key}:{task_owner or 'system'}"
+    assert queue.calls[0]["idempotency_key"] == "routine:daily:2026-12-08:system"
+
+    queue2 = FakeQueue()
+    producer2 = TextReasoningProducer(queue2)
+    producer2.produce_from_routine(
+        "texto", routine_key="daily", run_key="2026-12-08", owner_id="owner-1"
+    )
+    assert queue2.calls[0]["idempotency_key"] == "routine:daily:2026-12-08:owner-1"
+    assert queue2.calls[0]["owner_id"] == "owner-1"
+
+
+class DedupQueue:
+    """Fake queue with Postgres-like idempotency: same key -> same task."""
+
+    def __init__(self):
+        self.tasks = {}
+        self.calls = []
+
+    def enqueue(self, task_id, objective, **kwargs):
+        self.calls.append({"task_id": task_id, "objective": objective, **kwargs})
+        key = kwargs.get("idempotency_key")
+        if key is not None and key in self.tasks:
+            return self.tasks[key]
+        task = {"task_id": task_id, "status": "ready", **kwargs}
+        if key is not None:
+            self.tasks[key] = task
+        return task
+
+
+def test_produce_from_routine_collides_with_trigger_routine_key():
+    # Regression: producer used "routine:{key}:{run}" while trigger_routine
+    # uses "routine:{key}:{run}:{owner or 'system'}", so producing and
+    # triggering the same run enqueued two tasks. With the aligned key,
+    # the second enqueue deduplicates to the first task.
+    queue = DedupQueue()
+    producer = TextReasoningProducer(queue)
+    produced = producer.produce_from_routine(
+        "texto da rotina", routine_key="daily", run_key="2026-12-08"
+    )
+
+    # Simulate trigger_routine's insert with its exact key formula.
+    trigger_key = "routine:daily:2026-12-08:system"
+    triggered = queue.enqueue(
+        "trigger-task-id",
+        "texto da rotina",
+        idempotency_key=trigger_key,
+        owner_id=None,
+    )
+
+    assert triggered["task_id"] == produced["task_id"]
+    assert len(queue.tasks) == 1
+
+
+def test_deterministic_key_has_no_delimiter_collision():
+    # Regression: sha256(f"{source}\n{observation}") collides for
+    # ("a\nb", "c") and ("a", "b\nc"). The second, distinct task was
+    # silently dropped as a duplicate.
+    queue = FakeQueue()
+    producer = TextReasoningProducer(queue)
+    producer.produce("c", source="a\nb")
+    producer.produce("b\nc", source="a")
+    assert queue.calls[0]["idempotency_key"] != queue.calls[1]["idempotency_key"]
+
+    # Identical pairs must still be deterministic.
+    queue2 = FakeQueue()
+    producer2 = TextReasoningProducer(queue2)
+    producer2.produce("c", source="a\nb")
+    assert queue2.calls[0]["idempotency_key"] == queue.calls[0]["idempotency_key"]

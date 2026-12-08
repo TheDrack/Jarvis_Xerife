@@ -13,6 +13,7 @@ idempotency-key scoped by owner).
 from __future__ import annotations
 
 import hashlib
+import json
 from typing import Any, Protocol
 from uuid import uuid4
 
@@ -43,7 +44,14 @@ class TaskQueueSink(Protocol):
 
 
 def _deterministic_idempotency_key(source: str, observation: str) -> str:
-    digest = hashlib.sha256(f"{source}\n{observation}".encode("utf-8")).hexdigest()[:16]
+    # Encode the pair unambiguously (JSON list) before hashing. Joining with
+    # a delimiter such as "\n" would collide for distinct pairs like
+    # ("a\nb", "c") and ("a", "b\nc"), silently dropping the second task
+    # as a duplicate.
+    payload = json.dumps(
+        [source, observation], ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    digest = hashlib.sha256(payload).hexdigest()[:16]
     return f"text-reasoning:{digest}"
 
 
@@ -98,11 +106,15 @@ class TextReasoningProducer:
         *,
         source: str,
         idempotency_key: str | None = None,
+        owner_id: str | None = None,
     ) -> dict[str, Any]:
         spec = self.build_task_spec(observation, source=source)
         key = idempotency_key or _deterministic_idempotency_key(
             source.strip(), observation.strip()
         )
+        enqueue_kwargs: dict[str, Any] = {}
+        if owner_id is not None:
+            enqueue_kwargs["owner_id"] = owner_id
         return self.queue.enqueue(
             spec.task_id,
             spec.objective,
@@ -113,6 +125,7 @@ class TextReasoningProducer:
             acceptance_criteria=list(spec.acceptance_criteria),
             idempotency_key=key,
             leader_id=self.leader_id,
+            **enqueue_kwargs,
         )
 
     def produce_from_routine(
@@ -121,16 +134,24 @@ class TextReasoningProducer:
         *,
         routine_key: str,
         run_key: str,
+        owner_id: str | None = None,
     ) -> dict[str, Any]:
-        """Enqueue with a routine-compatible idempotency key.
+        """Enqueue with the same idempotency key trigger_routine() uses.
 
-        Reuses the ``routine:{key}:{run}`` key format of trigger_routine();
-        it does not create a routine definition.
+        AgentTaskQueueService.trigger_routine() builds
+        ``routine:{routine_key}:{run_key}:{task_owner or 'system'}``.
+        Using that exact key (including the owner segment) means producing
+        and triggering the same routine run deduplicates to a single task
+        instead of enqueueing two. It does not create a routine definition.
         """
         if not routine_key.strip() or not run_key.strip():
             raise ValueError("routine_key and run_key must not be empty")
         return self.produce(
             observation,
             source=f"routine:{routine_key.strip()}",
-            idempotency_key=f"routine:{routine_key.strip()}:{run_key.strip()}",
+            idempotency_key=(
+                f"routine:{routine_key.strip()}:{run_key.strip()}:"
+                f"{owner_id or 'system'}"
+            ),
+            owner_id=owner_id,
         )
