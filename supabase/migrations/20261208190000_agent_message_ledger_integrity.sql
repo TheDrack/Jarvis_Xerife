@@ -10,7 +10,8 @@ revoke delete, truncate on table public.jarvis_agent_message_ledger
 create or replace function public.jarvis_guard_agent_message_ledger_update()
 returns trigger
 language plpgsql
-as $$
+set search_path = pg_catalog, public, pg_temp
+as $
 begin
     if new.message_id is distinct from old.message_id
        or new.sender_agent is distinct from old.sender_agent
