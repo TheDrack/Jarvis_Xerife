@@ -160,10 +160,12 @@ intervenção manual e sem service-role no runtime do worker:
   `AgentTaskQueueService` + log de leases recuperados em `claim_next()`.
 - **Dockerfile cloud:** `app/multiagent/` agora é copiado (sem ele a API nem
   subia na imagem cloud); HEALTHCHECK alinhado com a porta padrão 10000.
-- **Fallback service-role NÃO removido:** bloqueado por evidência de
-  dependência em produção (`render.yaml` sem tokens de worker por slot).
-  Remoção condicionada à confirmação, no dashboard do Render, de que os
-  tokens por slot existem e o worker sobe pelo HTTP.
+- **Fallback service-role REMOVIDO em 2026-12-08:** o dono confirmou que os
+  tokens por slot existem no dashboard do Render; o ramo `elif` em
+  `agent_worker_runtime.start_configured_worker()` foi apagado e, sem token
+  por agente, o runtime levanta `RuntimeError` explícito. O checker de
+  ambiente também não reporta mais o modo legado como pronto. Nenhum valor
+  de token foi usado ou registrado — só a confirmação de existência.
 - **LLM real / auth worker real:** continua pendente de credencial legítima;
   o E2E usa handler fake.
 
