@@ -25,3 +25,8 @@ def test_service_role_can_only_apply_a_valid_supersede_transition():
     assert "new.content is distinct from old.content" in normalized
     assert "new.owner_id is distinct from old.owner_id" in normalized
     assert "revoke delete, truncate" in normalized
+
+    assert (
+        "revoke all on function public.jarvis_guard_agent_message_ledger_update() "
+        "from public, anon, authenticated, service_role"
+    ) in normalized
