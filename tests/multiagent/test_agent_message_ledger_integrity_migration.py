@@ -28,5 +28,9 @@ def test_service_role_can_only_apply_a_valid_supersede_transition():
 
     assert (
         "revoke all on function public.jarvis_guard_agent_message_ledger_update() "
-        "from public, anon, authenticated, service_role"
+        "from public, anon, authenticated"
+    ) in normalized
+    assert (
+        "grant execute on function public.jarvis_guard_agent_message_ledger_update() "
+        "to service_role"
     ) in normalized
