@@ -10,7 +10,17 @@ import pytest
 sys.modules['pyautogui'] = MagicMock()
 sys.modules['pyttsx3'] = MagicMock()
 sys.modules['speech_recognition'] = MagicMock()
-sys.modules['uvicorn'] = MagicMock()
+# Only stub uvicorn when the real package is unavailable. An unconditional
+# sys.modules['uvicorn'] = MagicMock() here poisons the whole pytest session
+# (modules are imported at collection time, before any test runs), so any
+# other test that needs a real uvicorn server — e.g. the multi-agent HTTP
+# E2E test — silently gets a mock server that never listens and fails with
+# "Connection refused". The tests below patch main.uvicorn.run, which works
+# with the real module as well.
+try:
+    import uvicorn  # noqa: F401
+except ImportError:
+    sys.modules['uvicorn'] = MagicMock()
 
 
 class TestMainCloudMode:
