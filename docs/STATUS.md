@@ -234,3 +234,14 @@ Este bloco é consumido por `RoadmapMissionSelector`. Um critério só pode ser 
 - Estado C1: **BLOCKED_APPROVAL** para decisões dependentes do ADR-007. O critério `C1-WORLD-MODEL` permanece `pending`; PR #887 não altera seu estado.
 - Próxima unidade segura após aceitação formal: teste de integração do adapter PostgreSQL em banco descartável, começando por replay idempotente e reconstrução a partir dos snapshots ADR-004; nenhuma migration ou DDL de produção.
 
+
+
+## Revalidação multiagente — 2026-12-08 (branch, não main)
+
+- Branch: `feat/multiagent-canonical-http`, a partir de `main @ 4aa7626d`. Nada foi enviado ao GitHub, nenhuma produção foi alterada.
+- ADR-008 (`docs/architecture/ADR-008-multiagent-canonical-http.md`): caminho HTTP (A) é o canônico de produção; caminhos Supabase direto (B) e script standalone (C) são legado documentado, sem remoção de código nesta branch.
+- Verificado localmente em Python 3.12.3, venv limpo, 2026-12-08: `pytest tests/multiagent/test_text_reasoning_producer.py tests/multiagent/test_http_e2e.py` — **10 passed** (5 do produtor + 5 do E2E HTTP). O E2E usa app FastAPI real (só o router de tarefas) servida por uvicorn em loopback, `PriorityQueueMiniAgent` real por HTTP e fila em memória de mesma semântica; não testa as RPCs SQL reais nem autenticação worker real nem LLM real.
+- Regressão local no mesmo venv: `pytest tests/multiagent/ tests/adapters/infrastructure/test_agent_tasks_*.py` — **238 passed, 5 failed**. Os 5 falhos (`test_chatgpt_plan_auth.py` 3 testes e `test_chatgpt_plan_factory.py` 2 testes) foram reproduzidos idênticos em `main` limpa (stash), portanto são pré-existentes e não regressão desta branch. Parte das falhas envolve `httpx` com o `NO_PROXY` deste ambiente (ver ADR-008, seção 7 e o relatório da branch).
+- Python travado em 3.12 (`.python-version`, `jarvis-pr-validation.yml`, `Dockerfile.evolution-sandbox`); Dockerfile já era 3.12. Estágio cloud do Dockerfile corrigido para copiar `app/core/` inteiro e `app/utils/` (antes só `config.py` + `__init__.py`, mas `serve.py` importa `app.core.nexus`). **Não validado por `docker build`** (sem Docker no ambiente).
+- Não verificado nesta branch: RPCs SQL reais, autenticação worker real, LLM real, build Docker cloud, observabilidade da fila (alerta de tarefas `ready` sem worker elegível) e remoção do fallback service-role em `agent_worker_runtime.py`.
+- `report_final.json` não foi removido: ação pendente de confirmação do dono.
