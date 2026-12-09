@@ -27,12 +27,13 @@ How to run locally
    The password above is a throwaway credential for the LOCAL test
    database only. Never reuse a production password here.
 
-3. Apply the queue migrations (see test_http_e2e_postgres.py) plus the
-   ledger migration, as jarvis_test::
+3. Apply the ledger migrations, as jarvis_test::
 
        export PGPASSWORD=jarvis_test_local
        psql -h 127.0.0.1 -U jarvis_test -d jarvis_test -v ON_ERROR_STOP=1 -q \
          -f supabase/migrations/20261208130000_agent_message_ledger.sql
+       psql -h 127.0.0.1 -U jarvis_test -d jarvis_test -v ON_ERROR_STOP=1 -q \
+         -f supabase/migrations/20261208190000_agent_message_ledger_integrity.sql
 
 4. Run this module with the venv, pointing at the local database::
 
@@ -52,6 +53,7 @@ see each other's messages. The queue tables are untouched.
 from __future__ import annotations
 
 import os
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -106,7 +108,7 @@ def ledger_app(monkeypatch):
         pytest.skip(
             f"{E2E_URL_ENV} is not set; this module needs a local PostgreSQL "
             "with the Jarvis message-ledger migration applied (see the module "
-            "docstring). CI has no Postgres and must not fail here."
+            "docstring). CI jobs without the dedicated disposable PostgreSQL service skip these tests."
         )
     engine = create_engine(_normalize_pg_url(pg_url), pool_pre_ping=True)
     try:
@@ -129,7 +131,8 @@ def ledger_app(monkeypatch):
         engine.dispose()
         pytest.fail(
             "Postgres E2E database is missing the jarvis_agent_message_ledger "
-            "table (apply supabase/migrations/20261208130000_agent_message_ledger.sql first)"
+            "table (apply supabase/migrations/20261208130000_agent_message_ledger.sql and "
+            "20261208190000_agent_message_ledger_integrity.sql first)"
         )
     _truncate(engine)
 
@@ -367,3 +370,123 @@ def test_ledger_e2e_user_jwt_cannot_publish_as_agent(ledger_app):
     )
     assert response.status_code == 200, response.text
     assert response.json()["sender_agent"] == "owner"
+
+
+def test_ledger_e2e_default_poll_returns_latest_page_in_chronological_order(ledger_app):
+    engine, client, _ = ledger_app
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    inserted_ids = []
+    with engine.begin() as conn:
+        for index in range(55):
+            message_id = conn.execute(
+                text(
+                    "insert into public.jarvis_agent_message_ledger ("
+                    "sender_agent, project, message_type, content, evidence, "
+                    "created_by, owner_id, status, created_at"
+                    ") values ("
+                    "'muse', 'jarvis_xerife', 'PROPOSAL', :content, '{}'::jsonb, "
+                    "'owner-1', 'owner-1', 'active', :created_at"
+                    ") returning message_id"
+                ),
+                {
+                    "content": f"Mensagem {index}.",
+                    "created_at": start + timedelta(seconds=index),
+                },
+            ).scalar_one()
+            inserted_ids.append(str(message_id))
+
+    response = client.get("/v1/agent-messages")
+    assert response.status_code == 200, response.text
+    messages = response.json()["messages"]
+
+    assert len(messages) == 50
+    assert [item["message_id"] for item in messages] == inserted_ids[-50:]
+
+
+def test_ledger_e2e_latest_page_has_more_points_past_the_newest(ledger_app):
+    """The +1 probe row of the latest window is its oldest row.
+
+    With 55 messages and limit 50, the first page must hold exactly the
+    newest 50 and has_more must be true; resuming from its next_cursor
+    (the newest message) finds nothing newer. A regression here returned
+    the 51-row window sliced as rows[:50], i.e. messages 4..53.
+    """
+    engine, client, _ = ledger_app
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    inserted_ids = []
+    with engine.begin() as conn:
+        for index in range(55):
+            message_id = conn.execute(
+                text(
+                    "insert into public.jarvis_agent_message_ledger ("
+                    "sender_agent, project, message_type, content, evidence, "
+                    "created_by, owner_id, status, created_at"
+                    ") values ("
+                    "'muse', 'jarvis_xerife', 'PROPOSAL', :content, '{}'::jsonb, "
+                    "'owner-1', 'owner-1', 'active', :created_at"
+                    ") returning message_id"
+                ),
+                {
+                    "content": f"Mensagem {index}.",
+                    "created_at": start + timedelta(seconds=index),
+                },
+            ).scalar_one()
+            inserted_ids.append(str(message_id))
+
+    response = client.get("/v1/agent-messages", params={"limit": 50})
+    assert response.status_code == 200, response.text
+    page = response.json()
+    assert [item["message_id"] for item in page["messages"]] == inserted_ids[-50:]
+    assert page["has_more"] is True
+    assert page["next_cursor"]
+
+    resumed = client.get(
+        "/v1/agent-messages", params={"limit": 50, "cursor": page["next_cursor"]}
+    )
+    assert resumed.status_code == 200, resumed.text
+    resumed_page = resumed.json()
+    assert resumed_page["messages"] == []
+    assert resumed_page["has_more"] is False
+
+
+def test_ledger_e2e_service_role_cannot_rewrite_immutable_fields(ledger_app):
+    from sqlalchemy.exc import DBAPIError
+
+    engine, client, _ = ledger_app
+    message = _publish(client, content="Mensagem imutavel.")
+
+    for statement in (
+        "update public.jarvis_agent_message_ledger set content = 'alterada' "
+        "where message_id = cast(:message_id as uuid)",
+        "update public.jarvis_agent_message_ledger set owner_id = 'owner-2' "
+        "where message_id = cast(:message_id as uuid)",
+    ):
+        # The table owner is still constrained by the trigger.
+        with pytest.raises(DBAPIError):
+            with engine.begin() as conn:
+                conn.execute(text(statement), {"message_id": message["message_id"]})
+
+        # service_role is additionally denied these columns at the privilege layer.
+        with pytest.raises(DBAPIError):
+            with engine.begin() as conn:
+                conn.execute(text("set local role service_role"))
+                conn.execute(text(statement), {"message_id": message["message_id"]})
+
+    row = _db_message(engine, message["message_id"])
+    assert row is not None
+    assert row["content"] == "Mensagem imutavel."
+    assert row["owner_id"] == "owner-1"
+
+    # The service role may perform only the one-way supersede transition.
+    with engine.begin() as conn:
+        conn.execute(text("set local role service_role"))
+        conn.execute(
+            text(
+                "update public.jarvis_agent_message_ledger "
+                "set status = 'superseded', superseded_at = now(), updated_at = now() "
+                "where message_id = cast(:message_id as uuid) "
+                "and owner_id = 'owner-1' and status = 'active'"
+            ),
+            {"message_id": message["message_id"]},
+        )
+    assert _db_message(engine, message["message_id"])["status"] == "superseded"
