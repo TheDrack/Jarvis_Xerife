@@ -1,7 +1,7 @@
 # Estado do projeto — leitura do código versionado
 
-**Data da revisão documental:** 2026-11-20
-**Base de código auditada:** main @ fdc51057c84cef8a0949ca59ccba6bcafe71da8a  
+**Data da revisão documental:** 2026-12-08 20:27 BRT
+**Base de código auditada:** main @ 83c5dfe575f9b03d7251dbe51ca9ab8e8240b08f  
 **Escopo:** árvore de código e documentação versionada. Não foi realizada nesta página uma inspeção autenticada do deploy, banco, dispositivos ou serviços externos.
 
 ## Como interpretar este documento
@@ -283,3 +283,105 @@ Este bloco é consumido por `RoadmapMissionSelector`. Um critério só pode ser 
 - Python travado em 3.12 (`.python-version`, `jarvis-pr-validation.yml`, `Dockerfile.evolution-sandbox`); Dockerfile já era 3.12. Estágio cloud do Dockerfile corrigido para copiar `app/core/` inteiro e `app/utils/` (antes só `config.py` + `__init__.py`, mas `serve.py` importa `app.core.nexus`). **Não validado por `docker build`** (sem Docker no ambiente).
 - Não verificado nesta branch: RPCs SQL reais, autenticação worker real, LLM real, build Docker cloud, observabilidade da fila (alerta de tarefas `ready` sem worker elegível) e remoção do fallback service-role em `agent_worker_runtime.py`.
 - `report_final.json` não foi removido: ação pendente de confirmação do dono.
+
+## Revalidação C1 — 2026-12-08 20:27 BRT
+
+### Base, índice e governança
+- Base confirmada pela referência Git refs/heads/main: 83c5dfe575f9b03d7251dbe51ca9ab8e8240b08f.
+- Graphify está alinhado a esse SHA: build 1b6a1e42-55c2-4249-962f-232b1698217b, 16.293 nós, 37.793 arestas, indexado em 2026-12-08T17:51:10Z.
+- ADR-007 está Accepted; o documento versionado registra aprovação explícita em 2026-12-06. A aceitação autoriza implementação incremental, não DDL/migrations/grants/segredos/dados de produção.
+- Endpoint de branch protection retornou 403 (Resource not accessible by integration); leitura de rulesets retornou lista vazia. Portanto, branch protection não pôde ser verificada integralmente e não se presume que revisão ou checks sejam dispensáveis.
+
+### PRs abertas confirmadas
+- PR #896 (https://github.com/TheDrack/Jarvis_Xerife/pull/896), branch adr006-r4-r5, head 1063652a076dee0cdf11154603b88174e8b86a4c, base SHA 4aa7626d04ecc6854d5c887652d26617094eb6fe, mergeable=false. Actions no head: JARVIS PR Validation #47726289661 e Task Queue Tests #47726289668, ambos success. Devin Review status success. Nenhuma review formal; Graphify reporta not_reviewed; Codex review falhou por limite de uso; Strix não executou por trial expirado. O autor solicitou revisão read-only ao Copilot, sem resultado confirmável nesta auditoria.
+- PR #899 (https://github.com/TheDrack/Jarvis_Xerife/pull/899), branch feat/chatgpt-muse-handoff, head 3c2fe1f5b336ce7a0d6af254da695b269cb6db12, base SHA 8882dbf474e19f55b99f5175a61473ae9398689c, mergeable=false. JARVIS PR Validation #48095815312 success; Graphify ignorou review IA por ser documentação e reportou gate estático pass, com aviso de 7 funções não verificadas. Codex review falhou por limite de uso; Strix indisponível.
+- PR #876 (https://github.com/TheDrack/Jarvis_Xerife/pull/876), branch freebuff/d7bbc3332315c566a81faec5-r2, head eacb1685b71a1439b695a5acb173b321665de865, base SHA 69edb7a43a829d883d60ee6a627a184c8332b8ea, mergeable=false. Reviews antigas são COMMENTED; threads antigas retornadas estão resolvidas, mas Codex review falhou e Strix não executou. Checks antigos do head: PR Validation #45039454264 e Task Queue #45039454286 success; não são evidência de CI após a main atual.
+- Nenhuma PR foi mesclada nesta revalidação. A busca de branches não encontrou branch com world-model; adr006-r4-r5 existe.
+
+### CI da main e workers
+- A consulta de workflow runs para evento push no SHA atual não retornou runs; o combined commit status também retornou zero statuses. Isso não prova falha nem sucesso de workflows que não publicam status.
+- Não foi realizada consulta autenticada atual ao Supabase/queue nesta execução. Workers, heartbeats, leases e contagens de fila ficam UNVERIFIED; não reutilizar snapshots históricos como estado atual.
+
+### World Model — grafo e testes
+- Graphify localiza WorldModelProjector em app/domain/intelligence/world_model.py e IntelligenceObservation em app/domain/intelligence/contracts.py.
+- Callers estritos identificados para o projetor são os testes em tests/domain/test_world_model_projection_contracts.py e tests/domain/test_world_model_repository_contracts.py; não foi identificado caller de aplicação no grafo.
+- O grafo liga o projetor ao contrato app/domain/intelligence/world_model_repository.py; 29 testes ligados ao arquivo/repositório foram retornados, incluindo contratos de escrita, idempotência, reprojeção e promoção. Cobertura de grafo não equivale a execução de testes.
+- ADR-007 exige integrar o worker existente, reutilizar snapshots ADR-004, manter trilha append-only, tratar observações atrasadas/contraditórias, suportar replay/reconstrução, escopo server-side e fail-closed. Não criar outro worker/fila nem assumir que os contratos atuais provam integração PostgreSQL operacional.
+- Ledger C1 permanece pending. Evidência de domínio/contratos existentes não comprova adapter PostgreSQL integrado, fluxo de aplicação, atomicidade, reconstrução integral, observações atrasadas sem regressão, conflitos preservados ou grants insuficientes no adapter.
+
+### Findings de PRs já integradas que exigem follow-up
+Graphify Review identificou bugs sustentados por código em PRs já merged:
+- PR #900: service-role pode alterar conteúdo/owner de mensagens do ledger após publicação; polling sem since pode repetir a primeira página e ocultar mensagens posteriores.
+- PR #898: queue_health() pode considerar elegível worker incorreto para tarefa pinned e ignorar restrição de provider Venice.
+- PR #897: deduplicação de tarefas produzidas por caminhos diferentes pode falhar; composição de source/observation pode colidir.
+- PR #891: last_seen_at pode ser anterior ao timestamp fracionário mais recente do fluxo.
+Esses findings não foram corrigidos nesta execução; devem receber testes de regressão e PRs corretivas isoladas, priorizadas por impacto. O finding de ledger append-only deve ser avaliado sem reescrever migration já aplicada; qualquer SQL novo fica apenas em PR e nunca é aplicado à produção por este executor.
+
+### Próximas unidades
+1. Tratar os findings de regressão das PRs merged, começando pela integridade append-only e paginação do ledger #900, com testes de reprodução antes do fix.
+2. Atualizar/reconciliar as PRs abertas #896, #899 e #876 contra a main atual; não mesclar enquanto não forem mergeable, revisadas e com checks obrigatórios no SHA exato.
+3. Depois do saneamento, implementar a próxima unidade C1 em branch isolada: testes de integração PostgreSQL descartável para atomicidade/replay/reconstrução, sem DDL ou dados de produção.
+4. Registrar cada evidência e estado neste arquivo; manter C1 como pending até todos os critérios de aceitação do ADR-007 serem comprovados.
+
+## Continuação da execução C1 — 2026-12-08 20:34 BRT
+
+- A PR #901 é esta atualização documental; head anterior bef6819a97697e396fe8abfd93411e13dde423a2 teve JARVIS PR Validation #48187136421 concluída com SUCCESS, incluindo passo Run complete pytest suite. Esta continuação documental altera o head e exige CI novamente.
+- PR #902 (https://github.com/TheDrack/Jarvis_Xerife/pull/902), branch fix/agent-message-ledger-integrity-20261208, head atual 42495c9a22765dfd578950ef3b770d88f14dafe7, base main 83c5dfe575f9b03d7251dbe51ca9ab8e8240b08f, mergeable=true no snapshot atual. O check/workflow Jarvis Task Queue Tests #48187938123 está pending; nenhum check run foi publicado ainda para esse SHA. Não mesclar até os workflows terminarem e a revisão read-only solicitada ter resultado ou ficar documentada como indisponível.
+- PR #902 corrige findings da PR #900: polling seleciona o último conjunto limitado e retorna em ordem cronológica; idempotência usa INSERT ... DO NOTHING + SELECT owner-scoped; migration aditiva restringe UPDATE de service_role às colunas de supersede e trigger protege evidência/owner. Foi adicionada suíte PostgreSQL 16 descartável ao workflow existente task-queue-tests.yml. A migration é aplicada somente no banco efêmero do CI, nunca em produção.
+- A execução inicial de CI no head anterior 3fde736d0e1bcaf12a97c93789fd70bf505a3a49 foi substituída por commits posteriores; seus resultados não são evidência para o head atual 42495c9a22765dfd578950ef3b770d88f14dafe7.
+- Graphify review da PR #902 não pode iniciar: limite mensal 15/15, reset em 2027-01-01 UTC. Copilot recebeu solicitação de revisão read-only, sem resposta disponível no momento desta atualização. Strix não executa porque trial expirou; Codex review falhou por limite de uso.
+- Branch main foi consultada diretamente e reporta protected=false; rulesets retorna []. O endpoint de proteção retorna 403 para a integração, então não há proteção ativa reportada no objeto branch, mas detalhes administrativos continuam sem acesso. Não há bypass ou alteração de proteção.
+- Finding #898 em AgentTaskQueueService.queue_health permanece válido: a implementação não consulta assigned_agent_id nem model_provider e não replica as restrições do claim RPC (worker pin, Venice para red/blue, tools, heartbeat/capacidade e parent completed). Próxima correção após #902 deve adicionar testes para worker fixado, provider incompatível e dependência pendente, e compartilhar a mesma política de elegibilidade do claim RPC.
+- Findings #897 estão resolvidos no código atual da main: produce_from_routine usa o mesmo formato de idempotency key de trigger_routine, e _deterministic_idempotency_key serializa o par [source, observation] em JSON antes de SHA-256; testes de regressão existem em tests/multiagent/test_text_reasoning_producer.py.
+- Finding #891 está resolvido no código atual da main: read_android_chatgpt_app_activity compara instantes UTC parseados em vez de comparar strings, com teste de timestamps de precisão mista em tests/adapters/edge/test_jarvis_android_accessibility_mcp.py.
+- Workers e fila continuam UNVERIFIED nesta execução; nenhuma consulta Supabase atual foi feita e nenhum worker recebeu tarefa.
+- C1-WORLD-MODEL continua pending. O próximo trabalho de implementação C1 só começa depois do saneamento dos findings ativos e da reconciliação das PRs antigas. ADR-007 permanece Accepted.
+
+### Consulta operacional Supabase — 2026-12-08T23:38:14Z (somente leitura)
+- Projeto confirmado: saibtpdehhprttqlgqdt, status ACTIVE_HEALTHY, PostgreSQL 17.6.1.
+- Agentes registrados: 6. Termux mini está offline (último heartbeat 2026-12-07T22:58:06Z). Três FreeLLMAPI aparecem com status available, mas os últimos heartbeats são 2026-12-08T15:34:47Z/15:34:48Z, cerca de 8 horas antes da consulta; não são heartbeats recentes e não podem receber tarefas. Todos os três anunciam somente text_reasoning.
+- Dois probes de concorrência estão offline, sem heartbeat.
+- Fila jarvis_agent_tasks: 11 completed, 3 cancelled, 2 ready.
+- As duas tarefas ready são prod-agent-audit-20261027-01 e prod-agent-optimize-20261027-02; ambas exigem repository_read, github_read e production_read, sem assigned_agent_id. Não existe agente online com heartbeat recente e grants/capabilities compatíveis.
+- Nenhuma tarefa foi reivindicada, atribuída ou delegada. Não foram alterados leases, agentes, grants ou dados.
+- Estado operacional confirmado: sem worker elegível; fila com 2 tarefas ready bloqueadas por falta de agente/grants. Não afirmar que os workers estão ativos apenas porque o campo status está available.
+
+## Revalidação World Model e checkpoint CI — 2026-12-08 20:43 BRT
+
+### PostgreSQL de produção — leitura somente
+- Projeto Supabase saibtpdehhprttqlgqdt; consulta de contagem executada em 2026-12-08T23:38:14Z.
+- intelligence_event_snapshots: 0; intelligence_observation_snapshots: 0; jarvis_intelligence_worker_runs: 0.
+- jarvis_intelligence_worker_lease singleton: worker_id NULL, lease_expires_at NULL; updated_at 2026-11-07T03:22:23.746969Z.
+- RLS está habilitado nas tabelas de snapshots. role_table_grants confirma somente SELECT e INSERT para service_role nas duas tabelas; não há grants retornados para anon, authenticated ou PUBLIC. Isso confirma os grants atuais de origem, não grants de futuras tabelas World Model.
+- Nenhum DDL/DML foi executado. A consulta de schema/listagem e os SELECTs foram read-only.
+
+### Lacunas de integração C1 confirmadas pelo Graphify
+- WorldModelRepository existe apenas como Protocol em app/application/ports/world_model_repository.py; Graphify não identifica implementação nem caller de aplicação.
+- WorldModelProjector tem callers estritos apenas nos dois módulos de testes de domínio/repositório; não existe fluxo de aplicação identificado.
+- SourceScopePolicy e CanonicalIdentityClaim têm callers estritos apenas nos testes. Não existe classificação server-side de fontes nem geração operacional de identity claims.
+- IntelligenceRecurringWorker usa SupabaseIntelligenceHistoryAdapter e SupabaseIntelligenceWorkerStore. A composição start_configured_intelligence_worker() não injeta WorldModelRepository nem WorldModelProjector.
+- O worker atual persiste ADR-004 snapshots por upsert idempotente e registra run; não há integração de projeção, política de escopo ou quarentena no caminho operacional.
+- O domínio WorldModelSnapshotRecord atualmente contém o objeto completo source_snapshot. ADR-007 11.5/11.6 exige referenciar os snapshots ADR-004 sem duplicar payload bruto. Antes do adapter, alinhar o contrato para que a persistência guarde a referência natural/ID do snapshot existente; a visão pode carregar payload por join/read, mas não duplicá-lo em tabela World Model.
+- Cobertura existente: 16 testes de projeção e 24 contratos de repositório. Ainda sem evidência de testes de observações atrasadas, claims contraditórios, falha parcial transacional, reconstrução integral, replay após restart e grants insuficientes fail-closed no adapter.
+
+### PR #902 — estado CI atualizado
+- Head atual: 76636b047c189e795e1c6542ff58692749af8e9b; mergeable=true no último get_pr_info; base 83c5dfe575f9b03d7251dbe51ca9ab8e8240b08f.
+- [JARVIS PR Validation #48188925974](https://github.com/TheDrack/Jarvis_Xerife/actions/runs/48188925974) e [Jarvis Task Queue Tests #48188925954](https://github.com/TheDrack/Jarvis_Xerife/actions/runs/48188925954) estão in progress no SHA atual.
+- A execução anterior #48188487635 aplicou as duas migrations no PostgreSQL descartável e passou os testes E2E de imutabilidade/owner/service_role/supersede, mas falhou em um teste unitário porque o mock não simulava LIMIT. A fixture foi corrigida em 76636; o novo CI deve confirmar.
+- A execução anterior #48188487738 ainda estava rodando no SHA anterior e não é evidência para 76636.
+- Revisão Graphify indisponível (15/15); Copilot read-only solicitado, sem resposta; Codex excedeu limite; Strix trial expirado. Nenhuma review formal recebida.
+
+### Estado consolidado
+- ADR-007 Accepted; ADR-004 snapshots existentes e grants read/insert verificados.
+- C1 ainda não está operacional: zero snapshots, zero worker runs, lease sem proprietário/expiração, sem caller/adapter World Model e sem política de escopo em runtime.
+- Próximo incremento C1, depois do saneamento de PRs e regressões: alinhar WorldModelSnapshotRecord ao princípio de referência ADR-004; em seguida testes primeiro para adapter transacional sobre snapshot existente, chave de idempotência scoped, conflito sem overwrite, atomicidade da projeção e reconstrução. Integrar ao worker existente somente depois de política server-side versionada para fontes, com quarantine fail-closed.
+- Não habilitar flags, criar worker/queue, alterar grants, executar migrations remotas ou gravar dados de produção.
+
+## Atualização de checks e dependências — 2026-12-08 20:48 BRT
+
+- PR #902 head 76636b047c189e795e1c6542ff58692749af8e9b: [JARVIS PR Validation #48188925974](https://github.com/TheDrack/Jarvis_Xerife/actions/runs/48188925974) SUCCESS (suíte completa). [Task Queue Tests #48188925954](https://github.com/TheDrack/Jarvis_Xerife/actions/runs/48188925954): job ledger-postgres-e2e SUCCESS; compilação e task queue unit tests SUCCESS; job tests/full test suite permanece IN_PROGRESS. A PR está mergeable=true; não mesclar até o segundo workflow terminar.
+- PR #901 (este documento) head f26197228ae54f4493ec61fc262554422de86ecd: [JARVIS PR Validation #48189184014](https://github.com/TheDrack/Jarvis_Xerife/actions/runs/48189184014) SUCCESS no SHA exato. A PR é documental e mergeable=true. Não mesclar antes de reconciliar o checkpoint com a integração da PR #902; atualizar após o resultado final e o SHA de main.
+- PR #902 não recebeu review formal. Graphify review permanece indisponível por cota mensal; Codex excedeu limite; Strix trial expirado; solicitação Copilot read-only sem resposta. Revisão técnica interna do diff foi feita: coluna UPDATE restrita, trigger one-way, SELECT owner-scoped após DO NOTHING, paginação com/sem cursor, E2E PostgreSQL descartável. Nenhum finding adicional identificado na revisão interna.
+- PR #876: os findings históricos sobre host-scoped idempotency, host_ref no digest de approval, fail-closed quando host não declarado e prioridade das alternativas estão corrigidos no head da branch freebuff/d7bbc3332315c566a81faec5-r2 (eacb1685b71a1439b695a5acb173b321665de865): ToolRequest inclui host_ref, tool_request_digest inclui host_ref, dispatcher rejeita host não declarado e propaga priority; testes correspondentes existem. Isso ainda não integra main. A PR permanece fora de sequência até R4/R5 da #896 e continua mergeable=false.
+- PR #896 continua sendo a unidade R4/R5 necessária antes de #876; head 1063652a076dee0cdf11154603b88174e8b86a4c, base 4aa7626d04ecc6854d5c887652d26617094eb6fe, mergeable=false, sem review formal. #899 permanece documental e base antiga.
+- A próxima correção de regressão após #902 é #898 queue_health eligibility: adicionar testes de pinned worker, provider Venice para red/blue e heartbeat/capacity/tools, e alinhar a elegibilidade reportada à RPC de claim. Não iniciar antes de #902 integrar.
