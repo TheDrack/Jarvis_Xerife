@@ -430,3 +430,9 @@ Esses findings não foram corrigidos nesta execução; devem receber testes de r
 - Estado C1: **RUNNING** no nível de desenvolvimento de contratos; **não operacional/aceitação pendente** no nível de integração. ADR-007 não bloqueia mais decisões arquiteturais por aprovação, mas seus limites de produção continuam vigentes.
 - Próxima unidade principal: testes primeiro para ajustar o contrato World Model para referenciar o snapshot ADR-004 existente (sem copiar o payload), cobrindo identidade da referência, integridade/hash, escopo, replay, reprojeção e reconstrução; depois implementar apenas a mudança de domínio/adapter descartável necessária. Não iniciar migration remota, grant, DDL ou worker/deploy de produção.
 - Não foi criado trabalho de código nesta execução porque o índice Graphify está defasado em relação ao HEAD e a leitura completa do diff/arquivos e dos testes atuais no SHA de main não foi concluída. A branch atual contém somente a atualização deste checkpoint; aguardar CI e review antes de qualquer merge.
+
+
+### Checkpoint desta atualização documental
+- PR #909: https://github.com/TheDrack/Jarvis_Xerife/pull/909
+- Head registrado no momento da abertura: `3ddb1696a619569c3db0aab5deb47306662fb1f7`; branch `docs/c1-roadmap-revalidation-20261209`; base `main @ bdef556967f88dd1fca4e92fbc5e0683ec5ebdb4`.
+- Na primeira consulta pós-abertura, workflow runs de evento pull_request e combined statuses retornaram vazios; nenhuma review ou thread foi registrada. PR snapshot inicial reportou mergeable=false (estado transitório/sem confirmação de mergeabilidade). Estado: WAITING_CI; não mesclar.
