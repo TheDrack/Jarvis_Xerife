@@ -131,8 +131,9 @@ class AgentMessageService:
     def _ensure_postgres(self) -> None:
         if self.engine.dialect.name != "postgresql":
             raise MessageLedgerUnavailable(
-                "The shared agent message ledger requires PostgreSQL and migration "
-                "20261208130000_agent_message_ledger.sql."
+                "The shared agent message ledger requires PostgreSQL and migrations "
+                "20261208130000_agent_message_ledger.sql and "
+                "20261208190000_agent_message_ledger_integrity.sql."
             )
 
     @staticmethod
@@ -221,9 +222,7 @@ class AgentMessageService:
                         :idempotency_key, :created_by, :owner_id, 'active'
                     )
                     on conflict (idempotency_key) where idempotency_key is not null
-                    do update set idempotency_key = excluded.idempotency_key
-                    where public.jarvis_agent_message_ledger.owner_id
-                          is not distinct from excluded.owner_id
+                    do nothing
                     returning {_MESSAGE_COLUMNS}
                 """),
                 {
@@ -240,7 +239,22 @@ class AgentMessageService:
                 },
             ).mappings().first()
             if row is None:
-                raise PermissionError("idempotency_key already belongs to another owner")
+                if normalized_idempotency is None:
+                    raise RuntimeError("message insert returned no row without an idempotency conflict")
+                row = conn.execute(
+                    text(f"""
+                        select {_MESSAGE_COLUMNS}
+                          from public.jarvis_agent_message_ledger
+                         where idempotency_key = :idempotency_key
+                           and owner_id is not distinct from :owner_id
+                    """),
+                    {
+                        "idempotency_key": normalized_idempotency,
+                        "owner_id": normalized_owner,
+                    },
+                ).mappings().first()
+                if row is None:
+                    raise PermissionError("idempotency_key already belongs to another owner")
         return dict(row)
 
     def _list_rows(
@@ -321,17 +335,27 @@ class AgentMessageService:
             conditions.append("created_at >= :since")
             params["since"] = since
         where = " and ".join(conditions)
+        # Without a cursor or since, start at the newest bounded window so
+        # polling does not get stuck replaying the oldest page. With a
+        # cursor (or since), page forward from the oldest unseen row to
+        # avoid skipping intermediate messages when more than one page
+        # exists after the resume point. A cursor call has since None too,
+        # so the window must key off the cursor as well, not only `since`.
+        latest_window = cursor is None and since is None
+        order = "desc" if latest_window else "asc"
         with self.engine.connect() as conn:
             rows = conn.execute(
                 text(f"""
                     select {_MESSAGE_COLUMNS}
                       from public.jarvis_agent_message_ledger
                      where {where}
-                     order by created_at asc, message_id asc
+                     order by created_at {order}, message_id {order}
                      limit :limit
                 """),
                 params,
             ).mappings().all()
+        if latest_window:
+            rows = reversed(rows)
         return [dict(row) for row in rows]
 
     def list_messages(
@@ -380,6 +404,11 @@ class AgentMessageService:
         encodes the resume point. A client that stores next_cursor and
         resumes with it after a disconnect receives only messages it has
         not seen, in order, without duplicates.
+
+        Without a cursor or since, the first page is the newest `limit`
+        messages in chronological order (#902 latest-page polling), so a
+        live poller does not replay the whole history. A full-history
+        walk anchors with `since` and then pages forward with the cursor.
         """
         cursor_tuple = decode_message_cursor(cursor) if cursor is not None else None
         rows = self._list_rows(
@@ -394,8 +423,17 @@ class AgentMessageService:
             visible_to_agent=visible_to_agent,
             limit=limit + 1,
         )
-        has_more = len(rows) > limit
-        page = rows[:limit]
+        latest_window = cursor_tuple is None and since is None
+        if latest_window and len(rows) > limit:
+            # The +1 probe row is the oldest of the newest window, not one
+            # past the page end: drop it so the page holds exactly the
+            # newest `limit` messages. Forward (cursor/since) paging keeps
+            # the probe row at the end, where rows[:limit] already drops it.
+            has_more = True
+            page = rows[1:]
+        else:
+            has_more = len(rows) > limit
+            page = rows[:limit]
         next_cursor = cursor_from_row(page[-1]) if has_more and page else None
         return {"messages": page, "next_cursor": next_cursor, "has_more": has_more}
 
