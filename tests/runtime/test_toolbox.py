@@ -8,6 +8,12 @@ import pytest
 from app.application.security.capability_authorizer import (
     CapabilityAuthorizer as LegacyCapabilityAuthorizer,
 )
+from app.domain.models.capability_alias_registry import (
+    Capability as AliasCapability,
+)
+from app.domain.models.capability_alias_registry import (
+    CapabilityAliasRegistry,
+)
 from app.runtime.toolbox import (
     RateLimitPolicy,
     ToolAuthorizationDecision,
@@ -209,6 +215,8 @@ def test_dispatch_executes_read_only_tool_and_emits_audit(registry):
     assert result.output == {"key": "status"}
     assert len(events) == 1
     assert events[0].tool_id == "sample.read"
+    assert events[0].capability_id == "sample.read"
+    assert events[0].capability_alias is None
     assert events[0].correlation_id == "corr-1"
 
 
@@ -553,6 +561,9 @@ def test_audit_sink_persists_only_event_metadata(tmp_path):
     event = ToolExecutionEvent(
         request_id="req-1",
         tool_id="telegram.send_message",
+        capability_alias="message.send",
+        capability_intent="send_message",
+        capability_id="messaging.send",
         tool_version="1.0.0",
         caller="test-agent",
         scope="local",
@@ -566,6 +577,9 @@ def test_audit_sink_persists_only_event_metadata(tmp_path):
     record = json.loads(path.read_text(encoding="utf-8").strip())
 
     assert record["tool_id"] == "telegram.send_message"
+    assert record["capability_alias"] == "message.send"
+    assert record["capability_intent"] == "send_message"
+    assert record["capability_id"] == "messaging.send"
     assert record["provider"] == "Telegram Bot API"
     assert record["request_fingerprint"] == "sha256:test-fingerprint"
     assert "arguments" not in record
@@ -1249,3 +1263,178 @@ def test_canonical_manifest_supports_non_object_output_schema():
     )
 
     assert manifest.output_schema["type"] == "array"
+
+
+class RecordingAliasAuthorizer:
+    def __init__(self):
+        self.capabilities = []
+
+    def authorize_tool(self, request, manifest):
+        self.capabilities.append(request.capability)
+        return ToolAuthorizationDecision(
+            granted=True,
+            principal_id="test-principal",
+            session_id="test-session",
+            tool_id=manifest.tool_id,
+            tool_version=manifest.version,
+            capability=request.capability,
+            scope=request.scope,
+            operation=manifest.operation,
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=1),
+        )
+
+
+def build_alias_registry(capability_id="sample.read"):
+    aliases = CapabilityAliasRegistry()
+    aliases.register_capability(
+        AliasCapability(
+            capability_id=capability_id,
+            description="Sample canonical capability",
+        )
+    )
+    aliases.register_alias("sample.lookup", capability_id, "lookup_sample")
+    return aliases
+
+
+def test_dispatcher_normalizes_intent_alias_to_canonical_capability_and_audits(registry):
+    events = []
+    authorizer = RecordingAliasAuthorizer()
+    dispatcher = ToolDispatcher(
+        registry,
+        resolver=lambda _: SampleAdapter(),
+        authorizer=authorizer,
+        event_sink=events.append,
+        capability_alias_registry=build_alias_registry(),
+    )
+
+    result = dispatcher.dispatch(
+        {
+            "tool_id": "sample.read",
+            "capability": "sample.lookup",
+            "arguments": {"key": "status"},
+            "scope": "local",
+        }
+    )
+
+    assert result.success is True
+    assert result.output == {"key": "status"}
+    assert authorizer.capabilities == ["sample.read"]
+    assert events[0].capability_alias == "sample.lookup"
+    assert events[0].capability_intent == "lookup_sample"
+    assert events[0].capability_id == "sample.read"
+
+
+def test_dispatcher_rejects_alias_when_canonical_capability_is_not_declared(registry):
+    events = []
+    resolver_calls = []
+    aliases = build_alias_registry(capability_id="sample.write")
+    dispatcher = ToolDispatcher(
+        registry,
+        resolver=lambda adapter_id: resolver_calls.append(adapter_id) or SampleAdapter(),
+        authorizer=RecordingAliasAuthorizer(),
+        event_sink=events.append,
+        capability_alias_registry=aliases,
+    )
+
+    result = dispatcher.dispatch(
+        {"tool_id": "sample.read", "capability": "sample.lookup", "arguments": {"key": "status"}}
+    )
+
+    assert result.success is False
+    assert result.error_code == "capability_not_declared"
+    assert resolver_calls == []
+    assert events[0].capability_alias == "sample.lookup"
+    assert events[0].capability_id == "sample.write"
+
+
+def test_dispatcher_rejects_unknown_alias_without_adapter_resolution(registry):
+    events = []
+    resolver_calls = []
+    dispatcher = ToolDispatcher(
+        registry,
+        resolver=lambda adapter_id: resolver_calls.append(adapter_id) or SampleAdapter(),
+        authorizer=RecordingAliasAuthorizer(),
+        event_sink=events.append,
+        capability_alias_registry=build_alias_registry(),
+    )
+
+    result = dispatcher.dispatch(
+        {"tool_id": "sample.read", "capability": "missing.alias", "arguments": {"key": "status"}}
+    )
+
+    assert result.success is False
+    assert result.error_code == "capability_not_declared"
+    assert resolver_calls == []
+    assert events[0].capability_alias == "missing.alias"
+    assert events[0].capability_id is None
+
+
+def test_alias_cannot_bypass_manifest_approval_for_active_tool(registry):
+    aliases = CapabilityAliasRegistry()
+    aliases.register_capability(
+        AliasCapability(
+            capability_id="sample.write",
+            description="Sample write capability",
+        )
+    )
+    aliases.register_alias("sample.modify", "sample.write", "modify_sample")
+    events = []
+    dispatcher = ToolDispatcher(
+        registry,
+        resolver=lambda _: SampleAdapter(),
+        authorizer=RecordingAliasAuthorizer(),
+        event_sink=events.append,
+        capability_alias_registry=aliases,
+    )
+
+    result = dispatcher.dispatch(
+        {"tool_id": "sample.write", "capability": "sample.modify", "arguments": {"value": "x"}}
+    )
+
+    assert result.error_code == "approval_reference_required"
+    assert events[0].capability_alias == "sample.modify"
+    assert events[0].capability_id == "sample.write"
+
+
+def test_dispatcher_audits_alias_when_canonical_authorization_denies(registry):
+    class DenyingAuthorizer:
+        def authorize_tool(self, request, manifest):
+            raise PermissionError("canonical capability denied")
+
+    events = []
+    dispatcher = ToolDispatcher(
+        registry,
+        resolver=lambda _: SampleAdapter(),
+        authorizer=DenyingAuthorizer(),
+        event_sink=events.append,
+        capability_alias_registry=build_alias_registry(),
+    )
+
+    result = dispatcher.dispatch(
+        {"tool_id": "sample.read", "capability": "sample.lookup", "arguments": {"key": "status"}}
+    )
+
+    assert result.success is False
+    assert result.error_code == "authorization_denied"
+    assert events[0].capability_alias == "sample.lookup"
+    assert events[0].capability_intent == "lookup_sample"
+    assert events[0].capability_id == "sample.read"
+
+
+def test_dispatcher_defaults_single_manifest_capability_before_authorization(registry):
+    events = []
+    authorizer = RecordingAliasAuthorizer()
+    dispatcher = ToolDispatcher(
+        registry,
+        resolver=lambda _: SampleAdapter(),
+        authorizer=authorizer,
+        event_sink=events.append,
+    )
+
+    result = dispatcher.dispatch(
+        {"tool_id": "sample.read", "arguments": {"key": "status"}, "scope": "local"}
+    )
+
+    assert result.success is True
+    assert authorizer.capabilities == ["sample.read"]
+    assert events[0].capability_id == "sample.read"
