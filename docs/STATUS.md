@@ -236,6 +236,15 @@ Este bloco é consumido por `RoadmapMissionSelector`. Um critério só pode ser 
 
 
 
+## Correção das falhas pré-existentes da suíte — 2026-12-09 (branch, não main)
+
+- Branch: `fix/no-proxy-bracketed-ipv6`, a partir de `main @ b0298b78` (pós-merge da PR #899).
+- **Causa raiz única, ambiental:** o sandbox exporta `NO_PROXY`/`no_proxy` com IPv6 entre colchetes (`[::1]` etc.) e o httpx 0.28.1 não aceita essa forma em `get_environment_proxies()` — qualquer `httpx.Client()`/`AsyncClient()` explode com `InvalidURL: Invalid port: ':1]'` antes de qualquer requisição (encode/httpx#3221). Não é bug do código do Jarvis; no CI, que não define essas variáveis, os testes sempre passaram.
+- **Correção:** fixture `autouse` nova em `tests/conftest.py` (`_no_proxy_sem_colchetes`, com normalização também no import do conftest) reescrevendo entradas IPv6 entre colchetes para a forma nua (`[::1]` → `::1`), mantendo demais entradas e o proxy intactos. Nenhum teste desabilitado ou alterado; nenhum código de produção tocado; sem `trust_env=False` e sem downgrade de httpx.
+- **Falha extra encontrada na mesma rodada:** `test_ledger_e2e_service_role_cannot_rewrite_immutable_fields` falhava num banco local recém-criado porque o `service_role` local não tinha `BYPASSRLS` — o RLS default-deny (sem policies) bloqueava silenciosamente a transição active→superseded. No Supabase, o `service_role` ignora RLS por desenho, então o papel local precisa espelhar isso. Correção só nos docstrings de setup dos E2E (`tests/multiagent/test_http_e2e_postgres.py` e `tests/multiagent/test_agent_messages_e2e_postgres.py`): `CREATE ROLE service_role NOLOGIN BYPASSRLS;`. Nenhuma migration alterada.
+- **Prova controlada:** nos 4 módulos afetados, sem a correção **8 failed / 114 passed**; com a correção **122 passed**. Suíte completa local com Postgres E2E: **3974 passed, 35 skipped, 0 failed** (antes: 3966 passed, 8 failed).
+- **Não tocado nesta branch:** `report_final.json`; `.github/workflows/jarvis-pr-validation.yml`; deploy/Render/produção; Docker (sem Docker no ambiente); Rota B; PR #876 (avaliação própria pendente).
+
 ## Revalidação multiagente — 2026-12-08 (branch, não main)
 
 - Branch: `feat/multiagent-phase3-webhook-handoff`, a partir de `main @ fec5d6e` (pós-merge da PR #903).
