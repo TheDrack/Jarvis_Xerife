@@ -17,7 +17,14 @@ from uuid import uuid4
 from sqlalchemy import text
 
 WORKER_TOKEN_PREFIX = "jarvisw_"
-SUPPORTED_WORKER_CAPABILITIES = frozenset({"text_reasoning"})
+# Fase 2 (ADR-010): ledger grants are opt-in per credential. Existing
+# tokens keep exactly the capabilities persisted in the database;
+# expanding this allowlist never rewrites a stored grant.
+SUPPORTED_WORKER_CAPABILITIES = frozenset(
+    {"text_reasoning", "agent_message.publish", "agent_message.read"}
+)
+LEDGER_PUBLISH_CAPABILITY = "agent_message.publish"
+LEDGER_READ_CAPABILITY = "agent_message.read"
 SUPPORTED_WORKER_MODEL_PROVIDERS = frozenset({
     "groq",
     "venice",
