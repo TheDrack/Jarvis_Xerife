@@ -153,7 +153,7 @@ def ledger_app(monkeypatch):
     engine.dispose()
 
 
-def _publish(client, sender="muse", **extra):
+def _publish(client, sender="owner", **extra):
     payload = {
         "sender_agent": sender,
         "message_type": "PROPOSAL",
@@ -169,12 +169,12 @@ def test_ledger_e2e_publish_and_list_by_recipient(ledger_app):
     engine, client, _ = ledger_app
     direct = _publish(client, recipient_agent="chatgpt", content="Para o ChatGPT.")
     broadcast = _publish(
-        client, sender="chatgpt", message_type="QUESTION", content="Para todos."
+        client, sender="owner", message_type="QUESTION", content="Para todos."
     )
     other = _publish(client, recipient_agent="muse", content="Para o Muse.")
 
     assert direct["status"] == "active"
-    assert direct["sender_agent"] == "muse"
+    assert direct["sender_agent"] == "owner"
     assert direct["owner_id"] == "owner-1"
     assert direct["evidence"] == {}
     assert direct["message_id"]
@@ -216,7 +216,7 @@ def test_ledger_e2e_idempotency_does_not_duplicate(ledger_app):
     response = client.post(
         "/v1/agent-messages",
         json={
-            "sender_agent": "muse",
+            "sender_agent": "owner",
             "message_type": "PROPOSAL",
             "content": "Proposta idempotente.",
             "idempotency_key": "ledger-key-1",
@@ -230,7 +230,7 @@ def test_ledger_e2e_invalid_message_type_is_rejected(ledger_app):
     _, client, _ = ledger_app
     response = client.post(
         "/v1/agent-messages",
-        json={"sender_agent": "muse", "message_type": "RUMOR", "content": "Boato."},
+        json={"sender_agent": "owner", "message_type": "RUMOR", "content": "Boato."},
     )
     assert response.status_code == 422, response.text
 
@@ -305,7 +305,7 @@ def test_ledger_e2e_list_by_correlation_id(ledger_app):
     first = _publish(client, content="Primeira.", correlation_id="corr-42")
     second = _publish(
         client,
-        sender="chatgpt",
+        sender="owner",
         message_type="RESULT",
         content="Segunda.",
         correlation_id="corr-42",
@@ -323,7 +323,7 @@ def test_ledger_e2e_secret_like_content_is_rejected(ledger_app):
     response = client.post(
         "/v1/agent-messages",
         json={
-            "sender_agent": "muse",
+            "sender_agent": "owner",
             "message_type": "PROPOSAL",
             "content": "use a chave sk-abcdefghij1234567890abcd para testar",
         },
@@ -333,13 +333,43 @@ def test_ledger_e2e_secret_like_content_is_rejected(ledger_app):
     response = client.post(
         "/v1/agent-messages",
         json={
-            "sender_agent": "muse",
+            "sender_agent": "owner",
             "message_type": "PROPOSAL",
             "content": "conteudo limpo",
             "evidence": {"token": "jarvisw_abcdefghij1234567890"},
         },
     )
     assert response.status_code == 422, response.text
+
+
+def test_ledger_e2e_user_jwt_cannot_publish_as_agent(ledger_app):
+    """ADR-010: sender_agent muse/chatgpt belong to worker principals.
+
+    A user JWT publishes as the owner, never as an agent. Worker tokens
+    are the only way to publish as muse or chatgpt (see the Fase 2 E2E).
+    """
+    _, client, _ = ledger_app
+    for reserved in ("muse", "chatgpt"):
+        response = client.post(
+            "/v1/agent-messages",
+            json={
+                "sender_agent": reserved,
+                "message_type": "PROPOSAL",
+                "content": "Tentativa de impersonacao.",
+            },
+        )
+        assert response.status_code == 403, response.text
+
+    response = client.post(
+        "/v1/agent-messages",
+        json={
+            "sender_agent": "owner",
+            "message_type": "PROPOSAL",
+            "content": "Publicacao legitima do dono.",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["sender_agent"] == "owner"
 
 
 def test_ledger_e2e_default_poll_returns_latest_page_in_chronological_order(ledger_app):
@@ -371,6 +401,52 @@ def test_ledger_e2e_default_poll_returns_latest_page_in_chronological_order(ledg
 
     assert len(messages) == 50
     assert [item["message_id"] for item in messages] == inserted_ids[-50:]
+
+
+def test_ledger_e2e_latest_page_has_more_points_past_the_newest(ledger_app):
+    """The +1 probe row of the latest window is its oldest row.
+
+    With 55 messages and limit 50, the first page must hold exactly the
+    newest 50 and has_more must be true; resuming from its next_cursor
+    (the newest message) finds nothing newer. A regression here returned
+    the 51-row window sliced as rows[:50], i.e. messages 4..53.
+    """
+    engine, client, _ = ledger_app
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    inserted_ids = []
+    with engine.begin() as conn:
+        for index in range(55):
+            message_id = conn.execute(
+                text(
+                    "insert into public.jarvis_agent_message_ledger ("
+                    "sender_agent, project, message_type, content, evidence, "
+                    "created_by, owner_id, status, created_at"
+                    ") values ("
+                    "'muse', 'jarvis_xerife', 'PROPOSAL', :content, '{}'::jsonb, "
+                    "'owner-1', 'owner-1', 'active', :created_at"
+                    ") returning message_id"
+                ),
+                {
+                    "content": f"Mensagem {index}.",
+                    "created_at": start + timedelta(seconds=index),
+                },
+            ).scalar_one()
+            inserted_ids.append(str(message_id))
+
+    response = client.get("/v1/agent-messages", params={"limit": 50})
+    assert response.status_code == 200, response.text
+    page = response.json()
+    assert [item["message_id"] for item in page["messages"]] == inserted_ids[-50:]
+    assert page["has_more"] is True
+    assert page["next_cursor"]
+
+    resumed = client.get(
+        "/v1/agent-messages", params={"limit": 50, "cursor": page["next_cursor"]}
+    )
+    assert resumed.status_code == 200, resumed.text
+    resumed_page = resumed.json()
+    assert resumed_page["messages"] == []
+    assert resumed_page["has_more"] is False
 
 
 def test_ledger_e2e_service_role_cannot_rewrite_immutable_fields(ledger_app):
