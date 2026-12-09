@@ -190,7 +190,10 @@ def test_discovery_uses_one_filtered_scan_for_count_and_page(tmp_path):
     result = provider.discover(query(limit=1))
 
     assert len(result.companies) == 1
-    assert result.matched_rows == 3
+    # matched_rows counts the establishments on this page, like the CSV adapter
+    # (limit=1 scans a single establishment); the total across the whole slice
+    # is the sum over pages, which the campaign collection does.
+    assert result.matched_rows == 1
     assert result.truncated is True
     assert not any(
         "SELECT count(*) FROM establishments" in statement

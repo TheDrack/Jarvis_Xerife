@@ -682,10 +682,6 @@ class CnpjStoreProvider:
             conditions.append(f"({cnae_conditions})")
 
             where = " AND ".join(conditions)
-            total_matched_rows = connection.execute(
-                f"SELECT count(*) FROM establishments e LEFT JOIN companies c ON c.cnpj_basico=e.cnpj_basico WHERE {where}",
-                parameters,
-            ).fetchone()[0]
 
             rows = connection.execute(
                 "WITH filtered AS ("
@@ -712,19 +708,19 @@ class CnpjStoreProvider:
                 [*parameters, query.limit],
             ).fetchall()
 
+            # The window count is the total across all pages; the page count is
+            # the number of filter-passing establishments returned by this single
+            # scan — the same accounting as the CSV adapter, so a caller paging
+            # through the slice sums matched_rows across pages (see the campaign
+            # collection). No separate count query: one filtered scan serves
+            # both the page and the total.
+            total_matched_rows = int(rows[0][-1]) if rows else 0
+            page_matched_rows = len(rows)
             next_cursor = (
                 rows[-1][0].strip()
-                if rows and int(total_matched_rows) > query.limit
+                if rows and total_matched_rows > query.limit
                 else None
             )
-            page_matched_rows = int(total_matched_rows)
-            if next_cursor is not None:
-                page_matched_rows = connection.execute(
-                    "SELECT count(*) FROM establishments e "
-                    "LEFT JOIN companies c ON c.cnpj_basico=e.cnpj_basico "
-                    f"WHERE {where} AND e.cnpj_basico <= ?",
-                    [*parameters, next_cursor],
-                ).fetchone()[0]
         finally:
             connection.close()
         companies: list[ProspectCompany] = []
