@@ -61,3 +61,13 @@ def test_prospecting_cluster_members_can_be_selected_individually():
     assert "cluster.members.forEach" in JS
     assert "button.type='button'" in JS
     assert "renderMapSelection({count:1,members:[marker]})" in JS
+
+
+def test_prospecting_hud_exposes_live_collection_monitor():
+    assert 'id="collectionState"' in HTML
+    assert 'id="collectionProgressBar"' in HTML
+    assert 'id="collectionStageList"' in HTML
+    assert "collection-status" in JS
+    assert "startCollectionPolling" in JS
+    assert "stopCollectionPolling" in JS
+    assert "duration_seconds" in JS

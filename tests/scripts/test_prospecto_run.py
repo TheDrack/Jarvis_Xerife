@@ -1,10 +1,8 @@
 import csv
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
-
-import pytest
 
 from app.application.prospecting import CampaignDefinition
 from app.domain.prospecting.discovery import DiscoveryQuery
@@ -91,7 +89,7 @@ def test_cli_runs_a_campaign_and_writes_csv_and_manifest(tmp_path, capsys):
 
     manifest = json.loads(manifest_files[0].read_text(encoding="utf-8"))
     assert manifest["source_id"] == "receita_federal_cnpj_open_data"
-    assert manifest["generated_at"] == datetime(2026, 11, 17, tzinfo=timezone.utc).isoformat().replace(
+    assert manifest["generated_at"] == datetime(2026, 11, 17, tzinfo=UTC).isoformat().replace(
         "+00:00", "Z"
     )
     assert "entregues no CSV: 1" in capsys.readouterr().out
@@ -481,3 +479,55 @@ def test_cli_geocodes_delivered_companies_only_when_enabled(tmp_path, capsys, mo
     assert manifest["geocoding_success"] == 1
     assert manifest["coordinate_reference_system"] == "EPSG:4674"
     assert "geocodificacao: tentativas=1" in capsys.readouterr().out
+
+
+def test_cli_enriches_contacts_when_explicitly_requested_with_duckdb(tmp_path):
+    import sqlite3
+
+    from app.adapters.infrastructure.prospecting import CnpjStoreBuilder, CnpjStoreFiles
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    prepare_data(data_dir)
+    database = tmp_path / "store.duckdb"
+    CnpjStoreBuilder(database, scope_ufs=("SC",)).build(
+        CnpjStoreFiles(
+            establishments=(data_dir / "Estabelecimentos0.csv",),
+            companies=(data_dir / "Empresas0.csv",),
+            municipalities=data_dir / "Municipios.csv",
+            cnaes=data_dir / "Cnaes.csv",
+        )
+    )
+    suppression_db = tmp_path / "outreach.sqlite3"
+    with sqlite3.connect(suppression_db) as connection:
+        connection.execute(
+            "CREATE TABLE outreach_blocks (company_id TEXT, channel TEXT, destination_hash TEXT)"
+        )
+    campaign_path = write_campaign(tmp_path / "campaign.json")
+    out_dir = tmp_path / "out"
+
+    exit_code = main([
+        "--campaign", str(campaign_path), "--store", str(database),
+        "--out", str(out_dir), "--now", NOW, "--no-history",
+        "--enrich-contacts", "--outreach-db", str(suppression_db),
+    ])
+
+    assert exit_code == 0
+    enriched = list(out_dir.glob("*-contatos.csv"))
+    assert len(enriched) == 1
+    with enriched[0].open(encoding="utf-8", newline="") as handle:
+        row = next(csv.DictReader(handle))
+    assert row["contato_fonte"] == "receita_federal_cnpj_open_data"
+    assert row["contato_supressao_status"] == "sem_bloqueio_registrado"
+
+
+def test_cli_requires_contact_enrichment_before_review_sample(tmp_path, capsys):
+    campaign_path = write_campaign(tmp_path / "campaign.json")
+
+    exit_code = main([
+        "--campaign", str(campaign_path), "--data-dir", str(tmp_path),
+        "--out", str(tmp_path / "out"), "--review-sample",
+    ])
+
+    assert exit_code == 2
+    assert "--review-sample exige --enrich-contacts" in capsys.readouterr().err
