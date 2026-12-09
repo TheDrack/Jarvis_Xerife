@@ -172,6 +172,16 @@ def start_configured_worker() -> tuple[WorkerGroup, threading.Event] | None:
     )
     # Queue routes authenticate each agent with its dedicated worker token; a
     # separate user JWT is not required for either remote or local inference.
+    remote_inference = os.getenv("JARVIS_AGENT_REMOTE_INFERENCE", "false").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+    has_api_caller = remote_inference or bool(
+        os.getenv("JARVIS_TASK_QUEUE_API_TOKEN", "").strip()
+        or (
+            os.getenv("JARVIS_TASK_QUEUE_USERNAME", "").strip()
+            and os.getenv("JARVIS_TASK_QUEUE_PASSWORD", "").strip()
+        )
+    )
     has_worker_api = bool(
         os.getenv("JARVIS_TASK_QUEUE_API_URL", "").strip()
         and all(worker_tokens.values())
@@ -219,6 +229,11 @@ def start_configured_worker() -> tuple[WorkerGroup, threading.Event] | None:
             "JARVIS_TASK_QUEUE_WORKER_TOKEN[_<AGENT_ID>] per slot; the "
             "legacy Supabase service-role fallback was removed (ADR-008)."
         )
+
+    for worker in workers:
+        handler = getattr(worker, "handler", None)
+        if handler is not None:
+            worker.handler = wrap_handler_with_objective_journal(handler)
 
     for worker in workers:
         handler = getattr(worker, "handler", None)

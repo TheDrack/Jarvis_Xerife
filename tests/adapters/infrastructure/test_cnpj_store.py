@@ -207,9 +207,8 @@ def test_truncation_is_reported_with_the_ordering_caveat(tmp_path):
     assert len(result.companies) == 1
     assert result.truncated is True
     assert result.next_cursor is not None
-    # matched_rows counts establishments that hit the filters, including the one
-    # whose name is masked and therefore never becomes a company — same as the CSV adapter.
-    assert result.matched_rows == 3
+    # The page count includes the masked establishment even though it is not delivered.
+    assert result.matched_rows == 1
     assert any("CNPJ base order" in note for note in result.notes)
 
 
@@ -305,7 +304,10 @@ def test_store_pages_through_the_whole_slice_like_the_csv_adapter(tmp_path):
     assert [company.company_name for company in second.companies] == ["Empresa 2", "Empresa 3"]
     assert [company.company_name for company in third.companies] == ["Empresa 4"]
     assert first.next_cursor == "00000001"
+    assert second.next_cursor == "00000003"
     assert third.next_cursor is None
+    assert [first.matched_rows, second.matched_rows, third.matched_rows] == [2, 2, 1]
+    assert sum((first.matched_rows, second.matched_rows, third.matched_rows)) == 5
     assert third.truncated is False
 
 
@@ -405,12 +407,20 @@ def test_simples_and_mei_filters_use_the_auxiliary_dataset(tmp_path):
             [
                 ["12345678", "S", "20200101", "", "S", "20200101", ""],
                 ["87654321", "S", "20200101", "", "N", "", ""],
+                ["33333333", "S", "20200101", "", "S", "20200101", ""],
             ],
         ),
     )
     database = tmp_path / "with-simples.duckdb"
     CnpjStoreBuilder(database, scope_ufs=("SC",)).build(files)
     provider = CnpjStoreProvider(database)
+
+    import duckdb
+    connection = duckdb.connect(str(database), read_only=True)
+    try:
+        assert connection.execute("SELECT count(*) FROM simples").fetchone()[0] == 2
+    finally:
+        connection.close()
 
     simples = provider.discover(query(simples_only=True))
     mei = provider.discover(query(mei_only=True))
@@ -497,3 +507,116 @@ def test_omitting_optional_auxiliary_files_clears_stale_filter_data(tmp_path):
         assert connection.execute("SELECT count(*) FROM legal_natures").fetchone()[0] == 0
     finally:
         connection.close()
+
+
+def test_store_provider_bounds_long_cnae_descriptions_to_the_company_contract(tmp_path):
+    files = sample_files(tmp_path)
+    long_description = "Comércio varejista especializado de equipamentos e suprimentos de informática e comunicação " * 3
+    write_csv(
+        files.cnaes,
+        [["4120400", long_description], ["6201500", "SOFTWARE"]],
+    )
+    database = tmp_path / "long-cnae-description.duckdb"
+    CnpjStoreBuilder(database, scope_ufs=("SC",)).build(files)
+    provider = CnpjStoreProvider(database)
+
+    discovered = provider.discover(query())
+    looked_up = provider.lookup_company("12345678000190")
+
+    assert discovered.companies
+    assert looked_up is not None
+    assert discovered.companies[0].industry == long_description[:120]
+    assert looked_up.industry == long_description[:120]
+
+
+def test_builder_reports_per_partition_ingestion_events_and_row_counts(tmp_path):
+    from dataclasses import replace
+
+    files = sample_files(tmp_path)
+    second_establishments = write_csv(
+        tmp_path / "data" / "Estabelecimentos1.csv",
+        [establishment(basico="99999999", fantasia="Gama Serviços")],
+    )
+    second_companies = write_csv(
+        tmp_path / "data" / "Empresas1.csv",
+        [company_row("99999999", "GAMA SERVICOS LTDA")],
+    )
+    files = replace(
+        files,
+        establishments=(*files.establishments, second_establishments),
+        companies=(*files.companies, second_companies),
+    )
+    events = []
+
+    CnpjStoreBuilder(
+        tmp_path / "timed.duckdb",
+        scope_ufs=("SC",),
+        progress_callback=lambda event, stage, item, details: events.append((event, stage, item, details)),
+    ).build(files)
+
+    completed = {(stage, item): details for event, stage, item, details in events if event == "completed"}
+    assert completed[("ingest_establishments", "Estabelecimentos0.csv")]["rows"] == 5
+    assert completed[("ingest_establishments", "Estabelecimentos1.csv")]["rows"] == 1
+    assert completed[("ingest_companies", "Empresas0.csv")]["rows"] == 5
+    assert completed[("ingest_companies", "Empresas1.csv")]["rows"] == 1
+
+
+def test_store_ingests_latin1_files_with_undefined_cp1252_control_bytes(tmp_path):
+    files = sample_files(tmp_path)
+    source = files.establishments[0]
+    raw = source.read_bytes()
+    assert b"Alfa Serralheria" in raw
+    source.write_bytes(raw.replace(b"Alfa Serralheria", b"Alfa\x81 Serralheria", 1))
+
+    database = tmp_path / "store.duckdb"
+    progress = []
+    CnpjStoreBuilder(
+        database,
+        scope_ufs=("SC",),
+        progress_callback=lambda event, stage, item, details: progress.append(
+            (event, stage, item, details)
+        ),
+    ).build(files)
+
+    import duckdb
+
+    with duckdb.connect(str(database), read_only=True) as connection:
+        stored_name = connection.execute(
+            "SELECT nome_fantasia FROM establishments WHERE cnpj_basico = '12345678'"
+        ).fetchone()[0]
+    assert stored_name == "Alfa? Serralheria"
+    establishment_completion = next(
+        details for event, stage, item, details in progress
+        if event == "completed" and stage == "ingest_establishments"
+    )
+    assert establishment_completion["encoding_replacements"] == 1
+    assert not list(tmp_path.glob(".*.latin1.tmp"))
+
+
+def test_new_establishment_partitions_refresh_previously_ingested_company_partitions(tmp_path):
+    files = sample_files(tmp_path)
+    with files.companies[0].open("a", encoding="latin-1", newline="") as handle:
+        csv.writer(handle, delimiter=";").writerow(company_row("99999999", "NOVA EMPRESA LTDA"))
+    database = tmp_path / "store.duckdb"
+    builder = CnpjStoreBuilder(database, scope_ufs=("SC",))
+    builder.build(files)
+
+    second_establishments = write_csv(
+        tmp_path / "data" / "Estabelecimentos1.csv",
+        [establishment(basico="99999999", fantasia="Nova Empresa")],
+    )
+    expanded_files = CnpjStoreFiles(
+        establishments=(*files.establishments, second_establishments),
+        companies=files.companies,
+        municipalities=files.municipalities,
+        cnaes=files.cnaes,
+    )
+
+    report = builder.build(expanded_files)
+
+    assert report.establishment_rows == 6
+    assert report.company_rows == 6
+    assert CnpjStoreProvider(database).lookup_company("99999999000190") is not None
+    assert set(report.ingested_files) == {
+        "Estabelecimentos1.csv", "Empresas0.csv"
+    }

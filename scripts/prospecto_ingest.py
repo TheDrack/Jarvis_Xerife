@@ -25,6 +25,7 @@ from app.adapters.infrastructure.prospecting import (
     CnpjStoreBuilder,
     CnpjStoreFiles,
 )
+from scripts.prospecto_collect import validate_partition_sequence
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -61,6 +62,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.companies
         else tuple(sorted(data_dir.glob("Empresas*.csv")))
     )
+    try:
+        if not args.establishments:
+            validate_partition_sequence({path.name.replace(".csv", ".zip"): 1 for path in establishments}, "Estabelecimentos")
+        if not args.companies:
+            validate_partition_sequence({path.name.replace(".csv", ".zip"): 1 for path in companies}, "Empresas")
+    except ValueError as error:
+        print(f"erro: {error}", file=sys.stderr)
+        return 2
     files = CnpjStoreFiles(
         establishments=establishments,
         companies=companies,
@@ -91,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     try:
         report = builder.build(files, force=args.force)
-    except FileNotFoundError as error:
+    except (FileNotFoundError, ValueError) as error:
         print(f"erro: {error}", file=sys.stderr)
         return 2
 

@@ -19,10 +19,11 @@ prospect four municipalities, and keeping it would multiply disk and time.
 from __future__ import annotations
 
 import csv
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 from app.adapters.infrastructure.prospecting.cnpj_open_data import (
     DATASET_LICENSE,
@@ -73,7 +74,13 @@ ESTABELECIMENTO_COLUMNS: tuple[str, ...] = (
 )
 MINIMUM_ESTABLISHMENT_COLUMNS = 21
 _ACTIVE = "02"
-_SUPPORTED_FIELDS = ("company_name", "legal_name", "cnpj", "industry", "city", "state", "company_size", "legal_nature", "capital_social", "opening_date", "establishment_type", "postal_address", "primary_cnae", "has_phone", "has_email", "has_fax")
+_SUPPORTED_FIELDS = ("company_name", "legal_name", "cnpj", "industry", "city", "state", "company_size", "legal_nature", "capital_social", "opening_date", "establishment_type", "postal_address", "neighborhood", "postal_code", "primary_cnae", "has_phone", "has_email", "has_fax")
+
+
+def _industry_description(description: Optional[str], cnae: Optional[str]) -> str:
+    """Keep registry descriptions within the public ProspectCompany contract."""
+    normalized = (description or "").strip()
+    return normalized[:120] if normalized else f"CNAE {cnae or ''}"
 
 
 @dataclass(frozen=True)
@@ -128,6 +135,57 @@ def _columns_sql(spec: dict[str, str]) -> str:
     return ", ".join(f"'{name}': '{dtype}'" for name, dtype in spec.items())
 
 
+_CP1252_UNDEFINED_BYTES = (0x81, 0x8D, 0x8F, 0x90, 0x9D)
+_CP1252_TRANSLATION = bytes.maketrans(
+    bytes(range(256)),
+    bytes(0x3F if value in _CP1252_UNDEFINED_BYTES else value for value in range(256)),
+)
+
+
+def _execute_csv_with_latin1_fallback(
+    connection,
+    query: str,
+    parameters: list,
+    source_path: Path,
+    *,
+    encoding: str,
+) -> int:
+    """Retry DuckDB Latin-1 ingestion after sanitizing undefined CP1252 C1 bytes."""
+    try:
+        connection.execute(query, parameters)
+        return 0
+    except Exception as exc:
+        is_latin1 = encoding.casefold().replace("_", "-") in {
+            "latin-1", "latin1", "iso-8859-1", "iso8859-1"
+        }
+        if not is_latin1 or "File is not latin-1 encoded" not in str(exc):
+            raise
+        original_error = exc
+
+    temporary_path = None
+    replacements = 0
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", prefix=f".{source_path.name}.", suffix=".latin1.tmp",
+            dir=source_path.parent, delete=False,
+        ) as output:
+            temporary_path = Path(output.name)
+            with source_path.open("rb") as source:
+                while chunk := source.read(8 * 1024 * 1024):
+                    sanitized = chunk.translate(_CP1252_TRANSLATION)
+                    replacements += sanitized.count(b"?") - chunk.count(b"?")
+                    output.write(sanitized)
+        if replacements == 0:
+            raise original_error
+        retry_parameters = list(parameters)
+        retry_parameters[0] = str(temporary_path)
+        connection.execute(query, retry_parameters)
+        return replacements
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+
 class CnpjStoreBuilder:
     """Build or extend a scoped DuckDB store from the official CSVs."""
 
@@ -140,6 +198,7 @@ class CnpjStoreBuilder:
         threads: int = 4,
         encoding: str = "latin-1",
         delimiter: str = ";",
+        progress_callback: Optional[Callable[[str, str, str, dict], None]] = None,
     ) -> None:
         if not scope_ufs:
             raise ValueError("scope_ufs must name at least one state")
@@ -149,6 +208,11 @@ class CnpjStoreBuilder:
         self._threads = threads
         self._encoding = encoding
         self._delimiter = delimiter
+        self._progress_callback = progress_callback
+
+    def _notify_progress(self, event: str, stage: str, item: str, **details) -> None:
+        if self._progress_callback is not None:
+            self._progress_callback(event, stage, item, details)
 
     def _connect(self):
         import duckdb  # imported lazily: the CSV adapter works without this extra
@@ -215,14 +279,18 @@ class CnpjStoreBuilder:
             ingested = self._already_ingested(connection)
             new_files: list[str] = []
             skipped: list[str] = []
+            establishments_changed = False
 
             scope_placeholders = ", ".join("?" for _ in self._scope_ufs)
             for path in files.establishments:
                 if path.name in ingested:
                     skipped.append(path.name)
                     continue
+                self._notify_progress("started", "ingest_establishments", path.name, total_bytes=path.stat().st_size)
+                before_rows = connection.execute("SELECT count(*) FROM establishments").fetchone()[0]
                 spec = _column_spec(path, encoding=self._encoding, delimiter=self._delimiter)
-                connection.execute(
+                replacements = _execute_csv_with_latin1_fallback(
+                    connection,
                     # BY NAME keeps older 29-column extracts and the current 30-column
                     # layout working against the same table.
                     "INSERT INTO establishments BY NAME "
@@ -230,25 +298,41 @@ class CnpjStoreBuilder:
                     "columns={" + _columns_sql(spec) + "}, encoding=?, ignore_errors=true) "
                     f"WHERE uf IN ({scope_placeholders})",
                     [str(path), self._delimiter, self._encoding, *self._scope_ufs],
+                    path,
+                    encoding=self._encoding,
                 )
-                rows = connection.execute(
-                    "SELECT count(*) FROM establishments WHERE uf IN ("
-                    + scope_placeholders
-                    + ")",
-                    list(self._scope_ufs),
-                ).fetchone()[0]
+                after_rows = connection.execute("SELECT count(*) FROM establishments").fetchone()[0]
+                rows = int(after_rows - before_rows)
+                self._notify_progress(
+                    "completed", "ingest_establishments", path.name,
+                    rows=rows, encoding_replacements=replacements,
+                )
                 connection.execute(
                     "INSERT INTO ingest_log VALUES (?, ?, ?)",
-                    [path.name, int(rows), datetime.now(timezone.utc).isoformat()],
+                    [path.name, rows, datetime.now(timezone.utc).isoformat()],
                 )
                 new_files.append(path.name)
                 ingested.add(path.name)
+                establishments_changed = True
+
+            if establishments_changed:
+                # Company rows are filtered against the current establishment set.
+                # New establishment partitions can make previously excluded company
+                # rows relevant, so invalidate the company partition ledger and reload.
+                connection.execute("DELETE FROM companies")
+                connection.execute(
+                    "DELETE FROM ingest_log WHERE file_name LIKE ?", ["Empresas%.csv"]
+                )
+                ingested = {name for name in ingested if not name.startswith("Empresas")}
 
             for path in files.companies:
                 if path.name in ingested:
                     skipped.append(path.name)
                     continue
-                connection.execute(
+                self._notify_progress("started", "ingest_companies", path.name, total_bytes=path.stat().st_size)
+                before_rows = connection.execute("SELECT count(*) FROM companies").fetchone()[0]
+                replacements = _execute_csv_with_latin1_fallback(
+                    connection,
                     "INSERT INTO companies (cnpj_basico, razao_social, natureza, qualificacao, capital, porte, ente) "
                     "SELECT cnpj_basico, razao_social, natureza, qualificacao, capital, porte, ente FROM read_csv(?, delim=?, "
                     "quote='\"', escape='\"', header=false, columns={'cnpj_basico': 'VARCHAR', "
@@ -257,33 +341,55 @@ class CnpjStoreBuilder:
                     "encoding=?, ignore_errors=true) "
                     "WHERE cnpj_basico IN (SELECT DISTINCT cnpj_basico FROM establishments)",
                     [str(path), self._delimiter, self._encoding],
+                    path,
+                    encoding=self._encoding,
+                )
+                after_rows = connection.execute("SELECT count(*) FROM companies").fetchone()[0]
+                rows = int(after_rows - before_rows)
+                self._notify_progress(
+                    "completed", "ingest_companies", path.name,
+                    rows=rows, encoding_replacements=replacements,
                 )
                 connection.execute(
                     "INSERT INTO ingest_log VALUES (?, ?, ?)",
-                    [path.name, 0, datetime.now(timezone.utc).isoformat()],
+                    [path.name, rows, datetime.now(timezone.utc).isoformat()],
                 )
                 new_files.append(path.name)
                 ingested.add(path.name)
 
+            self._notify_progress("started", "ingest_municipalities", files.municipalities.name)
             connection.execute("DELETE FROM municipalities")
-            connection.execute(
+            _execute_csv_with_latin1_fallback(
+                connection,
                 "INSERT INTO municipalities SELECT column0, column1 FROM read_csv(?, delim=?, "
                 "quote='\"', header=false, columns={'column0': 'VARCHAR', 'column1': 'VARCHAR'}, "
                 "encoding=?, ignore_errors=true)",
                 [str(files.municipalities), self._delimiter, self._encoding],
+                files.municipalities,
+                encoding=self._encoding,
             )
+            self._notify_progress("completed", "ingest_municipalities", files.municipalities.name,
+                                  rows=connection.execute("SELECT count(*) FROM municipalities").fetchone()[0])
             connection.execute("DELETE FROM simples")
             if files.simples is not None:
-                connection.execute(
+                self._notify_progress("started", "ingest_simples", files.simples.name, total_bytes=files.simples.stat().st_size)
+                _execute_csv_with_latin1_fallback(
+                    connection,
                     "INSERT INTO simples SELECT * FROM read_csv(?, delim=?, quote='\"', "
                     "escape='\"', header=false, columns={'cnpj_basico':'VARCHAR', "
                     "'opcao_simples':'VARCHAR', 'data_opcao_simples':'VARCHAR', "
                     "'data_exclusao_simples':'VARCHAR', 'opcao_mei':'VARCHAR', "
                     "'data_opcao_mei':'VARCHAR', 'data_exclusao_mei':'VARCHAR'}, "
-                    "encoding=?, ignore_errors=true)",
+                    "encoding=?, ignore_errors=true) AS source "
+                    "WHERE source.cnpj_basico IN "
+                    "(SELECT DISTINCT cnpj_basico FROM establishments)",
                     [str(files.simples), self._delimiter, self._encoding],
+                    files.simples,
+                    encoding=self._encoding,
                 )
                 new_files.append(files.simples.name)
+                self._notify_progress("completed", "ingest_simples", files.simples.name,
+                                      rows=connection.execute("SELECT count(*) FROM simples").fetchone()[0])
             for source_path, table_name in (
                 (files.legal_natures, "legal_natures"),
                 (files.qualifications, "qualifications"),
@@ -293,20 +399,34 @@ class CnpjStoreBuilder:
                 connection.execute(f"DELETE FROM {table_name}")
                 if source_path is None:
                     continue
-                connection.execute(
+                self._notify_progress("started", f"ingest_{table_name}", source_path.name,
+                                      total_bytes=source_path.stat().st_size)
+                _execute_csv_with_latin1_fallback(
+                    connection,
                     f"INSERT INTO {table_name} SELECT column0, column1 FROM read_csv(?, delim=?, "
                     "quote='\"', header=false, columns={'column0':'VARCHAR','column1':'VARCHAR'}, "
                     "encoding=?, ignore_errors=true)",
                     [str(source_path), self._delimiter, self._encoding],
+                    source_path,
+                    encoding=self._encoding,
                 )
                 new_files.append(source_path.name)
+                self._notify_progress("completed", f"ingest_{table_name}", source_path.name,
+                                      rows=connection.execute(f"SELECT count(*) FROM {table_name}").fetchone()[0])
+            self._notify_progress("started", "ingest_cnaes", files.cnaes.name,
+                                  total_bytes=files.cnaes.stat().st_size)
             connection.execute("DELETE FROM cnaes")
-            connection.execute(
+            _execute_csv_with_latin1_fallback(
+                connection,
                 "INSERT INTO cnaes SELECT column0, column1 FROM read_csv(?, delim=?, "
                 "quote='\"', header=false, columns={'column0': 'VARCHAR', 'column1': 'VARCHAR'}, "
                 "encoding=?, ignore_errors=true)",
                 [str(files.cnaes), self._delimiter, self._encoding],
+                files.cnaes,
+                encoding=self._encoding,
             )
+            self._notify_progress("completed", "ingest_cnaes", files.cnaes.name,
+                                  rows=connection.execute("SELECT count(*) FROM cnaes").fetchone()[0])
 
             establishment_rows = connection.execute("SELECT count(*) FROM establishments").fetchone()[0]
             company_rows = connection.execute("SELECT count(*) FROM companies").fetchone()[0]
@@ -421,7 +541,7 @@ class CnpjStoreProvider:
             company_name=name,
             legal_name=(legal_name or "").strip() or None,
             cnpj="".join(ch for ch in f"{basename}{ordem}{dv}" if ch.isdigit()),
-            industry=description or f"CNAE {cnae}",
+            industry=_industry_description(description, cnae),
             primary_cnae=cnae,
             legal_nature=(legal_nature or "").strip() or None,
             capital_social=(capital_social or "").strip() or None,
@@ -562,6 +682,11 @@ class CnpjStoreProvider:
             conditions.append(f"({cnae_conditions})")
 
             where = " AND ".join(conditions)
+            total_matched_rows = connection.execute(
+                f"SELECT count(*) FROM establishments e LEFT JOIN companies c ON c.cnpj_basico=e.cnpj_basico WHERE {where}",
+                parameters,
+            ).fetchone()[0]
+
             rows = connection.execute(
                 "WITH filtered AS ("
                 "SELECT e.*, c.razao_social, c.natureza, c.capital, c.porte, "
@@ -586,11 +711,22 @@ class CnpjStoreProvider:
                 "ORDER BY f.cnpj_basico, f.cnpj_ordem LIMIT ?",
                 [*parameters, query.limit],
             ).fetchall()
-            matched_rows = int(rows[0][-1]) if rows else 0
+
+            next_cursor = (
+                rows[-1][0].strip()
+                if rows and int(total_matched_rows) > query.limit
+                else None
+            )
+            page_matched_rows = int(total_matched_rows)
+            if next_cursor is not None:
+                page_matched_rows = connection.execute(
+                    "SELECT count(*) FROM establishments e "
+                    "LEFT JOIN companies c ON c.cnpj_basico=e.cnpj_basico "
+                    f"WHERE {where} AND e.cnpj_basico <= ?",
+                    [*parameters, next_cursor],
+                ).fetchone()[0]
         finally:
             connection.close()
-
-        next_cursor = rows[-1][0].strip() if rows and int(matched_rows) > query.limit else None
         companies: list[ProspectCompany] = []
         seen: set[str] = set()
         masked = 0
@@ -637,7 +773,7 @@ class CnpjStoreProvider:
                     company_name=name,
                     legal_name=(legal_name or "").strip() or None,
                     cnpj=digits,
-                    industry=cnae_description or f"CNAE {cnae}",
+                    industry=_industry_description(cnae_description, cnae),
                     primary_cnae=cnae,
                     legal_nature=(legal_nature or "").strip() or None,
                     capital_social=(capital_social or "").strip() or None,
@@ -675,10 +811,10 @@ class CnpjStoreProvider:
             f"source dataset: {self._dataset_url} (CC-BY, attribute the Receita Federal)",
             "answers read from the materialized store",
         ]
-        truncated = int(matched_rows) > query.limit
+        truncated = int(total_matched_rows) > query.limit
         if truncated:
             notes.append(
-                f"page limited to {query.limit} companies of {int(matched_rows)} matches; "
+                f"page limited to {query.limit} companies of {int(total_matched_rows)} matches; "
                 f"continue with after_cnpj_basico={next_cursor}. Results follow CNPJ "
                 "base order, not a priority ranking"
             )
@@ -686,8 +822,8 @@ class CnpjStoreProvider:
         return DiscoveryResult(
             source_id=self.source_id,
             companies=tuple(companies),
-            scanned_rows=int(matched_rows),
-            matched_rows=int(matched_rows),
+            scanned_rows=int(page_matched_rows),
+            matched_rows=int(page_matched_rows),
             skipped_malformed_rows=masked,
             truncated=truncated,
             next_cursor=next_cursor,

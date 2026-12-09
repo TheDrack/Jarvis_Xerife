@@ -124,6 +124,7 @@ Nomes e presença; nunca valores em log, commit ou chat.
 | Variável | Padrão | Limite |
 |---|---|---|
 | `JARVIS_AGENT_ID` | `mini-freellmapi-1` | base das identidades |
+| `JARVIS_AGENT_ENVIRONMENT` | `local` | ambiente anunciado no heartbeat (ex.: `termux-android`) |
 | `JARVIS_MINI_AGENT_WORKERS` | `1` | 1–8; valores inválidos são limitados e registrados |
 | `JARVIS_TASK_QUEUE_LEASE_SECONDS` | `90` | 10–3600 |
 

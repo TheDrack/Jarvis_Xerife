@@ -294,6 +294,40 @@ def test_configured_workers_poll_simultaneously(monkeypatch):
 
 
 
+def test_runtime_allows_remote_inference_with_worker_identity_without_user_api_token(monkeypatch):
+    class IdleWorker:
+        agent_id = "jarvis-termux-mini-1"
+
+        def run_once(self):
+            return None
+
+    monkeypatch.setenv("JARVIS_MINI_AGENT_ENABLED", "true")
+    monkeypatch.setenv("JARVIS_MINI_AGENT_WORKERS", "1")
+    monkeypatch.setenv("JARVIS_AGENT_ID", "jarvis-termux-mini-1")
+    monkeypatch.setenv("JARVIS_AGENT_REMOTE_INFERENCE", "true")
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_API_URL", "https://jarvis.example")
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_WORKER_TOKEN_JARVIS_TERMUX_MINI_1", "worker-token")
+    monkeypatch.delenv("JARVIS_TASK_QUEUE_API_TOKEN", raising=False)
+    monkeypatch.delenv("JARVIS_TASK_QUEUE_USERNAME", raising=False)
+    monkeypatch.delenv("JARVIS_TASK_QUEUE_PASSWORD", raising=False)
+    monkeypatch.delenv("JARVIS_TASK_QUEUE_WORKER_TOKEN", raising=False)
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
+    monkeypatch.setattr(
+        "app.multiagent.agent_worker_runtime.PriorityQueueMiniAgent.from_env",
+        lambda agent_id=None, worker_token=None: IdleWorker(),
+    )
+
+    runtime = start_configured_worker()
+
+    assert runtime is not None
+    group, stop = runtime
+    assert group.threads[0].name == "JarvisAgentWorker-jarvis-termux-mini-1"
+    stop.set()
+    group.join(timeout=1)
+    assert not group.is_alive()
+
+
 def test_runtime_fails_closed_when_worker_token_lacks_user_api_identity(monkeypatch):
     monkeypatch.setenv("JARVIS_MINI_AGENT_ENABLED", "true")
     monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")

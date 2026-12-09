@@ -2229,3 +2229,27 @@ def test_prospecting_company_map_script_is_served_by_local_core():
     assert response.status_code == 200
     assert "application/javascript" in response.headers["content-type"]
     assert "JarvisProspectingMap" in response.text
+
+
+def test_prospecting_collection_status_requires_local_authentication():
+    response = _client(LocalRuntime()).get("/api/prospecting/collection-status")
+    assert response.status_code == 401
+
+
+def test_prospecting_collection_status_returns_snapshot_from_configured_path(tmp_path, monkeypatch):
+    status = tmp_path / "collection-status.json"
+    status.write_text(json.dumps({"schema_version": 1, "state": "running", "current_stage": {"stage": "download"}, "last_stage": None, "stages": []}), encoding="utf-8")
+    monkeypatch.setenv("JARVIS_PROSPECTO_STATUS", str(status))
+    runtime = LocalRuntime()
+    response = _client(runtime).get("/api/prospecting/collection-status", headers={"Authorization": f"Bearer {runtime.token}"})
+    assert response.status_code == 200
+    assert response.json()["state"] == "running"
+    assert response.json()["current_stage"]["stage"] == "download"
+
+
+def test_prospecting_collection_status_reports_not_started_without_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("JARVIS_PROSPECTO_STATUS", str(tmp_path / "missing.json"))
+    runtime = LocalRuntime()
+    response = _client(runtime).get("/api/prospecting/collection-status", headers={"Authorization": f"Bearer {runtime.token}"})
+    assert response.status_code == 200
+    assert response.json()["state"] == "not_started"
