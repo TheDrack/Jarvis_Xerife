@@ -116,6 +116,7 @@ def test_publish_inserts_with_idempotency_conflict_clause():
     params = connection.execute.call_args.args[1]
     assert "jarvis_agent_message_ledger" in statement
     assert "on conflict (idempotency_key)" in statement
+    assert "do nothing" in statement.lower()
     assert params["sender_agent"] == "muse"
     assert params["recipient_agent"] == "chatgpt"
     assert params["message_type"] == "PROPOSAL"
@@ -216,3 +217,50 @@ def test_supersede_updates_status_only():
     statement = str(connection.execute.call_args.args[0])
     assert "set status = 'superseded'" in statement
     assert "content" not in statement.split("set status")[1].split("where")[0]
+
+
+def test_list_returns_latest_limited_window_in_chronological_order():
+    service = _pg_service()
+    newer = dict(
+        MESSAGE_ROW,
+        message_id="00000000-0000-0000-0000-000000000002",
+        created_at="2026-12-08T00:00:02+00:00",
+    )
+    older = dict(
+        MESSAGE_ROW,
+        message_id="00000000-0000-0000-0000-000000000001",
+        created_at="2026-12-08T00:00:01+00:00",
+    )
+    connection = _mocked_connection(service, all_rows=[newer, older])
+
+    messages = service.list_messages(owner_id="owner-1", limit=2)
+
+    assert [message["message_id"] for message in messages] == [older["message_id"], newer["message_id"]]
+    statement = str(connection.execute.call_args.args[0]).lower()
+    assert "order by created_at desc, message_id desc" in statement
+
+
+def test_list_with_since_returns_oldest_page_in_chronological_order():
+    service = _pg_service()
+    older = dict(
+        MESSAGE_ROW,
+        message_id="00000000-0000-0000-0000-000000000001",
+        created_at="2026-12-08T00:00:01+00:00",
+    )
+    newer = dict(
+        MESSAGE_ROW,
+        message_id="00000000-0000-0000-0000-000000000002",
+        created_at="2026-12-08T00:00:02+00:00",
+    )
+    # The fake database returns the first row selected by ORDER BY + LIMIT.
+    connection = _mocked_connection(service, all_rows=[older])
+
+    messages = service.list_messages(
+        owner_id="owner-1",
+        since="2026-12-08T00:00:00+00:00",
+        limit=1,
+    )
+
+    assert [message["message_id"] for message in messages] == [older["message_id"]]
+    statement = str(connection.execute.call_args.args[0]).lower()
+    assert "order by created_at asc, message_id asc" in statement

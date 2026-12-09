@@ -325,10 +325,16 @@ def test_cursor_paging_and_reconnection(phase2_app):
     ]
 
     # Page through with limit 2: no loss, no duplication, in order.
+    # The walk anchors with `since`: without a resume point the first
+    # page is the newest window (#902 latest-page polling), so a
+    # full-history walk must say where to start. Once a cursor exists
+    # it prevails over `since` and pages forward from the oldest unseen
+    # row.
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
     seen: list[str] = []
     cursor = None
     for _ in range(3):
-        params: dict[str, object] = {"limit": 2}
+        params: dict[str, object] = {"limit": 2, "since": epoch.isoformat()}
         if cursor is not None:
             params["cursor"] = cursor
         response = client.get(
@@ -349,7 +355,7 @@ def test_cursor_paging_and_reconnection(phase2_app):
     muse_client = LedgerAgentClient(
         service, agent_id="muse", owner_id=OWNER, capabilities=tuple(GRANTS)
     )
-    first_page = muse_client.list_page(limit=2)
+    first_page = muse_client.list_page(limit=2, since=epoch)
     assert [str(m["message_id"]) for m in first_page["messages"]] == ids[:2]
     poller = LedgerPoller(muse_client.list_page, cursor=first_page["next_cursor"], limit=2)
     rest = poller.poll_new()
