@@ -18,13 +18,19 @@ Rules enforced here (and again by the database checks):
 - Payload that looks like it contains a credential is rejected before
   any database call. This is a safety net, not a secret detector: never
   publish tokens, API keys or passwords in a message.
+- Fase 2 (ADR-010): list_messages_page returns an opaque
+  (created_at, message_id) cursor for incremental polling, and
+  visible_to_agent restricts a listing to messages addressed to, broadcast
+  to, or sent by one agent. Identity is enforced by the router, not here.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
@@ -67,6 +73,55 @@ _MESSAGE_COLUMNS = (
 
 class MessageLedgerUnavailable(RuntimeError):
     """Raised when the database does not support the Postgres message ledger."""
+
+
+def encode_message_cursor(created_at: datetime, message_id: str) -> str:
+    """Encode an opaque, stable polling cursor from (created_at, message_id).
+
+    The ledger orders by (created_at asc, message_id asc); the tuple is the
+    cursor, never message_id alone, because message_id is a random UUID and
+    created_at alone can tie. Clients treat the value as opaque.
+    """
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    payload = json.dumps(
+        {
+            "created_at": created_at.astimezone(timezone.utc).isoformat(),
+            "message_id": str(message_id),
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+
+
+def decode_message_cursor(cursor: str) -> tuple[datetime, str]:
+    """Decode a cursor produced by encode_message_cursor; ValueError if invalid."""
+    if not isinstance(cursor, str) or not cursor.strip():
+        raise ValueError("cursor must be a non-empty string")
+    padded = cursor.strip() + "=" * (-len(cursor.strip()) % 4)
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+    except (ValueError, binascii.Error, UnicodeDecodeError) as exc:
+        raise ValueError("cursor is not a valid message cursor") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("cursor is not a valid message cursor")
+    try:
+        created_at = datetime.fromisoformat(str(payload["created_at"]))
+        message_id = str(UUID(str(payload["message_id"])))
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise ValueError("cursor is not a valid message cursor") from exc
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    return created_at, message_id
+
+
+def cursor_from_row(row: dict[str, Any]) -> str:
+    """Build the cursor that resumes listing just after this row."""
+    created_at = row["created_at"]
+    if isinstance(created_at, str):
+        created_at = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+    return encode_message_cursor(created_at, str(row["message_id"]))
 
 
 class AgentMessageService:
@@ -188,7 +243,7 @@ class AgentMessageService:
                 raise PermissionError("idempotency_key already belongs to another owner")
         return dict(row)
 
-    def list_messages(
+    def _list_rows(
         self,
         *,
         owner_id: str,
@@ -198,8 +253,16 @@ class AgentMessageService:
         correlation_id: str | None = None,
         status: str | None = None,
         since: datetime | str | None = None,
+        cursor: tuple[datetime, str] | None = None,
+        visible_to_agent: str | None = None,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
+        """Shared listing query; cursor is a (created_at, message_id) tuple.
+
+        When visible_to_agent is set, only messages addressed to that agent,
+        broadcast messages, or messages sent by that agent are returned.
+        That is the per-agent isolation rule for worker tokens (ADR-010).
+        """
         self._ensure_postgres()
         normalized_owner = self._optional_identity(owner_id, "owner_id")
         if normalized_owner is None:
@@ -215,6 +278,7 @@ class AgentMessageService:
             normalized_status = str(status).strip().lower()
             if normalized_status not in MESSAGE_STATUSES:
                 raise ValueError("status must be 'active' or 'superseded'")
+        visible = self._optional_identity(visible_to_agent, "visible_to_agent")
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200:
             raise ValueError("limit must be between 1 and 200")
         params: dict[str, Any] = {"owner_id": normalized_owner, "limit": limit}
@@ -237,7 +301,23 @@ class AgentMessageService:
         if normalized_status is not None:
             conditions.append("status = :status")
             params["status"] = normalized_status
-        if since is not None:
+        if visible is not None:
+            conditions.append(
+                "(recipient_agent = :visible_to_agent "
+                "OR recipient_agent IS NULL "
+                "OR sender_agent = :visible_to_agent)"
+            )
+            params["visible_to_agent"] = visible
+        if cursor is not None:
+            # Tuple comparison on the ledger's ordering key: stable even
+            # when created_at ties, because message_id breaks the tie.
+            conditions.append(
+                "(created_at, message_id) > "
+                "(:cursor_created_at, cast(:cursor_message_id as uuid))"
+            )
+            params["cursor_created_at"] = cursor[0]
+            params["cursor_message_id"] = cursor[1]
+        elif since is not None:
             conditions.append("created_at >= :since")
             params["since"] = since
         where = " and ".join(conditions)
@@ -253,6 +333,71 @@ class AgentMessageService:
                 params,
             ).mappings().all()
         return [dict(row) for row in rows]
+
+    def list_messages(
+        self,
+        *,
+        owner_id: str,
+        sender_agent: str | None = None,
+        recipient_agent: str | None = None,
+        message_type: str | None = None,
+        correlation_id: str | None = None,
+        status: str | None = None,
+        since: datetime | str | None = None,
+        limit: int = 50,
+        visible_to_agent: str | None = None,
+    ) -> list[dict[str, Any]]:
+        return self._list_rows(
+            owner_id=owner_id,
+            sender_agent=sender_agent,
+            recipient_agent=recipient_agent,
+            message_type=message_type,
+            correlation_id=correlation_id,
+            status=status,
+            since=since,
+            visible_to_agent=visible_to_agent,
+            limit=limit,
+        )
+
+    def list_messages_page(
+        self,
+        *,
+        owner_id: str,
+        sender_agent: str | None = None,
+        recipient_agent: str | None = None,
+        message_type: str | None = None,
+        correlation_id: str | None = None,
+        status: str | None = None,
+        since: datetime | str | None = None,
+        cursor: str | None = None,
+        limit: int = 50,
+        visible_to_agent: str | None = None,
+    ) -> dict[str, Any]:
+        """List one page with an opaque cursor for incremental polling.
+
+        Returns {"messages": [...], "next_cursor": str | None, "has_more": bool}.
+        When cursor is given it prevails over since: the cursor already
+        encodes the resume point. A client that stores next_cursor and
+        resumes with it after a disconnect receives only messages it has
+        not seen, in order, without duplicates.
+        """
+        cursor_tuple = decode_message_cursor(cursor) if cursor is not None else None
+        rows = self._list_rows(
+            owner_id=owner_id,
+            sender_agent=sender_agent,
+            recipient_agent=recipient_agent,
+            message_type=message_type,
+            correlation_id=correlation_id,
+            status=status,
+            since=since,
+            cursor=cursor_tuple,
+            visible_to_agent=visible_to_agent,
+            limit=limit + 1,
+        )
+        has_more = len(rows) > limit
+        page = rows[:limit]
+        next_cursor = cursor_from_row(page[-1]) if has_more and page else None
+        return {"messages": page, "next_cursor": next_cursor, "has_more": has_more}
 
     def get_message(self, message_id: str, *, owner_id: str) -> dict[str, Any] | None:
         self._ensure_postgres()
