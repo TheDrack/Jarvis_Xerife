@@ -514,6 +514,13 @@ button.row{width:100%;text-align:left;font:inherit;color:inherit}
  <div class="window-card">
   <div class="window-head"><span class="badge">◈</span><span class="title" id="prospectingTitle">JARVIS PROSPECTO · DESCOBERTA EMPRESARIAL</span><button class="mini" type="button" id="prospectingClose" data-close="prospectingWindow">FECHAR ×</button></div>
   <div class="window-body">
+   <section class="collection-monitor" aria-label="Monitor de coleta CNPJ">
+    <div class="collection-monitor-head"><strong>INGESTÃO DA RECEITA FEDERAL</strong><button class="mini" id="collectionRefresh" type="button">ATUALIZAR</button></div>
+    <div class="collection-monitor-state"><span id="collectionState">AGUARDANDO COLETA</span><span id="collectionStage">--</span></div>
+    <div class="collection-progress"><span id="collectionProgressBar"></span></div>
+    <div class="collection-metrics" id="collectionMetrics"><span>ETAPAS <b>0</b></span><span>ÚLTIMA DURAÇÃO <b>--</b></span><span>INTEGRIDADE <b>--</b></span></div>
+    <div class="collection-stage-list" id="collectionStageList"><span class="prospecting-empty">Inicie scripts/prospecto_collect.py para acompanhar a coleta.</span></div>
+   </section>
    <div class="prospecting-layout">
     <form id="prospectingForm" class="prospecting-form">
      <div class="prospecting-field"><label for="prospectingUf">UF</label><input id="prospectingUf" name="uf" value="SC" maxlength="2" autocomplete="address-level1" required></div>

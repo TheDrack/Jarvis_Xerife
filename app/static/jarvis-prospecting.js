@@ -2,7 +2,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const escapeHtml=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
-const state={query:null,cursor:null,items:[],busy:false,view:'list',mapRenderId:0};
+const state={query:null,cursor:null,items:[],busy:false,view:'list',mapRenderId:0,collectionTimer:null};
 const token=()=>sessionStorage.getItem('jarvis_local_access')||'';
 async function request(path){
  const headers={'Accept':'application/json'};
@@ -49,6 +49,43 @@ function render(data){
  $('prospectingSourceNote').textContent='FONTE '+(data.source_id||'--')+' · COLETA '+(data.collected_at?new Date(data.collected_at).toLocaleString('pt-BR'):'--')+' · '+(data.scanned_rows??0)+' LINHAS EXAMINADAS';
 }
 function buildQuery(query,cursor,includeGeocoding=false){
+function formatDuration(seconds){
+ const value=Math.max(0,Number(seconds)||0);
+ if(value<60)return value.toFixed(1)+' s';
+ const minutes=Math.floor(value/60),rest=Math.round(value%60);
+ return minutes+' min '+rest+' s';
+}
+async function refreshCollectionStatus(){
+ try{
+  const data=await request('/api/prospecting/collection-status');
+  const stateLabel={not_started:'AGUARDANDO COLETA',running:'EM EXECUÇÃO',completed:'CONCLUÍDA',failed:'FALHA',interrupted:'INTERROMPIDA'}[data.state]||String(data.state||'DESCONHECIDO').toUpperCase();
+  $('collectionState').textContent=stateLabel;
+  const current=data.current_stage;
+  const currentLabel=current?(current.stage+' · '+current.item):'ETAPA ATUAL · --';
+  $('collectionStage').textContent=currentLabel;
+  let progress=0;
+  if(current&&Number(current.total_bytes)>0)progress=Math.min(100,100*Number(current.bytes_done||0)/Number(current.total_bytes));
+  $('collectionProgressBar').style.width=progress+'%';
+  const stages=Array.isArray(data.stages)?data.stages:[];
+  const last=stages.length?stages[stages.length-1]:null;
+  const totalSeconds=stages.reduce((sum,stage)=>sum+(Number(stage.duration_seconds)||0),0);
+  $('collectionMetrics').innerHTML='<span>ETAPAS <b>'+stages.length+'</b></span><span>TEMPO ACUMULADO <b>'+escapeHtml(formatDuration(totalSeconds))+'</b></span><span>ÚLTIMA ETAPA <b>'+escapeHtml(last?formatDuration(last.duration_seconds):'--')+'</b></span>';
+  const recent=stages.slice(-14).reverse();
+  $('collectionStageList').innerHTML=recent.length?recent.map(stage=>'<div class="collection-stage"><span>'+escapeHtml(stage.stage+' · '+stage.item)+'</span><span>'+escapeHtml(formatDuration(stage.duration_seconds))+(Number.isFinite(Number(stage.rows))?' · '+Number(stage.rows).toLocaleString('pt-BR')+' linhas':'')+(stage.status==='already_present'?' · CACHE':'')+'</span></div>').join(''):'<span class="prospecting-empty">Nenhuma etapa concluída nesta execução.</span>';
+ }catch(error){
+  $('collectionState').textContent='TELEMETRIA INDISPONÍVEL';
+  $('collectionStage').textContent=error.message;
+ }
+}
+function startCollectionPolling(){
+ if(state.collectionTimer)clearInterval(state.collectionTimer);
+ refreshCollectionStatus();
+ state.collectionTimer=setInterval(()=>{if($('prospectingWindow').classList.contains('show'))refreshCollectionStatus();},5000);
+}
+function stopCollectionPolling(){
+ if(state.collectionTimer)clearInterval(state.collectionTimer);
+ state.collectionTimer=null;
+}
  const params=new URLSearchParams();
  params.set('uf',query.uf);
  query.cnaePrefixes.forEach(value=>params.append('cnae_prefixes',value));
@@ -163,10 +200,12 @@ function wire(){
  if(!button||!windowNode)return;
  button.addEventListener('click',()=>{
   windowNode.classList.add('show');
+  startCollectionPolling();
   $('prospectingUf').focus();
  });
- $('prospectingClose').addEventListener('click',()=>windowNode.classList.remove('show'));
- windowNode.addEventListener('click',event=>{if(event.target===windowNode)windowNode.classList.remove('show');});
+ $('prospectingClose').addEventListener('click',()=>{windowNode.classList.remove('show');stopCollectionPolling();});
+ $('collectionRefresh').addEventListener('click',refreshCollectionStatus);
+ windowNode.addEventListener('click',event=>{if(event.target===windowNode){windowNode.classList.remove('show');stopCollectionPolling();}});
  $('prospectingForm').addEventListener('submit',event=>{event.preventDefault();search(false);});
  $('prospectingNext').addEventListener('click',()=>search(true));
  $('prospectingMapToggle').addEventListener('click',()=>{
@@ -178,7 +217,7 @@ function wire(){
   $('prospectingMapSelection').textContent='Selecione um ponto para consultar a empresa e a precisão da coordenada.';
   search(false);
  });
- document.addEventListener('keydown',event=>{if(event.key==='Escape'&&windowNode.classList.contains('show'))windowNode.classList.remove('show');});
+ document.addEventListener('keydown',event=>{if(event.key==='Escape'&&windowNode.classList.contains('show')){windowNode.classList.remove('show');stopCollectionPolling();}});
  $('prospectingResults').addEventListener('click',async event=>{
   const button=event.target.closest('[data-copy-cnpj]');
   if(!button)return;
