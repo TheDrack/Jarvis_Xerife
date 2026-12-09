@@ -10,6 +10,10 @@ import logging
 from typing import Any, Optional
 
 from app.adapters.infrastructure.session_authorization import SESSION_GATEWAY
+from app.domain.models.capability_alias_registry import (
+    Capability,
+    CapabilityAliasRegistry,
+)
 from app.runtime.toolbox import (
     HostToolAuthorizationPolicy,
     JsonlToolAuditSink,
@@ -20,10 +24,30 @@ from app.runtime.toolbox import (
 
 logger = logging.getLogger(__name__)
 PROSPECTING_CAPABILITY = "prospecting.cnpj.read"
+PROSPECTING_SEARCH_ALIAS = "cnpj.search"
+PROSPECTING_LOOKUP_ALIAS = "cnpj.lookup"
 PROSPECTING_TOOLS = (
     "prospecting.companies.search",
     "prospecting.companies.lookup",
 )
+
+
+def _build_capability_alias_registry() -> CapabilityAliasRegistry:
+    """Map Prospecto intent aliases to its canonical read capability."""
+    aliases = CapabilityAliasRegistry()
+    aliases.register_capability(
+        Capability(
+            capability_id=PROSPECTING_CAPABILITY,
+            description="Read public Brazilian company and CNPJ records",
+        )
+    )
+    aliases.register_alias(
+        PROSPECTING_SEARCH_ALIAS, PROSPECTING_CAPABILITY, "company_search"
+    )
+    aliases.register_alias(
+        PROSPECTING_LOOKUP_ALIAS, PROSPECTING_CAPABILITY, "exact_cnpj_lookup"
+    )
+    return aliases
 
 
 def _build_dispatcher(
@@ -46,6 +70,7 @@ def _build_dispatcher(
         ToolRegistry.from_file(),
         authorizer=authorizer,
         event_sink=event_sink if event_sink is not None else JsonlToolAuditSink(),
+        capability_alias_registry=_build_capability_alias_registry(),
     )
 
 
@@ -58,6 +83,7 @@ def _safe_failure(result: Any) -> dict[str, Any]:
         "invalid_output": "O adaptador retornou dados fora do contrato declarado.",
         "rate_limited": "Limite de consultas do Prospecto atingido; aguarde antes de repetir.",
         "tool_not_found": "A ferramenta Prospecto não está registrada neste runtime.",
+        "capability_not_declared": "A ferramenta não declara a capability solicitada ou o alias não está registrado.",
     }
     return {
         "success": False,
@@ -159,7 +185,7 @@ def register_prospecting_tools(
                 {
                     "tool_id": "prospecting.companies.search",
                     "tool_version": "1.0.0",
-                    "capability": PROSPECTING_CAPABILITY,
+                    "capability": PROSPECTING_SEARCH_ALIAS,
                     "arguments": arguments,
                     "caller": "android_mcp",
                     "scope": "local",
@@ -183,7 +209,7 @@ def register_prospecting_tools(
                 {
                     "tool_id": "prospecting.companies.lookup",
                     "tool_version": "1.0.0",
-                    "capability": PROSPECTING_CAPABILITY,
+                    "capability": PROSPECTING_LOOKUP_ALIAS,
                     "arguments": {"cnpj": cnpj},
                     "caller": "android_mcp",
                     "scope": "local",
@@ -217,8 +243,11 @@ PROSPECTING_OUTREACH_TOOLS = (
 def _build_outreach_service():
     import os
     from pathlib import Path
+
     from app.application.prospecting.outreach import (
-        OutreachService, SQLiteOutreachStore, build_webhook_transports_from_env,
+        OutreachService,
+        SQLiteOutreachStore,
+        build_webhook_transports_from_env,
     )
 
     configured = os.getenv("JARVIS_PROSPECTO_OUTREACH_DB", "").strip()

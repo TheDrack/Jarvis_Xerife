@@ -236,6 +236,15 @@ Este bloco é consumido por `RoadmapMissionSelector`. Um critério só pode ser 
 
 
 
+## Rebase da PR #896 (ADR-006 R4/R5) — 2026-12-09 (branch, não main)
+
+- Branch: `fix/adr006-r4-r5-rebase`, rebase do único commit da PR #896 (`1063652a`, base `4aa7626d`) sobre `main @ b0298b78` (pós-merge da PR #899). Aplicação limpa, sem conflitos.
+- **Conteúdo (R4/R5):** `CapabilityAliasRegistry` vira registro só de nomes (sem handlers e sem duplicar autorização); `ToolDispatcher` canonicaliza o alias antes da autorização; integração real no caminho Prospecto (`cnpj.search`/`cnpj.lookup` → `prospecting.cnpj.read`); script novo `scripts/audit_mcp_capability_coverage.py` (AST-only, não importa módulos da aplicação) e relatório `docs/architecture/MCP_CAPABILITY_COVERAGE.md`.
+- **Relatório regenerado na main atual:** 117 → **121** ferramentas MCP (as 4 novas são `jarvis_message_publish/list/get/supersede` do `jarvis_ledger_mcp.py`, da Fase 2); **4** ferramentas sem host resolvido (as do ledger); 3 com manifesto; 118 sem capability canônica. `--check` passa.
+- **Testes:** focados (Prospecto, aliases, dispatcher, auditoria) **64 passed**; suíte completa local com Postgres E2E **3974 passed, 8 failed, 35 skipped** — os 8 são só as falhas pré-existentes de `NO_PROXY` (a correção do conftest está em PR separada, não nesta branch).
+- **Ressalva:** a revisão independente do boundary de capability pedida no corpo da PR #896 nunca ocorreu (Codex/Strix/Devin falharam por trial/limite; Copilot não respondeu). A regra permanente do dono (aberta e verde → merge) está satisfeita, mas esse gate pedido não foi cumprido — registrado, não inventado.
+- **Não tocado nesta branch:** PR #876 (precisa de refresh próprio após o merge desta, conforme a PR #896); `report_final.json`; `.github/workflows/jarvis-pr-validation.yml`; deploy/Render/produção; Docker (sem Docker no ambiente); Rota B.
+
 ## Revalidação multiagente — 2026-12-08 (branch, não main)
 
 - Branch: `feat/multiagent-phase3-webhook-handoff`, a partir de `main @ fec5d6e` (pós-merge da PR #903).
