@@ -1,34 +1,32 @@
 import pytest
-
 from app.domain.models.capability_alias_registry import (
+    AliasRegistryError,
     Capability,
     CapabilityAliasRegistry,
-    CapabilityDenied,
     DuplicateAliasError,
     UnknownAliasError,
 )
 
 
-def make_registry(*, requires_confirmation=False):
+def make_registry():
     registry = CapabilityAliasRegistry()
     registry.register_capability(
         Capability(
             capability_id="desktop.inspect",
             description="Inspect current desktop state",
-            handler=lambda payload: {"observed": payload.get("target", "desktop")},
-            required_permission="desktop.read",
-            requires_confirmation=requires_confirmation,
         )
     )
     registry.register_alias("SCOPE-01", "desktop.inspect", "inspect_desktop")
     return registry
 
 
-def test_alias_resolves_to_canonical_capability():
+def test_alias_resolves_to_canonical_capability_and_intent():
     registry = make_registry()
     binding, capability = registry.resolve("SCOPE-01")
+    assert binding.alias == "SCOPE-01"
+    assert binding.intent == "inspect_desktop"
     assert binding.capability_id == "desktop.inspect"
-    assert capability.required_permission == "desktop.read"
+    assert capability.capability_id == "desktop.inspect"
 
 
 def test_unknown_alias_and_duplicate_alias_fail_closed():
@@ -39,58 +37,45 @@ def test_unknown_alias_and_duplicate_alias_fail_closed():
         registry.register_alias("SCOPE-01", "desktop.inspect", "another_intent")
 
 
-def test_authorization_uses_canonical_id_and_audits_alias():
+def test_alias_cannot_reference_an_unregistered_capability():
+    registry = CapabilityAliasRegistry()
+    with pytest.raises(UnknownAliasError):
+        registry.register_alias("SCOPE-01", "desktop.inspect", "inspect_desktop")
+
+
+def test_registry_rejects_unbounded_aliases_and_intents():
     registry = make_registry()
-    seen = []
-    result = registry.execute(
-        "SCOPE-01",
-        {"target": "task_scheduler"},
-        authorize=lambda capability_id, permission: (
-            capability_id == "desktop.inspect" and permission == "desktop.read"
-        ),
-        audit=seen.append,
-    )
-    assert result == {"observed": "task_scheduler"}
-    assert seen[-1]["alias"] == "SCOPE-01"
-    assert seen[-1]["capability_id"] == "desktop.inspect"
-    assert seen[-1]["status"] == "success"
+    with pytest.raises(AliasRegistryError, match="128 characters"):
+        registry.resolve("x" * 129)
+    with pytest.raises(AliasRegistryError, match="128 characters"):
+        registry.register_alias("x" * 129, "desktop.inspect", "inspect_desktop")
 
 
-def test_denied_execution_is_audited_and_handler_is_not_run():
-    called = []
+def test_describe_returns_deterministic_canonical_mapping():
+    registry = make_registry()
+    registry.register_alias("desktop.check", "desktop.inspect", "check_desktop")
+    items = registry.describe()
+    assert [item["alias"] for item in items] == ["SCOPE-01", "desktop.check"]
+    assert items[0] == {
+        "alias": "SCOPE-01",
+        "intent": "inspect_desktop",
+        "capability_id": "desktop.inspect",
+        "description": "Inspect current desktop state",
+    }
+
+
+def test_registry_normalizes_capability_metadata():
     registry = CapabilityAliasRegistry()
     registry.register_capability(
-        Capability("dangerous.operation", "test", lambda _: called.append(True))
+        Capability(
+            capability_id=" desktop.inspect ",
+            description=" Inspect current desktop state ",
+        )
     )
-    registry.register_alias("VEIL-09", "dangerous.operation", "test_intent")
-    events = []
-    with pytest.raises(CapabilityDenied):
-        registry.execute(
-            "VEIL-09",
-            authorize=lambda *_: False,
-            audit=events.append,
-        )
-    assert called == []
-    assert events[-1]["status"] == "denied"
-    assert events[-1]["capability_id"] == "dangerous.operation"
+    registry.register_alias(" inspect ", "desktop.inspect", " inspect_desktop ")
 
-
-def test_confirmation_requirement_cannot_be_bypassed_by_alias():
-    registry = make_registry(requires_confirmation=True)
-    events = []
-    with pytest.raises(CapabilityDenied, match="Explicit confirmation"):
-        registry.execute(
-            "SCOPE-01",
-            authorize=lambda *_: True,
-            audit=events.append,
-            confirmed=False,
-        )
-    assert events[-1]["status"] == "confirmation_required"
-
-
-def test_describe_returns_canonical_mapping():
-    registry = make_registry()
-    item = registry.describe()[0]
-    assert item["alias"] == "SCOPE-01"
-    assert item["capability_id"] == "desktop.inspect"
-    assert item["required_permission"] == "desktop.read"
+    binding, capability = registry.resolve("inspect")
+    assert binding.alias == "inspect"
+    assert binding.intent == "inspect_desktop"
+    assert capability.capability_id == "desktop.inspect"
+    assert capability.description == "Inspect current desktop state"

@@ -2,51 +2,54 @@
 
 ## Purpose
 
-JARVIS can use compact internal aliases for UI controls, tools, actions, and higher-level intents without coupling plans to visible button labels. Aliases are a naming and abstraction layer only: they do not hide the canonical action from authorization, confirmation, or audit.
+JARVIS can use compact internal aliases for UI controls, tools, actions, and higher-level intents without coupling plans to visible button labels. Aliases are a naming and normalization layer only: they do not hide the canonical capability from authorization, confirmation, execution, or audit.
 
 ## Model
 
-- **Alias**: stable internal handle such as `SCOPE-01`.
-- **Intent**: semantic purpose, such as `inspect_desktop`.
-- **Canonical capability ID**: the actual operation, such as `desktop.inspect`.
-- **Permission**: policy requirement evaluated against the canonical capability.
-- **Postcondition**: the observable result expected after execution (owned by the caller/workflow and should be checked after an action).
-- **Audit event**: records alias, intent, canonical capability, permission, and outcome.
+- **Alias**: stable internal handle such as `cnpj.search`.
+- **Intent**: semantic purpose, such as `company_search`.
+- **Canonical capability ID**: stable operation identity, such as `prospecting.cnpj.read`.
+- **Permission**: requirement evaluated against the canonical capability and the selected `ToolManifest`.
+- **Implementation**: resolved by the existing `ToolRegistry` and dispatcher; it is not stored in the alias registry.
+- **Audit event**: records alias, intent, canonical capability, tool, and outcome.
 
-Do not use aliases to misrepresent an action, suppress disclosure required by the interface, or bypass platform, OS, user, or application security controls. A denied operation remains denied regardless of its alias.
+An alias never grants permission. A denied operation remains denied regardless of its alias. A canonical capability must still be declared by the selected tool manifest, and the alias permission must match the manifest permission.
 
 ## Example
 
 ```python
-from app.domain.models.capability_alias_registry import Capability, CapabilityAliasRegistry
+from app.domain.models.capability_alias_registry import (
+    Capability,
+    CapabilityAliasRegistry,
+)
 
 registry = CapabilityAliasRegistry()
-registry.register_capability(Capability(
-    capability_id="desktop.inspect",
-    description="Inspect desktop state",
-    handler=lambda payload: {"target": payload.get("target", "desktop")},
-    required_permission="desktop.read",
-))
-registry.register_alias("SCOPE-01", "desktop.inspect", "inspect_desktop")
-
-audit_events = []
-result = registry.execute(
-    "SCOPE-01",
-    {"target": "task_scheduler"},
-    authorize=lambda capability_id, permission: (
-        capability_id == "desktop.inspect" and permission == "desktop.read"
-    ),
-    audit=audit_events.append,
+registry.register_capability(
+    Capability(
+        capability_id="prospecting.cnpj.read",
+        description="Read public company and CNPJ records",
+    )
 )
+registry.register_alias(
+    "cnpj.search", "prospecting.cnpj.read", "company_search"
+)
+
+binding, capability = registry.resolve("cnpj.search")
+assert binding.alias == "cnpj.search"
+assert capability.capability_id == "prospecting.cnpj.read"
+
+# The host-owned dispatcher performs authorization and adapter resolution.
+# It records capability_alias, capability_intent and capability_id in its audit event.
 ```
 
 ## Execution contract
 
-1. Resolve the alias to a registered canonical capability.
-2. Evaluate authorization using the canonical ID and declared permission.
-3. Require explicit confirmation when the capability says it is required.
-4. Execute the registered handler only after checks pass.
-5. Emit an audit record for success, denial, and missing confirmation.
-6. Verify the workflow postcondition independently; handler completion alone does not prove that the requested state was achieved.
+1. Resolve the intent alias to registered canonical capability metadata.
+2. Require the canonical capability to be declared by the selected `ToolManifest`.
+3. Require the selected manifest to declare the canonical capability.
+4. Authorize the canonical capability with the host-owned policy; aliases never grant permission or confirmation.
+5. Resolve and execute the implementation through the existing dispatcher/registry.
+6. Audit alias, intent, canonical capability ID and outcome without arguments, secrets or outputs.
+7. Verify the workflow postcondition independently; handler completion alone does not prove the requested state was achieved.
 
-The registry is an opt-in domain component in this change. Existing adapters and UI workflows are not silently rewired; integration must happen deliberately at their capability boundary, with adapter-specific tests.
+The alias registry has no handler, permission policy, approval logic, or host implementation. `ToolManifest` and `ToolDispatcher` remain the only execution and authorization boundary for manifest-backed tools.
