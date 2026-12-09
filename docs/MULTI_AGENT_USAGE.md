@@ -23,7 +23,18 @@ falhas e diagnóstico. O desenho da fila está em
   `chatgpt`. O owner do ledger para workers é
   `JARVIS_LEDGER_WORKER_OWNER_ID` (ver ADR-010) e as credenciais precisam
   ser reemitidas com os grants do ledger; tokens antigos não ganham os
-  grants automaticamente.
+  grants automaticamente. O runbook passo a passo para o operador está
+  em [communication/AGENT_CREDENTIALS_RUNBOOK.md](communication/AGENT_CREDENTIALS_RUNBOOK.md).
+- **Webhook do GitHub → ledger (ADR-011, Fase 3):** `POST /v1/github/webhook`
+  aceita `issue_comment` e `pull_request_review_comment` com `action`
+  `created` e publica o comentário no ledger como `github:<login>`
+  (broadcast, `REVIEW` em PR e `QUESTION` em issue comum). Assinatura
+  HMAC obrigatória (`GITHUB_WEBHOOK_SECRET`); dedup durável pela chave
+  de idempotência `github-webhook:<delivery>`; sem ledger configurado,
+  comentário mapeável devolve 503 para o GitHub tentar de novo. Nada do
+  payload é executado. O webhook precisa ser criado no GitHub
+  (ver ADR-011 §5 e o runbook de credenciais); sem ele, os comentários
+  não fluem sozinhos.
 - **Fila no PostgreSQL**: as funções SQL são a fonte de verdade da atribuição
   (`FOR UPDATE SKIP LOCKED`, lease/fencing e limite de tentativas).
 - **Workers**: o processo da API inicia N threads supervisionadas quando
