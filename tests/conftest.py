@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """Pytest configuration and fixtures"""
 
+import os
+import re
 import sys
 from unittest.mock import MagicMock
 
@@ -71,6 +73,60 @@ def _ambiente_sem_chaves_de_api(monkeypatch):
         "MISTRAL_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
     ):
         monkeypatch.delenv(var, raising=False)
+
+
+_BRACKETED_IPV6_RE = re.compile(r"^\[([0-9A-Fa-f:]+)\](?::(\d+))?$")
+
+
+def _normalizar_no_proxy(valor):
+    """Reescreve entradas IPv6 entre colchetes para a forma nua.
+
+    O httpx 0.28.1 não aceita ``[::1]`` em NO_PROXY/no_proxy:
+    ``get_environment_proxies()`` gera mounts inválidos (``all://*[::1]``) e a
+    construção de qualquer ``httpx.Client()``/``AsyncClient()`` explode com
+    ``InvalidURL: Invalid port: ':1]'`` antes de qualquer requisição
+    (encode/httpx#3221). O sandbox exporta NO_PROXY com ``[::1]`` etc., o que
+    quebra os testes que constroem clientes httpx. A normalização mantém as
+    demais entradas e o proxy intactos; só remove os colchetes das entradas
+    IPv6 (dedup preservando a ordem).
+    """
+    entradas = []
+    for entrada in valor.split(","):
+        entrada = entrada.strip()
+        if not entrada:
+            continue
+        m = _BRACKETED_IPV6_RE.match(entrada)
+        if m and ":" in m.group(1):
+            entrada = m.group(1) + (f":{m.group(2)}" if m.group(2) else "")
+        if entrada not in entradas:
+            entradas.append(entrada)
+    return ",".join(entradas)
+
+
+def _normalizar_variaveis_no_proxy():
+    for var in ("NO_PROXY", "no_proxy"):
+        valor = os.environ.get(var)
+        if valor:
+            os.environ[var] = _normalizar_no_proxy(valor)
+
+
+# Normaliza no import: protege construções de clientes httpx em tempo de
+# importação/coleta, antes das fixtures rodarem.
+_normalizar_variaveis_no_proxy()
+
+
+@pytest.fixture(autouse=True)
+def _no_proxy_sem_colchetes(monkeypatch):
+    """Normaliza NO_PROXY/no_proxy antes de cada teste.
+
+    Garante que testes que alterem o ambiente, ou que rodem depois de um
+    teardown que restaure o valor original, também vejam a forma nua que o
+    httpx aceita (ver ``_normalizar_no_proxy``).
+    """
+    for var in ("NO_PROXY", "no_proxy"):
+        valor = os.environ.get(var)
+        if valor:
+            monkeypatch.setenv(var, _normalizar_no_proxy(valor))
 
 
 @pytest.fixture

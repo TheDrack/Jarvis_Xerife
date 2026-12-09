@@ -28,7 +28,12 @@ How to run locally
        sudo -u postgres psql -v ON_ERROR_STOP=1 <<'SQL'
        CREATE ROLE anon NOLOGIN;
        CREATE ROLE authenticated NOLOGIN;
-       CREATE ROLE service_role NOLOGIN;
+       -- BYPASSRLS mirrors Supabase: the production service_role bypasses
+       -- RLS by design, so the column grants + trigger govern it. Without
+       -- it, RLS default-deny silently blocks the service_role supersede
+       -- transition on the ledger (0 rows affected) and the immutability
+       -- E2E test fails.
+       CREATE ROLE service_role NOLOGIN BYPASSRLS;
        CREATE ROLE jarvis_test LOGIN PASSWORD 'jarvis_test_local' IN ROLE service_role;
        CREATE DATABASE jarvis_test OWNER jarvis_test;
        SQL
