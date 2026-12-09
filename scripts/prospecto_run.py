@@ -20,22 +20,23 @@ from __future__ import annotations
 
 import argparse
 import os
+import sqlite3
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from app.adapters.infrastructure.prospecting import (
+from app.adapters.infrastructure.prospecting import (  # noqa: E402
     CnpjOpenDataAdapter,
     CnpjOpenDataFiles,
     CnpjStoreProvider,
     CompositeDiscoveryProvider,
     ExternalLeadsAdapter,
 )
-from app.application.prospecting import (
+from app.application.prospecting import (  # noqa: E402
     CampaignDefinition,
     build_snapshot,
     diff_snapshots,
@@ -46,7 +47,17 @@ from app.application.prospecting import (
     save_snapshot,
     write_run_outputs,
 )
-from app.domain.prospecting.filters import describe_catalog, load_filter_catalog
+from app.application.prospecting.contact_enrichment import (  # noqa: E402
+    enrich_campaign_csv,
+    resolve_outreach_database,
+)
+from app.application.prospecting.review_sample import (  # noqa: E402
+    generate_review_sample,  # noqa: E402
+)
+from app.domain.prospecting.filters import (  # noqa: E402
+    describe_catalog,
+    load_filter_catalog,
+)
 
 DEFAULT_FILES = {
     "establishments": "Estabelecimentos0.csv",
@@ -125,6 +136,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="label for the external lead source (optional)",
     )
     parser.add_argument("--now", help="ISO-8601 reference time for a reproducible run")
+    parser.add_argument("--enrich-contacts", action="store_true", help="create a separate contacts CSV (requires --store)")
+    parser.add_argument("--outreach-db", help="SQLite do-not-contact database for enrichment")
+    parser.add_argument("--review-sample", action="store_true", help="create a stratified human-review sample")
+    parser.add_argument("--review-sample-size", type=int, default=20)
+    parser.add_argument("--review-per-city", type=int, default=5)
     return parser
 
 
@@ -168,6 +184,15 @@ def main(argv: list[str] | None = None) -> int:
     if not args.campaign:
         print("erro: informe --campaign (ou use --list-presets)", file=sys.stderr)
         return 2
+    if args.review_sample and not args.enrich_contacts:
+        print("erro: --review-sample exige --enrich-contacts", file=sys.stderr)
+        return 2
+    if args.enrich_contacts and not args.store:
+        print("erro: --enrich-contacts exige --store (DuckDB)", file=sys.stderr)
+        return 2
+    if args.outreach_db and not args.enrich_contacts:
+        print("erro: --outreach-db exige --enrich-contacts", file=sys.stderr)
+        return 2
 
     if args.geocoding_db and not args.geocode:
         print("erro: --geocoding-db exige --geocode", file=sys.stderr)
@@ -188,7 +213,7 @@ def main(argv: list[str] | None = None) -> int:
             }
         )
 
-    now = datetime.fromisoformat(args.now).astimezone(timezone.utc) if args.now else None
+    now = datetime.fromisoformat(args.now).astimezone(UTC) if args.now else None
 
     if args.store:
         registry = CnpjStoreProvider(Path(args.store))
@@ -270,6 +295,37 @@ def main(argv: list[str] | None = None) -> int:
         print(f"nota: {note}")
     print(f"csv: {csv_path}")
     print(f"manifesto: {manifest_path}")
+
+    if args.enrich_contacts:
+        try:
+            suppression_db = resolve_outreach_database(args.outreach_db)
+            contact_path = csv_path.with_name(f"{csv_path.stem}-contatos.csv")
+            contact_report = enrich_campaign_csv(
+                csv_path, args.store, contact_path, outreach_db=suppression_db,
+            )
+        except (FileNotFoundError, FileExistsError, ValueError, sqlite3.Error) as error:
+            print(f"erro no enriquecimento: {error}", file=sys.stderr)
+            return 2
+        print(f"contatos: {contact_report.output_path}")
+        print(
+            f"contatos utilizáveis: telefone={contact_report.with_phone} "
+            f"| email={contact_report.with_email} "
+            f"| banco de não contato consultado={'sim' if contact_report.outreach_db_checked else 'não'}"
+        )
+        if args.review_sample:
+            review_path = csv_path.with_name(f"{csv_path.stem}-revisao-humana.csv")
+            review_manifest = csv_path.with_name(f"{csv_path.stem}-revisao-humana.json")
+            try:
+                review_report = generate_review_sample(
+                    contact_path, review_path, review_manifest,
+                    sample_size=args.review_sample_size,
+                    per_city=args.review_per_city,
+                )
+            except (OSError, ValueError) as error:
+                print(f"erro na amostra de revisão: {error}", file=sys.stderr)
+                return 2
+            print(f"amostra para revisão humana: {review_report.output_csv}")
+            print(f"manifesto da revisão: {review_report.manifest_json}")
 
     if not args.no_history:
         history_dir = Path(args.history) if args.history else Path(args.out) / "history"
