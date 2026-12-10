@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+from datetime import timezone
 from typing import Any
 
 from app.application.ports.intelligence_history_repository import (
@@ -14,6 +15,8 @@ from app.domain.intelligence.contracts import (
     IntelligenceEvent,
     IntelligenceObservation,
     IntelligenceReport,
+    SourceObservationReference,
+    semantic_observation_hash,
 )
 
 
@@ -99,6 +102,74 @@ class SupabaseIntelligenceHistoryAdapter(IntelligenceHistoryRepository):
             OBSERVATION_CONFLICT_COLUMNS,
         )
 
+    def get_observation(
+        self, reference: SourceObservationReference
+    ) -> IntelligenceObservation | None:
+        """Return the exact observation snapshot for a natural-key reference.
+
+        Queries the ADR-004 unique key (source_id, entity_type, entity_id,
+        observed_at, content_hash). Returns None when no row matches. Raises
+        IntelligenceHistoryPersistenceError when a matching row is
+        incompatible with the reference, so a reference never silently
+        resolves to different evidence.
+        """
+        if not isinstance(reference, SourceObservationReference):
+            raise TypeError("reference must be a SourceObservationReference")
+        try:
+            # No limit: the natural key is unique, so at most one row can
+            # match; a larger result would mean the constraint is broken and
+            # must be reported, not silently truncated.
+            response = (
+                self._client.table(OBSERVATION_TABLE)
+                .select(
+                    "payload,source_id,entity_type,entity_id,observed_at,content_hash"
+                )
+                .eq("source_id", reference.source_id)
+                .eq("entity_type", reference.entity_type)
+                .eq("entity_id", reference.entity_id)
+                .eq("observed_at", reference.observed_at.isoformat())
+                .eq("content_hash", reference.content_hash)
+                .execute()
+            )
+        except Exception:
+            raise IntelligenceHistoryPersistenceError(
+                "observation lookup failed"
+            ) from None
+        if getattr(response, "error", None) is not None:
+            raise IntelligenceHistoryPersistenceError(
+                "observation lookup returned an error"
+            )
+        rows = getattr(response, "data", None) or []
+        if not rows:
+            return None
+        if len(rows) > 1:
+            raise IntelligenceHistoryPersistenceError(
+                "observation lookup returned multiple rows for a unique reference"
+            )
+        row = rows[0]
+        if not isinstance(row, dict) or not isinstance(row.get("payload"), dict):
+            raise IntelligenceHistoryPersistenceError(
+                "stored observation payload is missing or invalid"
+            )
+        try:
+            observation = IntelligenceObservation.model_validate(row["payload"])
+        except Exception:
+            raise IntelligenceHistoryPersistenceError(
+                "stored observation payload is invalid"
+            ) from None
+        if (
+            observation.source_id != reference.source_id
+            or observation.entity_type != reference.entity_type
+            or observation.entity_id != reference.entity_id
+            or observation.observed_at.astimezone(timezone.utc)
+            != reference.observed_at
+            or semantic_observation_hash(observation) != reference.content_hash
+        ):
+            raise IntelligenceHistoryPersistenceError(
+                "stored observation is incompatible with the reference"
+            )
+        return observation
+
     def _upsert_batches(
         self,
         table_name: str,
@@ -153,12 +224,6 @@ class SupabaseIntelligenceHistoryAdapter(IntelligenceHistoryRepository):
         cls, observation: IntelligenceObservation
     ) -> dict[str, Any]:
         payload = observation.model_dump(mode="json")
-        semantic_payload = copy.deepcopy(payload)
-        evidence_items = semantic_payload.get("evidence", [])
-        if isinstance(evidence_items, list):
-            for evidence in evidence_items:
-                if isinstance(evidence, dict):
-                    evidence.pop("collected_at", None)
 
         return {
             "source_id": observation.source_id,
@@ -166,7 +231,7 @@ class SupabaseIntelligenceHistoryAdapter(IntelligenceHistoryRepository):
             "entity_type": observation.entity_type,
             "entity_id": observation.entity_id,
             "observed_at": payload["observed_at"],
-            "content_hash": cls._content_hash(semantic_payload),
+            "content_hash": semantic_observation_hash(observation),
             "payload": payload,
         }
 
