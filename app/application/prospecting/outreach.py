@@ -248,6 +248,21 @@ class SQLiteOutreachStore:
             status=PlanStatus(row["status"]), created_at=row["created_at"],
         )
 
+    def count_plans_created_since(self, campaign_id: str, since: str) -> int:
+        """How many plans a campaign created at or after an ISO timestamp.
+
+        The autonomous seller uses it to enforce the daily ceiling: a run
+        may only create up to ``daily_limit`` new plans per campaign per day.
+        ``created_at`` is stored as an ISO timestamp with timezone, so the
+        string comparison holds for values in the same format.
+        """
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT COUNT(*) FROM outreach_plans WHERE campaign_id=? AND created_at>=?",
+                (campaign_id, since),
+            ).fetchone()
+        return int(row[0])
+
     def list_events(self, plan_id: str) -> list[dict[str, Any]]:
         with self._connect() as db:
             rows = db.execute(
