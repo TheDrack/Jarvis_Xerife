@@ -405,3 +405,34 @@ Esses findings não foram corrigidos nesta execução; devem receber testes de r
 - **Não tocado nesta branch:** PR #876 (precisa de refresh próprio após o merge desta, conforme a PR #896); `report_final.json`; `.github/workflows/jarvis-pr-validation.yml`; deploy/Render/produção; Docker (sem Docker no ambiente); Rota B.
 - Merge da main `ffe50403` (PR #906) nesta branch: a correção do conftest (e o BYPASSRLS nos E2E) agora está incluída, então os 8 falhos pré-existentes citados acima deixam de existir neste branch. Seção realocada para o fim de `docs/STATUS.md` porque a PR #906 inseriu sua entrada no mesmo ponto do arquivo (conflito de merge); conteúdo preservado integralmente, sem outra alteração.
 
+
+
+## Revalidação C1 — 2026-12-09 18:54 BRT
+
+### Reconstrução GitHub e CI
+- Branch de trabalho documental criada a partir de `main`: `docs/c1-roadmap-revalidation-20261209`. O commit mais recente observado antes da criação era `bdef556967f88dd1fca4e92fbc5e0683ec5ebdb4` (`docs: update generated module map`, 2026-12-09 18:18 UTC); os commits imediatamente anteriores incluem os merges #908 e #907.
+- PRs #907 (ADR-006 R4/R5), #908 (Prospecto Termux), #906 (NO_PROXY/BYPASSRLS), #905/#902 (ledger) e #901/#899 foram encontradas fechadas/mescladas no histórico recente. A única PR aberta retornada pela listagem recente foi #876. Não há PR aberta de C1/World Model nem branch com nome world-model encontrada na busca de branches.
+- PR #876 permanece aberta, antiga e fora do escopo C1: contém implementação do daemon/ADR-006 misturada com R1/C1/C2; comentários registram divergência e bloqueio de sequência, sem atualização verificável para a main atual. Reviews Codex antigas são COMMENTED e ancoradas em SHAs antigos; threads antigas retornadas estão resolvidas. Graphify review não foi executável por cota mensal 15/15 (reset 2027-01-01 UTC). Não mesclar nem reabrir essa unidade neste ciclo.
+- Para o SHA `bdef556967f88dd1fca4e92fbc5e0683ec5ebdb4`, a consulta de workflow runs de evento `push` retornou lista vazia e o combined commit status retornou zero statuses. Isso não comprova CI verde. Runs consultados para os commits de merge #907 e #908 também não retornaram runs. A proteção de branch não pôde ser verificada por API nesta execução; o histórico da issue #682 registra `protected=false` e rulesets vazios em auditoria anterior, portanto não presumir gates/reviews obrigatórios nem usar isso como autorização para bypass.
+- A revisão automatizada Graphify da PR #876 está `not_reviewed` por limite de cota. Não foi emitida review formal nova. Nenhuma PR foi mesclada nesta execução.
+
+### ADR-007 e estado real do World Model
+- ADR-007 está **Accepted**: PR #890 foi mesclada em 2026-12-06 e registra aprovação explícita dos oito critérios da seção 11. A aceitação não autoriza migrations/DDL, grants, segredos, flags, gravações ou deploy em produção.
+- Graphify está disponível, mas indexado em `c59002c969a0ab927f46d206802496f14cc28677`, build `74d0750f-3342-4196-bee1-0667bfdb942d`, 16.500 nós e 38.364 arestas, indexado em 2026-12-09T15:18:45Z. O índice está atrás dos commits posteriores de main; usar como mapa de navegação, não como prova do código no HEAD atual. A busca semântica localizou WorldModelProjector, SourceScopePolicy, contratos de repositório e testes, mas não substitui inspeção do HEAD.
+- No snapshot indexado, os contratos de domínio de projeção, escopo e repositório têm testes, mas o caminho operacional do worker existente ainda não injeta WorldModelRepository/WorldModelProjector; não foi demonstrado adapter PostgreSQL operacional nem caller de aplicação. `WorldModelSnapshotRecord` ainda carrega `source_snapshot: IntelligenceObservation` integral, ponto a reconciliar com a exigência ADR-007 de referenciar snapshots ADR-004 sem duplicar payload bruto.
+- Critérios C1 comprovados apenas parcialmente por contratos de domínio: IDs provider-specific separados, aliases/callsigns reutilizados não fundem entidades, compartilhamento exige namespace explicitamente allowlisted, chave/versionamento do projetor muda a idempotência, política de escopo possui quarentena para ausência de policy e contexto confiável server-issued. Isso não comprova persistência/replay operacional.
+- Permanecem sem evidência runtime verificável nesta execução: replay idempotente PostgreSQL, reconstrução integral, observações atrasadas sem regressão, claims contraditórios preservados sem overwrite, falha parcial/atomicidade, isolamento real de escopo no adapter, versão do projetor persistida/reconstruível, fail-closed por grants insuficientes e integração no worker existente.
+
+### Workers e fila
+- Nenhuma consulta autenticada atual ao Supabase foi realizada nesta execução. Estado de workers, heartbeats, leases e fila: **UNVERIFIED**. Não delegar tarefas. O último snapshot operacional anterior no STATUS.md não deve ser tratado como estado atual.
+
+### Estado consolidado e próxima unidade
+- Estado C1: **RUNNING** no nível de desenvolvimento de contratos; **não operacional/aceitação pendente** no nível de integração. ADR-007 não bloqueia mais decisões arquiteturais por aprovação, mas seus limites de produção continuam vigentes.
+- Próxima unidade principal: testes primeiro para ajustar o contrato World Model para referenciar o snapshot ADR-004 existente (sem copiar o payload), cobrindo identidade da referência, integridade/hash, escopo, replay, reprojeção e reconstrução; depois implementar apenas a mudança de domínio/adapter descartável necessária. Não iniciar migration remota, grant, DDL ou worker/deploy de produção.
+- Não foi criado trabalho de código nesta execução porque o índice Graphify está defasado em relação ao HEAD e a leitura completa do diff/arquivos e dos testes atuais no SHA de main não foi concluída. A branch atual contém somente a atualização deste checkpoint; aguardar CI e review antes de qualquer merge.
+
+
+### Checkpoint desta atualização documental
+- PR #909: https://github.com/TheDrack/Jarvis_Xerife/pull/909
+- Head registrado no momento da abertura: `3ddb1696a619569c3db0aab5deb47306662fb1f7`; branch `docs/c1-roadmap-revalidation-20261209`; base `main @ bdef556967f88dd1fca4e92fbc5e0683ec5ebdb4`.
+- Na primeira consulta pós-abertura, workflow runs de evento pull_request e combined statuses retornaram vazios; nenhuma review ou thread foi registrada. PR snapshot inicial reportou mergeable=false (estado transitório/sem confirmação de mergeabilidade). Estado: WAITING_CI; não mesclar.
