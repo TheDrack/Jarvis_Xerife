@@ -84,3 +84,13 @@ def test_catalog_file_can_be_described_for_the_cli(tmp_path):
     assert "obras: Obras" in description
     assert "SC" in description
     assert "todo o estado" in description
+
+
+def test_construction_preset_excludes_mei_and_requires_defined_size():
+    catalog = load_filter_catalog(OUR_CATALOG)
+    preset = catalog.get("construcao-grande-florianopolis")
+
+    # Nivel 2 (Profissional) sells companies, not MEI/individual providers:
+    # only a defined porte (ME 01, EPP 03, demais 05) and no MEI.
+    assert preset.query.company_sizes == ("01", "03", "05")
+    assert preset.query.exclude_mei is True
