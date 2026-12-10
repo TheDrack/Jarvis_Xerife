@@ -4,7 +4,11 @@ from hashlib import sha256
 import pytest
 from pydantic import ValidationError
 
-from app.domain.intelligence.contracts import IntelligenceEvidence, IntelligenceObservation
+from app.domain.intelligence.contracts import (
+    IntelligenceEvidence,
+    IntelligenceObservation,
+    SourceObservationReference,
+)
 from app.domain.intelligence.source_scope_policy import (
     ScopeClass,
     ScopeDecisionReason,
@@ -155,7 +159,12 @@ def view_for(write, *, record_id="snapshot-01", projection_id="projection-01"):
     )
 
 
-def test_canonical_hash_excludes_observation_and_collection_times():
+def test_canonical_hash_preserves_observed_at_and_excludes_collection_time():
+    """C1: the semantic hash is the ADR-004 content_hash.
+
+    Observations from different times remain distinct (observed_at is part
+    of the hash); only the volatile evidence collected_at is excluded.
+    """
     first = observation(observed_at=NOW)
     later = observation(observed_at=NOW + timedelta(minutes=5))
     evidence = first.evidence[0].model_copy(
@@ -163,7 +172,7 @@ def test_canonical_hash_excludes_observation_and_collection_times():
     )
     recollected = first.model_copy(update={"evidence": (evidence,)})
 
-    assert canonical_observation_hash(first) == canonical_observation_hash(later)
+    assert canonical_observation_hash(first) != canonical_observation_hash(later)
     assert canonical_observation_hash(first) == canonical_observation_hash(recollected)
 
 
@@ -334,7 +343,9 @@ def test_snapshot_record_rejects_scope_or_source_decision_mismatch():
         WorldModelSnapshotRecord(
             record_id="snapshot-01",
             scope=ScopeReference(scope_class=ScopeClass.USER, scope_id="other_scope"),
-            source_snapshot=write.source_snapshot,
+            source_reference=SourceObservationReference.from_observation(
+                write.source_snapshot
+            ),
             scope_decision=write.scope_decision,
             idempotency_key=write.idempotency_key,
             content_hash=write.source_snapshot_hash,
@@ -583,7 +594,7 @@ def test_promotion_result_version_conflict_reports_current_version():
 
 
 
-def test_reprojection_can_use_a_new_policy_allowlist_without_mutating_source_snapshot():
+def test_reprojection_can_use_a_new_policy_allowlist_without_mutating_source_reference():
     snapshot = observation()
     original_decision = decision(policy_version="v1")
     write = write_for(snapshot=snapshot, scope_decision=original_decision)

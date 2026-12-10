@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime, timezone
 from math import isfinite
 from typing import Any, Optional
@@ -86,6 +88,74 @@ class IntelligenceObservation(BaseModel):
             if isinstance(item, float) and not isfinite(item):
                 raise ValueError("observation numeric attributes must be finite")
         return value
+
+
+def semantic_observation_hash(observation: IntelligenceObservation) -> str:
+    """Canonical semantic hash of one observation (ADR-004).
+
+    Preserves observed_at (observations from different times remain distinct)
+    and excludes only the volatile evidence collected_at. This is the single
+    definition of the observation content_hash: the ADR-004 history adapter,
+    the Desktop history adapter and the World Model must all use it, so a
+    projection references exactly the stored snapshot row.
+    """
+    if not isinstance(observation, IntelligenceObservation):
+        raise TypeError("observation must be an IntelligenceObservation")
+    semantic = observation.model_dump(mode="json")
+    evidence = semantic.get("evidence")
+    if isinstance(evidence, list):
+        semantic["evidence"] = [
+            {key: value for key, value in item.items() if key != "collected_at"}
+            if isinstance(item, dict)
+            else item
+            for item in evidence
+        ]
+    encoded = json.dumps(
+        semantic,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+class SourceObservationReference(BaseModel):
+    """Natural-key reference to one ADR-004 observation snapshot row.
+
+    Identifies exactly one row of intelligence_observation_snapshots by its
+    unique key (source_id, entity_type, entity_id, observed_at, content_hash).
+    Carries no payload: the row itself is the evidence. A World Model record
+    holds this reference instead of duplicating the observation (ADR-007).
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source_id: str = Field(min_length=1, max_length=100)
+    entity_type: str = Field(min_length=1, max_length=80)
+    entity_id: str = Field(min_length=1, max_length=160)
+    observed_at: datetime
+    content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @field_validator("observed_at")
+    @classmethod
+    def validate_observed_at(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("reference observed_at must be timezone-aware")
+        return value.astimezone(timezone.utc)
+
+    @classmethod
+    def from_observation(
+        cls, observation: IntelligenceObservation
+    ) -> "SourceObservationReference":
+        """Build the reference for an observation, hashing its semantic content."""
+        return cls(
+            source_id=observation.source_id,
+            entity_type=observation.entity_type,
+            entity_id=observation.entity_id,
+            observed_at=observation.observed_at,
+            content_hash=semantic_observation_hash(observation),
+        )
 
 
 class IntelligenceBatch(BaseModel):
