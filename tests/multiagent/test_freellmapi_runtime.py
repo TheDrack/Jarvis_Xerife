@@ -94,6 +94,7 @@ def test_chat_maps_http_error_without_leaking_response_body():
 
 def test_from_env_requires_explicit_api_key(monkeypatch):
     monkeypatch.delenv("FREELLMAPI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.delenv("VENICE_API_KEY", raising=False)
     with pytest.raises(FreeLLMAPIError, match="FREELLMAPI_API_KEY|GROQ_API_KEY|VENICE_API_KEY"):
@@ -389,3 +390,92 @@ def test_registered_android_app_handler_uses_provider_neutral_local_runtime():
     assert isinstance(handler.runtime, AndroidAppLLMRuntimeAdapter)
     assert handler.runtime.provider_id == "android_app:claude"
     assert handler.engine == "android_app:claude"
+
+
+def _clear_provider_env(monkeypatch):
+    for name in (
+        "JARVIS_AGENT_MODEL_PROVIDER",
+        "FREELLMAPI_PROVIDER",
+        "FREELLMAPI_API_KEY",
+        "FREELLMAPI_BASE_URL",
+        "FREELLMAPI_MODEL",
+        "GEMINI_API_KEY",
+        "GROQ_API_KEY",
+        "VENICE_API_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_configured_provider_id_detects_gemini_key(monkeypatch):
+    _clear_provider_env(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+    assert configured_provider_id() == "gemini"
+
+
+def test_configured_provider_id_prefers_groq_over_gemini_key(monkeypatch):
+    _clear_provider_env(monkeypatch)
+    monkeypatch.setenv("GROQ_API_KEY", "groq-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+    assert configured_provider_id() == "groq"
+
+
+def test_from_env_uses_gemini_key_when_gateway_key_absent(monkeypatch):
+    _clear_provider_env(monkeypatch)
+    monkeypatch.setenv("FREELLMAPI_PROVIDER", "gemini")
+    monkeypatch.setenv(
+        "FREELLMAPI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"
+    )
+    monkeypatch.setenv("FREELLMAPI_MODEL", "gemini-2.5-flash")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-test-key")
+
+    client = FreeLLMAPIClient.from_env()
+
+    assert client.api_key == "gemini-test-key"
+    assert client.base_url == "https://generativelanguage.googleapis.com/v1beta/openai"
+    assert client.model == "gemini-2.5-flash"
+
+
+def test_from_env_uses_per_agent_gemini_key(monkeypatch):
+    _clear_provider_env(monkeypatch)
+    monkeypatch.setenv("JARVIS_AGENT_MODEL_PROVIDER_MINI_1", "gemini")
+    monkeypatch.setenv(
+        "FREELLMAPI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"
+    )
+    monkeypatch.setenv("FREELLMAPI_MODEL", "gemini-2.5-flash")
+    monkeypatch.setenv("GEMINI_API_KEY_MINI_1", "agent-gemini-key")
+
+    client = FreeLLMAPIClient.from_env(agent_id="mini-1")
+
+    assert client.api_key == "agent-gemini-key"
+    assert client.model == "gemini-2.5-flash"
+
+
+def test_from_env_prefers_gateway_key_over_gemini_key(monkeypatch):
+    _clear_provider_env(monkeypatch)
+    monkeypatch.setenv("FREELLMAPI_PROVIDER", "gemini")
+    monkeypatch.setenv(
+        "FREELLMAPI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"
+    )
+    monkeypatch.setenv("FREELLMAPI_MODEL", "gemini-2.5-flash")
+    monkeypatch.setenv("FREELLMAPI_API_KEY", "gateway-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+
+    client = FreeLLMAPIClient.from_env()
+
+    assert client.api_key == "gateway-key"
+
+
+def test_from_env_gemini_still_requires_base_url_and_explicit_model(monkeypatch):
+    _clear_provider_env(monkeypatch)
+    monkeypatch.setenv("FREELLMAPI_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+
+    with pytest.raises(FreeLLMAPIError, match="requires FREELLMAPI_API_KEY"):
+        FreeLLMAPIClient.from_env()
+
+    monkeypatch.setenv(
+        "FREELLMAPI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"
+    )
+    monkeypatch.setenv("FREELLMAPI_MODEL", "auto")
+    with pytest.raises(FreeLLMAPIError, match="requires FREELLMAPI_API_KEY"):
+        FreeLLMAPIClient.from_env()
