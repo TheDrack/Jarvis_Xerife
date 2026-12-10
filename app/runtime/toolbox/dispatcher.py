@@ -12,6 +12,7 @@ import threading
 import time
 from collections import deque
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
 from jsonschema import Draft202012Validator, ValidationError
@@ -69,6 +70,7 @@ class ToolDispatcher:
         authorizer: Any = None,
         event_sink: Optional[Callable[[ToolExecutionEvent], None]] = None,
         capability_alias_registry: CapabilityAliasRegistry | None = None,
+        gateway: Any = None,
         max_idempotency_entries: int = 10000,
     ) -> None:
         self.registry = registry
@@ -80,6 +82,11 @@ class ToolDispatcher:
         self._authorizer = authorizer
         self._event_sink = event_sink
         self._capability_alias_registry = capability_alias_registry
+        # Fail-closed tool gateway (OpenBot P0, slice 2). None means no
+        # gateway is attached and dispatch keeps its current behaviour.
+        # A gateway is duck-typed: it needs an evaluate(tool_id, *,
+        # effect=...) method returning a verdict with .allowed/.reason.
+        self._gateway = gateway
         self._max_idempotency_entries = max(1, int(max_idempotency_entries))
         self._lock = threading.RLock()
         self._inflight: dict[tuple[str, str, str, str, str, str], str] = {}
@@ -214,6 +221,41 @@ class ToolDispatcher:
                     "A requisição precisa indicar uma capability declarada no manifesto.",
                 ),
             )
+        # Fail-closed tool gateway (OpenBot P0, slice 2): when a gateway is
+        # attached, it decides before any handler runs. A dispatcher without
+        # an attached gateway keeps its current behaviour; a gateway with no
+        # policy denies every call. Any evaluation failure also denies.
+        # Lazy import: app.multiagent.__init__ is heavy and must not be
+        # pulled in by the toolbox at module import time. The import itself
+        # is inside the fail-closed try: if the gateway module cannot be
+        # loaded, the call is denied instead of proceeding ungated.
+        if self._gateway is not None:
+            try:
+                from app.multiagent.tool_gateway import evaluate_gateway_for_dispatch
+
+                gateway_decision = evaluate_gateway_for_dispatch(
+                    self._gateway, envelope.tool_id, risk_level=manifest.risk_level
+                )
+            except Exception as exc:  # noqa: BLE001 - fail closed on any gateway fault
+                gateway_decision = SimpleNamespace(
+                    allowed=False,
+                    reason="evaluation_error",
+                    detail=f"gateway unavailable: {exc}",
+                )
+            if not gateway_decision.allowed:
+                return finish(
+                    envelope,
+                    manifest,
+                    started,
+                    started_at,
+                    self._failure(
+                        envelope,
+                        "rejected",
+                        "gateway_denied",
+                        f"Tool gateway denied {envelope.tool_id}: "
+                        f"{gateway_decision.reason} ({gateway_decision.detail})",
+                    ),
+                )
         if not manifest.enabled:
             return finish(
                 envelope,
