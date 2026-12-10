@@ -96,13 +96,13 @@ services:
       - key: FREELLMAPI_API_KEY
         sync: false
       - key: FREELLMAPI_BASE_URL
-        sync: false
+        value: https://generativelanguage.googleapis.com/v1beta/openai/
       - key: FREELLMAPI_MODEL
-        value: auto
+        value: gemini-2.5-flash
       - key: FREELLMAPI_TIMEOUT_SECONDS
         value: 45
       - key: FREELLMAPI_PROVIDER
-        value: unknown
+        value: gemini
 
       - key: API_HOST
         value: 0.0.0.0

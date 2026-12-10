@@ -39,6 +39,8 @@ def configured_provider_id(agent_id: str | None = None) -> str:
         return "groq"
     if worker_env_value("VENICE_API_KEY", agent_id).strip():
         return "venice"
+    if worker_env_value("GEMINI_API_KEY", agent_id).strip():
+        return "gemini"
     return "unknown"
 
 class FreeLLMAPIError(RuntimeError):
@@ -95,11 +97,19 @@ class FreeLLMAPIClient:
         base_url = worker_env_value("FREELLMAPI_BASE_URL", agent_id).strip()
         model = worker_env_value("FREELLMAPI_MODEL", agent_id).strip()
 
+        if provider_id == "gemini" and not api_key:
+            # The Gemini key may live in GEMINI_API_KEY (declared in
+            # render.yaml and read by the desktop Gemini adapter); accept it
+            # here so the worker does not depend on which dashboard variable
+            # received the key. FREELLMAPI_API_KEY keeps precedence.
+            api_key = worker_env_value("GEMINI_API_KEY", agent_id).strip()
+
         if provider_id in {"openai", "gemini", "xai", "qwen"}:
             if not api_key or not base_url or not model or model.lower() == "auto":
                 raise FreeLLMAPIError(
-                    f"Provider {provider_id} requires FREELLMAPI_API_KEY, "
-                    "FREELLMAPI_BASE_URL and FREELLMAPI_MODEL for this agent."
+                    f"Provider {provider_id} requires FREELLMAPI_API_KEY "
+                    "(or GEMINI_API_KEY for gemini), FREELLMAPI_BASE_URL and "
+                    "FREELLMAPI_MODEL for this agent."
                 )
         elif provider_id == "groq":
             api_key = api_key or worker_env_value("GROQ_API_KEY", agent_id).strip()
@@ -138,7 +148,7 @@ class FreeLLMAPIClient:
 
         if not api_key:
             raise FreeLLMAPIError(
-                "Configure FREELLMAPI_API_KEY, GROQ_API_KEY, or VENICE_API_KEY; "
+                "Configure FREELLMAPI_API_KEY, GEMINI_API_KEY, GROQ_API_KEY, or VENICE_API_KEY; "
                 "mini-agent inference remains disabled."
             )
         try:
