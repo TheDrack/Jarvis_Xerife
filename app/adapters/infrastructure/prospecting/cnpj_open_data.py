@@ -261,6 +261,7 @@ class CnpjOpenDataAdapter:
             or query.capital_max is not None
             or query.simples_only
             or query.mei_only
+            or query.exclude_mei
             or query.country_codes
             or query.reason_codes
             or query.special_situation_codes
