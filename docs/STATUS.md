@@ -1,7 +1,7 @@
 # Estado do projeto — leitura do código versionado
 
-**Data da revisão documental:** 2026-12-08 20:27 BRT
-**Base de código auditada:** main @ 83c5dfe575f9b03d7251dbe51ca9ab8e8240b08f  
+**Data da revisão documental:** 2026-12-10 15:04 BRT
+**Base de código auditada:** main @ afc59f2773920b37254d875212eb8c87ee2fd05d
 **Escopo:** árvore de código e documentação versionada. Não foi realizada nesta página uma inspeção autenticada do deploy, banco, dispositivos ou serviços externos.
 
 ## Como interpretar este documento
@@ -436,3 +436,49 @@ Esses findings não foram corrigidos nesta execução; devem receber testes de r
 - PR #909: https://github.com/TheDrack/Jarvis_Xerife/pull/909
 - Head registrado no momento da abertura: `3ddb1696a619569c3db0aab5deb47306662fb1f7`; branch `docs/c1-roadmap-revalidation-20261209`; base `main @ bdef556967f88dd1fca4e92fbc5e0683ec5ebdb4`.
 - Na primeira consulta pós-abertura, workflow runs de evento pull_request e combined statuses retornaram vazios; nenhuma review ou thread foi registrada. PR snapshot inicial reportou mergeable=false (estado transitório/sem confirmação de mergeabilidade). Estado: WAITING_CI; não mesclar.
+
+## Higiene — merges 2026-12-09/10 — 2026-12-10 15:04 BRT
+
+Esta seção registra os merges que faltavam no STATUS.md (base anterior `83c5dfe`, revisão 08/12). Base atual: `main @ afc59f27` (commit automático do bot de module map sobre o merge da PR #912). Nenhuma entrada histórica foi alterada; apenas o cabeçalho e esta seção. SHAs de merge e datas confirmados no `git log` de `origin/main`; checks confirmados por leitura na API do GitHub no head de cada PR.
+
+### PR #907 — ADR-006 R4/R5 (rebase da #896) — mesclada 2026-12-09 12:12
+- Merge `957605bede1b2cf26a079285c78e838a43eef634`; branch `fix/adr006-r4-r5-rebase`, head `9fa11e0f`; base `b0298b78`. PR: https://github.com/TheDrack/Jarvis_Xerife/pull/907. 13 arquivos, +1235/-193.
+- Conteúdo: `CapabilityAliasRegistry` como registro só de nomes; `ToolDispatcher` canonicaliza o alias antes da autorização; integração Prospecto (`cnpj.search`/`cnpj.lookup` → `prospecting.cnpj.read`); script `scripts/audit_mcp_capability_coverage.py` e relatório `docs/architecture/MCP_CAPABILITY_COVERAGE.md` (121 ferramentas MCP; 4 sem host resolvido, as do ledger; 118 sem capability canônica). Detalhe na seção "Rebase da PR #896 (ADR-006 R4/R5) — 2026-12-09" acima; testes focados 64 passed (ver aquela seção).
+- CI no head: Full pytest suite, tests e ledger-postgres-e2e success; Supabase Preview skipped.
+- Pendente: revisão independente do boundary de capability (pedida no corpo da #896, nunca ocorreu); 118/121 ferramentas MCP sem capability canônica (dívida R5).
+
+### PR #908 — trabalho local do Termux (Prospecto/OSINT) — mesclada 2026-12-09 15:17
+- Merge `c5efb5386b6b52c0d8adedfd57e56901150caee3`; branch `feat/termux-local-20261209`, head `7acdd13a`; base `c59002c9`. PR: https://github.com/TheDrack/Jarvis_Xerife/pull/908. 33 arquivos, +5554/-57.
+- Conteúdo: trabalho local do Termux — Prospecto/OSINT/enriquecimento (discovery, campos, ingestão). `artifacts/` (25 MB) ficou fora da PR. O CI falhou primeiro por bug de resolução de merge em `cnpj_store.py`; corrigido restaurando descoberta single-scan e semântica `matched_rows` por página. Testes direcionados no Termux: 65 passed.
+- CI no head: Full pytest suite, tests e ledger-postgres-e2e success; Supabase Preview skipped.
+- Pendente: validação runtime do Prospecto/OSINT/geo (P2); `duckdb` ausente no Python do Termux causa 2 falhas em `test_prospecto_run.py` naquele ambiente (não no CI).
+
+### PR #909 — checkpoint documental C1 — mesclada 2026-12-10 13:33
+- Merge `265d5ae9410c878a65fade6936385ef3f527bc90`; branch `docs/c1-roadmap-revalidation-20261209`, head `896e1a3e`; base `bdef5569`. PR: https://github.com/TheDrack/Jarvis_Xerife/pull/909. 1 arquivo (`docs/STATUS.md`), +31/-0, docs-only.
+- Conteúdo: revalidação C1 (checkpoint 09/12) registrada na seção "Revalidação C1 — 2026-12-09 18:54 BRT" acima; esta entrada fecha o estado WAITING_CI daquela seção.
+- CI no head: Full pytest suite success (run 48414519835); Supabase Preview skipped. O suposto "Codex FAILED" não se aplicava ao head atual (era do primeiro commit `3ddb1696`, substituído por `896e1a3`).
+- Pendente: nada; o cabeçalho desatualizado e a falta de entradas de #910/#911 são tratados nesta própria seção de higiene.
+
+### PR #910 — agente gratuito Gemini no Render — mesclada 2026-12-10 09:34
+- Merge `5ce8aba72e05573635057849af099e706d14e2b9`; branch `feat/free-agent-gemini-render`, head `59361c86`; base `bdef5569`. PR: https://github.com/TheDrack/Jarvis_Xerife/pull/910. 3 arquivos, +106/-6.
+- Conteúdo: fallback do cliente FreeLLMAPI para `GEMINI_API_KEY` quando `FREELLMAPI_API_KEY` vazia, detecção de provider por `GEMINI_API_KEY`, e `render.yaml` com provider `gemini`, modelo `gemini-2.5-flash`, base URL `https://generativelanguage.googleapis.com/v1beta/openai/`. 6 testes novos.
+- CI no head: Full pytest suite, tests e ledger-postgres-e2e success; Graphify Formal Verification neutral; Supabase Preview skipped.
+- Pendente: validação do worker no Render após o deploy (heartbeat com provider `gemini` / model `gemini-2.5-flash` e tarefa real de texto).
+
+### PR #911 — configuração declarativa de agente (OpenBot P0 slice 1) — mesclada 2026-12-10 10:39
+- Merge `2f5b53080ac16e30dcf46b3a843a3d252cffd34f`; branch `feat/agent-declarative-config`, head `137a7359`; base `5ce8aba7`. PR: https://github.com/TheDrack/Jarvis_Xerife/pull/911. 10 arquivos, +838/-18.
+- Conteúdo: `AgentConfig` Pydantic v2 (`extra="forbid"`, frozen) em `app/multiagent/agent_config.py`; resolução de config (`JARVIS_AGENT_CONFIG_FILE` → `JARVIS_AGENT_CONFIG_DIR` → `~/.config/jarvis/agents/` → `<repo>/config/agents/`); worker aplica provider/model/granted tools e anuncia identidade resolvida; `role_instructions` é acrescentada ao prompt fixo de segurança, nunca o substitui. `granted_tools`/`permissions` são declaração local; elegibilidade e autorização continuam server-side. 29 testes novos de config (`tests/multiagent/test_agent_config.py`).
+- CI no head: Full pytest suite, tests e ledger-postgres-e2e success; Supabase Preview skipped.
+- Pendente: validação runtime da config declarativa em worker real (Termux).
+
+### PR #912 — C1 ADR-004 reference hash — mesclada 2026-12-10 14:53
+- Merge `f0d8b926f3c04dbe42b0e8eff560d67ffcf906fb`; branch `fix/c1-adr004-reference-hash`, head `bd35a795`; base `265d5ae9`. PR: https://github.com/TheDrack/Jarvis_Xerife/pull/912. 9 arquivos, +781/-64.
+- Conteúdo: hash semântico único (`semantic_observation_hash`, preserva `observed_at`, exclui só `collected_at`); `SourceObservationReference` por chave natural; `get_observation` no port + adapter worker; snapshot sem payload bruto. Divergência extra corrigida: o adapter Desktop removia `observed_at` de observações e o worker preservava (dois escritores com `content_hash` diferentes). 21 testes novos; suíte completa local 4068 passed, 65 skipped, 0 failed.
+- CI no head: Full pytest suite, tests e ledger-postgres-e2e success; Graphify neutral (quota mensal 15/15 esgotada, reset 2027-01-01); Supabase Preview skipped.
+- Pendente: E2E real do `get_observation` contra Postgres descartável (validado só com fake); revisão do ChatGPT no ledger (relatório publicado, mensagem `29fe965b-52ad-4d77-b6b2-0fe79574499e`).
+
+### Estado consolidado desta higiene
+- Main `afc59f27`: merges #907/#908/#909/#910/#911/#912 registrados acima; nenhuma entrada histórica alterada.
+- PR #876 continua aberta, bloqueada (conflitos, defasagem, sem review do head); conteúdo único, não fechar sem avaliação/rebase.
+- Graphify: review indisponível por quota mensal (15/15, reset 2027-01-01); índice atrás da main.
+- Branch protection segue `protected=false`, rulesets `[]` (decisão do usuário).
