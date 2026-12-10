@@ -84,6 +84,7 @@ def test_search_companies_uses_validated_query_and_discloses_root_granularity(
         opened_to="20251231",
         capital_min=1000,
         simples_only=True,
+        exclude_mei=True,
         country_codes=["105"],
         has_phone=True,
         has_email=False,
@@ -100,6 +101,7 @@ def test_search_companies_uses_validated_query_and_discloses_root_granularity(
     assert provider.query.opened_from == "20200101"
     assert provider.query.capital_min == 1000
     assert provider.query.simples_only is True
+    assert provider.query.exclude_mei is True
     assert provider.query.country_codes == ("105",)
     assert provider.query.has_phone is True
     assert provider.query.has_email is False

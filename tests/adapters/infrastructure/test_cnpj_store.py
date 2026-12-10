@@ -623,3 +623,49 @@ def test_new_establishment_partitions_refresh_previously_ingested_company_partit
     assert set(report.ingested_files) == {
         "Estabelecimentos1.csv", "Empresas0.csv"
     }
+
+
+def test_discovery_query_rejects_exclude_mei_with_mei_only():
+    with pytest.raises(ValueError, match="exclude_mei"):
+        query(mei_only=True, exclude_mei=True)
+
+
+def test_exclude_mei_filter_requires_the_auxiliary_dataset(tmp_path):
+    files = sample_files(tmp_path)
+    database = tmp_path / "without-simples-exclude-mei.duckdb"
+    CnpjStoreBuilder(database, scope_ufs=("SC",)).build(files)
+
+    with pytest.raises(RuntimeError, match="Simples/MEI"):
+        CnpjStoreProvider(database).discover(query(exclude_mei=True))
+
+
+def test_exclude_mei_filter_uses_the_auxiliary_dataset(tmp_path):
+    base = sample_files(tmp_path)
+    files = CnpjStoreFiles(
+        establishments=base.establishments,
+        companies=base.companies,
+        municipalities=base.municipalities,
+        cnaes=base.cnaes,
+        simples=write_csv(
+            tmp_path / "Simples.csv",
+            [
+                ["12345678", "S", "20200101", "", "S", "20200101", ""],
+                ["87654321", "S", "20200101", "", "N", "", ""],
+                ["33333333", "S", "20200101", "", "S", "20200101", ""],
+            ],
+        ),
+    )
+    database = tmp_path / "with-simples-exclude-mei.duckdb"
+    CnpjStoreBuilder(database, scope_ufs=("SC",)).build(files)
+    provider = CnpjStoreProvider(database)
+
+    # Alfa (12345678) is MEI and must be excluded; Beta (87654321) is Simples
+    # but not MEI and stays. Inactive, other-city and other-state rows are
+    # already out of the slice.
+    result = provider.discover(query(exclude_mei=True))
+    assert [item.cnpj for item in result.companies] == ["87654321000190"]
+
+    # The size filter composes with the MEI exclusion: every sample company
+    # has porte 03, so restricting to 01 leaves nothing.
+    assert provider.discover(query(exclude_mei=True, company_sizes=("03",))).companies
+    assert provider.discover(query(exclude_mei=True, company_sizes=("01",))).companies == ()

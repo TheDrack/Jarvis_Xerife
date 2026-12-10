@@ -652,12 +652,14 @@ class CnpjStoreProvider:
             if query.capital_max is not None:
                 conditions.append("try_cast(replace(c.capital, ',', '.') AS DOUBLE) <= ?")
                 parameters.append(query.capital_max)
-            if (query.simples_only or query.mei_only) and connection.execute("SELECT count(*) FROM simples").fetchone()[0] == 0:
+            if (query.simples_only or query.mei_only or query.exclude_mei) and connection.execute("SELECT count(*) FROM simples").fetchone()[0] == 0:
                 raise RuntimeError("Simples/MEI filters require the official Simples dataset to be ingested")
             if query.simples_only:
                 conditions.append("EXISTS (SELECT 1 FROM simples sn WHERE sn.cnpj_basico=e.cnpj_basico AND sn.opcao_simples='S')")
             if query.mei_only:
                 conditions.append("EXISTS (SELECT 1 FROM simples sm WHERE sm.cnpj_basico=e.cnpj_basico AND sm.opcao_mei='S')")
+            if query.exclude_mei:
+                conditions.append("NOT EXISTS (SELECT 1 FROM simples sm WHERE sm.cnpj_basico=e.cnpj_basico AND sm.opcao_mei='S')")
             if municipalities is not None:
                 if not municipalities:
                     return DiscoveryResult(
