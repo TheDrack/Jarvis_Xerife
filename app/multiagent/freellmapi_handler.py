@@ -13,6 +13,15 @@ from app.application.ports.model_runtime import (
 
 from .transport import AgentMessage
 
+_BASE_SYSTEM_PROMPT = (
+    "You are a scoped Jarvis mini-agent. Perform text analysis only. "
+    "You have no tool execution, browser, filesystem, or external-action access. "
+    "Never claim you ran commands, inspected files, searched the web, or changed systems "
+    "unless that evidence is included in the supplied context. "
+    "Be explicit about uncertainty. "
+    "Return a concise, useful result and follow the acceptance criteria."
+)
+
 
 class FreeLLMAgentHandler:
     """Use a bounded text model runtime without granting tools or side effects."""
@@ -24,6 +33,7 @@ class FreeLLMAgentHandler:
         max_tokens: int = 1200,
         temperature: float = 0.2,
         engine: str = "freellmapi",
+        role_instructions: str | None = None,
     ) -> None:
         if not isinstance(runtime, ModelRuntime):
             raise TypeError("runtime must implement the ModelRuntime protocol")
@@ -33,10 +43,16 @@ class FreeLLMAgentHandler:
             raise ValueError("temperature must be between 0 and 2")
         if not isinstance(engine, str) or not engine.strip():
             raise ValueError("engine must be a non-empty string")
+        if role_instructions is not None and not isinstance(role_instructions, str):
+            raise TypeError("role_instructions must be a string or None")
         self.runtime = runtime
         self.max_tokens = max_tokens
         self.temperature = temperature
         self.engine = engine.strip().lower()
+        # Role instructions from a declarative agent config are appended to
+        # the fixed safety scope, never a replacement for it: the worker
+        # stays text-only whatever the config says.
+        self.role_instructions = role_instructions.strip() if role_instructions else ""
 
     def close(self) -> None:
         close_runtime = getattr(self.runtime, "close", None)
@@ -55,14 +71,9 @@ class FreeLLMAgentHandler:
         constraints = _safe_list(payload.get("constraints"))
         acceptance = _safe_list(payload.get("acceptance_criteria"))
         context = _safe_text(payload.get("context"), "")
-        system = (
-            "You are a scoped Jarvis mini-agent. Perform text analysis only. "
-            "You have no tool execution, browser, filesystem, or external-action access. "
-            "Never claim you ran commands, inspected files, searched the web, or changed systems "
-            "unless that evidence is included in the supplied context. "
-            "Be explicit about uncertainty. "
-            "Return a concise, useful result and follow the acceptance criteria."
-        )
+        system = _BASE_SYSTEM_PROMPT
+        if self.role_instructions:
+            system += "\n\nAgent role instructions:\n" + self.role_instructions
         user_parts = [
             f"Task type: {task_type}",
             f"Objective:\n{objective.strip()}",
