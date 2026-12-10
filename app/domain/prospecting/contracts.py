@@ -95,7 +95,7 @@ class ProspectCompany(BaseModel):
     street_type: Optional[str] = Field(default=None, max_length=40)
     street_name: Optional[str] = Field(default=None, max_length=200)
     street_number: Optional[str] = Field(default=None, max_length=30)
-    address_complement: Optional[str] = Field(default=None, max_length=120)
+    address_complement: Optional[str] = Field(default=None, max_length=200)
     neighborhood: Optional[str] = Field(default=None, max_length=120)
     postal_code: Optional[str] = Field(default=None, max_length=8)
     primary_cnae: Optional[str] = Field(default=None, max_length=7)
@@ -128,6 +128,25 @@ class ProspectCompany(BaseModel):
         country = "Brasil" if self.country == "BR" else self.country
         parts = (*address_parts, country)
         return ", ".join(part.strip() for part in parts if part and part.strip())
+
+    @field_validator("address_complement")
+    @classmethod
+    def collapse_address_complement_whitespace(
+        cls, value: Optional[str]
+    ) -> Optional[str]:
+        """Collapse fixed-width padding in the Receita complement.
+
+        The Receita CNPJ CSV pads free-text fields with spaces to a fixed
+        width, so a real complement arrives as e.g.
+        'SALA  504               COND  TECHNO TOWERS'. The meaningful
+        content is far shorter than the padded length; collapsing runs of
+        whitespace to a single space keeps the value within the bound and
+        stores a clean address. The length bound is still enforced after
+        collapsing, so a genuinely long complement is rejected.
+        """
+        if value is None:
+            return None
+        return re.sub(r"\s+", " ", value).strip() or None
 
     @field_validator("cnpj")
     @classmethod
