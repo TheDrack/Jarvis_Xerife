@@ -196,7 +196,7 @@ def test_from_env_resolves_slot_specific_worker_credential(monkeypatch):
     monkeypatch.setenv("FREELLMAPI_API_KEY", "provider-key")
     monkeypatch.setattr(
         "app.multiagent.priority_queue_mini_agent.FreeLLMAPIClient.from_env",
-        lambda agent_id=None: object(),
+        lambda agent_id=None, **kwargs: object(),
     )
     monkeypatch.setattr(
         "app.multiagent.priority_queue_mini_agent.create_registered_model_handler",
@@ -402,7 +402,7 @@ def test_from_env_supports_an_openai_compatible_vendor_api_with_its_own_key(monk
     monkeypatch.delenv("JARVIS_TASK_QUEUE_API_TOKEN", raising=False)
     captured = {}
 
-    def make_handler(client, *, provider_id):
+    def make_handler(client, *, provider_id, role_instructions=None):
         captured["client"] = client
         captured["provider_id"] = provider_id
         return FakeHandler()
@@ -433,7 +433,7 @@ def test_from_env_selects_a_different_provider_for_each_agent(monkeypatch):
     monkeypatch.setenv("FREELLMAPI_MODEL_GEMINI_WORKER", "gemini-model")
     captured = {}
 
-    def make_handler(client, *, provider_id):
+    def make_handler(client, *, provider_id, role_instructions=None):
         captured["client"] = client
         captured["provider_id"] = provider_id
         return FakeHandler()
@@ -504,12 +504,11 @@ def test_from_env_binds_android_app_runtime_per_agent_without_api_credentials(mo
     assert worker.handler.runtime.provider_id == "android_app:claude"
 
 
-def test_android_app_worker_heartbeat_reports_its_configured_provider(monkeypatch):
+def test_android_app_worker_heartbeat_reports_its_configured_provider():
     import json
 
     calls = []
     agent_id = "jarvis-termux-mini-1"
-    monkeypatch.setenv("JARVIS_AGENT_MODEL_PROVIDER_JARVIS_TERMUX_MINI_1", "android_app:claude")
 
     def transport(request):
         body = json.loads(request.content)
@@ -524,6 +523,7 @@ def test_android_app_worker_heartbeat_reports_its_configured_provider(monkeypatc
     worker = PriorityQueueMiniAgent(
         api_base_url="https://jarvis.example", worker_token="worker-token",
         agent_id=agent_id, handler=FakeHandler(), client=client,
+        provider_id="android_app:claude",
     )
     try:
         assert worker.run_once() is None
@@ -532,3 +532,117 @@ def test_android_app_worker_heartbeat_reports_its_configured_provider(monkeypatc
 
     heartbeat = next(body for path, body in calls if path.endswith("/heartbeat"))
     assert heartbeat["model_provider"] == "android_app:claude"
+
+
+def test_from_env_applies_declarative_agent_config(monkeypatch, tmp_path):
+    config_path = tmp_path / "mini-1.yaml"
+    config_path.write_text(
+        "agent_id: mini-1\n"
+        "name: Mini One\n"
+        "instructions: 'Role: triage incoming tasks.'\n"
+        "provider: gemini\n"
+        "model: gemini-2.5-flash\n"
+        "granted_tools:\n"
+        "  - text_reasoning\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_API_URL", "https://jarvis.example")
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_API_TOKEN", "user-jwt")
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_WORKER_TOKEN_MINI_1", "slot-one-token")
+    monkeypatch.setenv("JARVIS_AGENT_CONFIG_FILE", str(config_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    captured_client = {}
+    monkeypatch.setattr(
+        "app.multiagent.priority_queue_mini_agent.FreeLLMAPIClient.from_env",
+        lambda agent_id=None, **kwargs: captured_client.update(kwargs) or object(),
+    )
+    captured_handler = {}
+
+    def fake_factory(*args, **kwargs):
+        captured_handler.update(kwargs)
+        return FakeHandler()
+
+    monkeypatch.setattr(
+        "app.multiagent.priority_queue_mini_agent.create_registered_model_handler",
+        fake_factory,
+    )
+
+    worker = PriorityQueueMiniAgent.from_env(agent_id="mini-1")
+
+    assert worker.provider_id == "gemini"
+    assert worker.available_tools == ("text_reasoning",)
+    assert worker.agent_config is not None
+    assert worker.agent_config.agent_id == "mini-1"
+    assert worker.agent_config.name == "Mini One"
+    assert captured_client == {
+        "provider_override": "gemini",
+        "model_override": "gemini-2.5-flash",
+    }
+    assert captured_handler["provider_id"] == "gemini"
+    assert captured_handler["role_instructions"] == "Role: triage incoming tasks."
+
+
+def test_from_env_without_config_keeps_environment_behavior(monkeypatch, tmp_path):
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_API_URL", "https://jarvis.example")
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_API_TOKEN", "user-jwt")
+    monkeypatch.setenv("JARVIS_TASK_QUEUE_WORKER_TOKEN_MINI_1", "slot-one-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("JARVIS_AGENT_CONFIG_FILE", raising=False)
+    monkeypatch.delenv("JARVIS_AGENT_CONFIG_DIR", raising=False)
+
+    captured_client = {}
+    monkeypatch.setattr(
+        "app.multiagent.priority_queue_mini_agent.FreeLLMAPIClient.from_env",
+        lambda agent_id=None, **kwargs: captured_client.update(kwargs) or object(),
+    )
+    monkeypatch.setattr(
+        "app.multiagent.priority_queue_mini_agent.create_registered_model_handler",
+        lambda *args, **kwargs: FakeHandler(),
+    )
+    monkeypatch.setattr(
+        "app.multiagent.priority_queue_mini_agent.configured_provider_id",
+        lambda agent_id=None: "groq",
+    )
+
+    worker = PriorityQueueMiniAgent.from_env(agent_id="mini-1")
+
+    assert worker.provider_id == "groq"
+    assert worker.available_tools == ("text_reasoning",)
+    assert worker.agent_config is None
+    assert captured_client == {"provider_override": "groq", "model_override": None}
+
+
+def test_priority_worker_heartbeats_with_config_provider_and_tools():
+    import json
+
+    calls = []
+
+    def transport(request):
+        body = json.loads(request.content)
+        calls.append((request.url.path, body))
+        if request.url.path.endswith("/heartbeat"):
+            return httpx.Response(200, json={"status": "available"})
+        if request.url.path.endswith("/claim-next"):
+            return httpx.Response(200, json={"task": None})
+        raise AssertionError(request.url.path)
+
+    client = httpx.Client(transport=httpx.MockTransport(transport))
+    worker = PriorityQueueMiniAgent(
+        api_base_url="https://jarvis.example",
+        api_token="token",
+        worker_token="worker-token",
+        agent_id="mini-1",
+        handler=FakeHandler(),
+        client=client,
+        provider_id="gemini",
+        available_tools=["text_reasoning", "repository_read"],
+    )
+    try:
+        assert worker.run_once() is None
+    finally:
+        client.close()
+
+    heartbeat = next(body for path, body in calls if path.endswith("/heartbeat"))
+    assert heartbeat["model_provider"] == "gemini"
+    assert heartbeat["available_tools"] == ["text_reasoning", "repository_read"]

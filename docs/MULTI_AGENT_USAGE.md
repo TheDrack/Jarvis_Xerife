@@ -156,6 +156,28 @@ python scripts\\manage_agent_worker_credentials.py revoke --agent-id mini-freell
 O grant inicial é somente `text_reasoning`. A CLI não aceita capabilities fora da allowlist.
 Provisionar credenciais não aplica migration nem altera variáveis de produção.
 
+## 2.2 Configuração declarativa do agente
+
+Cada agente pode ser um registro YAML (ou JSON) validado, em vez de só
+variáveis de ambiente. O worker lê o registro do seu `agent_id` na
+inicialização e aplica provedor, modelo, instruções de papel e ferramentas
+declaradas; mudar o papel é editar o arquivo e reiniciar o worker, sem
+alterar código nem fazer redeploy. Sem arquivo de config, o worker se
+comporta exatamente como antes, só com variáveis de ambiente.
+
+Onde o worker procura, nesta ordem: o arquivo de
+`JARVIS_AGENT_CONFIG_FILE`; o diretório de `JARVIS_AGENT_CONFIG_DIR`;
+`~/.config/jarvis/agents/<agent-id>.yaml` (o override local no Termux);
+`<repo>/config/agents/<agent-id>.yaml` (padrões do repositório). Veja
+`config/agents/README.md` e o exemplo `config/agents/example-agent.yaml`.
+
+Regras: nunca ponha credenciais no arquivo (campos desconhecidos como
+`api_key` ou `token` são rejeitados na validação); `granted_tools` e
+`permissions` são o que o worker declara localmente — a elegibilidade e a
+autorização continuam do lado do servidor, pelo registro provisionado da
+credencial do worker e pelo ToolDispatcher; as instruções do papel são
+anexadas ao escopo fixo de segurança do worker, nunca o substituem.
+
 ## 3. Subir API e workers
 
 ```bash
