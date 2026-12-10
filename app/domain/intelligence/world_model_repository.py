@@ -19,7 +19,11 @@ from pydantic import (
     model_validator,
 )
 
-from app.domain.intelligence.contracts import IntelligenceObservation
+from app.domain.intelligence.contracts import (
+    IntelligenceObservation,
+    SourceObservationReference,
+    semantic_observation_hash,
+)
 from app.domain.intelligence.source_scope_policy import (
     ScopeDecisionStatus,
     ScopeReference,
@@ -43,30 +47,14 @@ def _is_aware(value: object) -> bool:
 
 
 def canonical_observation_hash(observation: IntelligenceObservation) -> str:
-    """Hash semantic content, excluding volatile observation and collection times."""
-    if not isinstance(observation, IntelligenceObservation):
-        raise TypeError("observation must be an IntelligenceObservation")
-    semantic = observation.model_dump(mode="json")
-    semantic.pop("observed_at", None)
-    evidence = semantic.get("evidence")
-    if isinstance(evidence, dict):
-        semantic["evidence"] = {
-            key: value for key, value in evidence.items() if key != "collected_at"
-        }
-    elif isinstance(evidence, list):
-        semantic["evidence"] = [
-            {key: value for key, value in item.items() if key != "collected_at"}
-            if isinstance(item, dict) else item
-            for item in evidence
-        ]
-    encoded = json.dumps(
-        semantic,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+    """Canonical semantic hash of one observation.
+
+    This is the ADR-004 history content_hash for the same observation: it
+    preserves observed_at and excludes only the volatile evidence
+    collected_at. The World Model and the history adapters share this one
+    definition so a projection references exactly the stored snapshot row.
+    """
+    return semantic_observation_hash(observation)
 
 
 def source_event_idempotency_key(
@@ -153,13 +141,18 @@ class WorldModelWrite(BaseModel):
 
 
 class WorldModelSnapshotRecord(BaseModel):
-    """Immutable source evidence; projection versions are stored separately."""
+    """Immutable reference to source evidence; projection versions are stored separately.
+
+    The record holds only the natural-key reference to the ADR-004 snapshot
+    row, never the observation payload itself. The row is the evidence of
+    record; duplicating it here would let the two copies diverge.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     record_id: RecordId
     scope: ScopeReference
-    source_snapshot: IntelligenceObservation
+    source_reference: SourceObservationReference
     scope_decision: SourceScopeDecision
     idempotency_key: IdempotencyKey
     content_hash: IdempotencyKey
@@ -176,19 +169,19 @@ class WorldModelSnapshotRecord(BaseModel):
     @model_validator(mode="after")
     def validate_snapshot_record(self) -> "WorldModelSnapshotRecord":
         decision = self.scope_decision
+        reference = self.source_reference
         if (
             decision.status is not ScopeDecisionStatus.AUTHORIZED
             or not decision.projection_allowed
             or decision.scope != self.scope
-            or decision.source_id != self.source_snapshot.source_id
+            or decision.source_id != reference.source_id
         ):
             raise ValueError("snapshot record must preserve its authorized source scope")
-        if self.content_hash != canonical_observation_hash(self.source_snapshot):
-            raise ValueError("snapshot record content hash does not match source evidence")
-        if self.idempotency_key != source_event_idempotency_key(
-            self.scope, self.source_snapshot
-        ):
-            raise ValueError("snapshot record idempotency key does not match source event")
+        if reference.content_hash != self.content_hash:
+            raise ValueError("snapshot record content hash does not match source reference")
+        # The idempotency key is bound to the source event at write time by
+        # from_write, which still sees the full observation; the record only
+        # carries it (its 64-hex format is enforced by IdempotencyKey).
         return self
 
     @classmethod
@@ -203,7 +196,9 @@ class WorldModelSnapshotRecord(BaseModel):
         return cls(
             record_id=record_id,
             scope=write.scope,
-            source_snapshot=write.source_snapshot,
+            source_reference=SourceObservationReference.from_observation(
+                write.source_snapshot
+            ),
             scope_decision=write.scope_decision,
             idempotency_key=write.idempotency_key,
             content_hash=write.source_snapshot_hash,
@@ -268,7 +263,7 @@ class WorldModelSnapshotView(BaseModel):
         snapshot = self.snapshot
         projection_record = self.active_projection
         projection = projection_record.projection
-        source = snapshot.source_snapshot
+        reference = snapshot.source_reference
         projection_decision = projection_record.scope_decision
         if (
             projection_record.snapshot_record_id != snapshot.record_id
@@ -276,11 +271,11 @@ class WorldModelSnapshotView(BaseModel):
         ):
             raise ValueError("active projection must reference this snapshot in the same scope")
         if (
-            projection.source_id != source.source_id
-            or projection_decision.source_id != source.source_id
-            or projection.entity_type != source.entity_type
-            or projection.provider_entity_id != source.entity_id
-            or projection.observed_at != source.observed_at.astimezone(timezone.utc)
+            projection.source_id != reference.source_id
+            or projection_decision.source_id != reference.source_id
+            or projection.entity_type != reference.entity_type
+            or projection.provider_entity_id != reference.entity_id
+            or projection.observed_at != reference.observed_at.astimezone(timezone.utc)
             or projection.snapshot_content_hash != snapshot.content_hash
         ):
             raise ValueError("active projection does not describe the stored source snapshot")

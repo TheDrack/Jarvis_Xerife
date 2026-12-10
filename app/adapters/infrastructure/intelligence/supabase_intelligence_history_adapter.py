@@ -8,7 +8,10 @@ import logging
 from typing import Any
 
 from app.adapters.infrastructure.supabase_client import get_supabase_admin_client
-from app.domain.intelligence.contracts import IntelligenceBatch
+from app.domain.intelligence.contracts import (
+    IntelligenceBatch,
+    semantic_observation_hash,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +30,14 @@ class SupabaseIntelligenceHistoryAdapter:
         self._client = client if client is not None else get_supabase_admin_client()
 
     @staticmethod
-    def _canonical_hash(payload: dict[str, Any], *, observation: bool) -> str:
+    def _canonical_hash(payload: dict[str, Any]) -> str:
+        """Event content hash: excludes volatile observed/collected times.
+
+        Events are the only caller. Observation hashes must use the shared
+        semantic_observation_hash (ADR-004), which preserves observed_at;
+        this event hash deliberately excludes it, per the tested event
+        contract and the migration comment on intelligence_event_snapshots.
+        """
         semantic = dict(payload)
         semantic.pop("observed_at", None)
         evidence = semantic.get("evidence")
@@ -35,12 +45,6 @@ class SupabaseIntelligenceHistoryAdapter:
             evidence = dict(evidence)
             evidence.pop("collected_at", None)
             semantic["evidence"] = evidence
-        elif isinstance(evidence, list):
-            semantic["evidence"] = [
-                {key: value for key, value in item.items() if key != "collected_at"}
-                if isinstance(item, dict) else item
-                for item in evidence
-            ]
         encoded = json.dumps(
             semantic, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         ).encode("utf-8")
@@ -66,7 +70,7 @@ class SupabaseIntelligenceHistoryAdapter:
                 "published_at": event.published_at.isoformat() if event.published_at else None,
                 "occurred_at": event.occurred_at.isoformat() if event.occurred_at else None,
                 "observed_at": event.observed_at.isoformat(),
-                "content_hash": self._canonical_hash(payload, observation=False),
+                "content_hash": self._canonical_hash(payload),
                 "payload": payload,
             })
 
@@ -79,7 +83,7 @@ class SupabaseIntelligenceHistoryAdapter:
                 "entity_type": observation.entity_type,
                 "entity_id": observation.entity_id,
                 "observed_at": observation.observed_at.isoformat(),
-                "content_hash": self._canonical_hash(payload, observation=True),
+                "content_hash": semantic_observation_hash(observation),
                 "payload": payload,
             })
 
