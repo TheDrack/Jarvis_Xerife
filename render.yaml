@@ -68,6 +68,15 @@ services:
       - key: USE_LLM
         value: true
 
+      # --- AUTO-EVOLUÇÃO ---
+      # Habilita o heartbeat de auto-evolução no runtime (container.py):
+      # o EvolutionOrchestrator só inicia ciclos quando esta variável é "true".
+      # Propostas vão para PR (auto_apply=false por padrão); nada é aplicado
+      # direto em produção. O workflow agendado também depende da variável
+      # de repositório EVOLUTION_ENABLED no GitHub.
+      - key: EVOLUTION_ENABLED
+        value: "true"
+
       # Supervised text-only mini-agent; credentials are set in the Render dashboard.
       - key: JARVIS_MINI_AGENT_ENABLED
         value: true
