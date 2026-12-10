@@ -12,6 +12,7 @@ import httpx
 
 from app.adapters.infrastructure.agent_worker_credentials import worker_token_env_name
 
+from .agent_config import AgentConfig, resolve_agent_config
 from .freellmapi_client import FreeLLMAPIClient, configured_provider_id
 from .model_runtime_factory import (
     create_registered_android_app_handler,
@@ -52,11 +53,21 @@ class PriorityQueueMiniAgent:
         password: str | None = None,
         remote_inference: bool = False,
         client: httpx.Client | None = None,
+        provider_id: str = "unknown",
+        available_tools: tuple[str, ...] | list[str] = ("text_reasoning",),
+        agent_config: AgentConfig | None = None,
     ) -> None:
         if not api_base_url.strip() or not agent_id.strip() or not worker_token.strip():
             raise ValueError("api_base_url, agent_id, and worker_token are required")
         if not 10 <= lease_seconds <= 3600:
             raise ValueError("lease_seconds must be between 10 and 3600")
+        if not isinstance(provider_id, str) or not provider_id.strip():
+            raise ValueError("provider_id must be a non-empty string")
+        if isinstance(available_tools, (str, bytes)):
+            raise ValueError("available_tools must be an iterable of strings, not a string")
+        normalized_tools = tuple(available_tools)
+        if any(not isinstance(tool, str) or not tool.strip() for tool in normalized_tools):
+            raise ValueError("available_tools must contain only non-empty strings")
         self.api_base_url = api_base_url.rstrip("/")
         self.api_token = api_token
         self.worker_token = worker_token
@@ -69,6 +80,12 @@ class PriorityQueueMiniAgent:
         self.lease_seconds = lease_seconds
         self._client = client
         self._closed = False
+        # Local advertisement only. The server overwrites model_provider and
+        # available_tools from the provisioned worker credential record at
+        # heartbeat, so a local config can never widen server-side grants.
+        self.provider_id = provider_id.strip().lower()
+        self.available_tools = tuple(tool.strip() for tool in normalized_tools)
+        self.agent_config = agent_config
 
     def close(self) -> None:
         """Release provider and OAuth resources once the worker is stopping."""
@@ -107,6 +124,19 @@ class PriorityQueueMiniAgent:
         if not worker_token:
             raise RuntimeError("Set JARVIS_TASK_QUEUE_WORKER_TOKEN for this agent identity.")
         provider_id = worker_env_value("JARVIS_AGENT_MODEL_PROVIDER", agent_id).strip().lower()
+        # A declarative agent config (when present) is authoritative for the
+        # worker's local role: provider, model and granted tools. Environment
+        # keeps working exactly as before when no config file is found.
+        config = resolve_agent_config(agent_id)
+        if config is not None:
+            logger.info(
+                "Loaded declarative agent config for %s (provider=%s, model=%s)",
+                agent_id,
+                config.provider,
+                config.model or "default",
+            )
+            if config.provider != "unknown":
+                provider_id = config.provider
         if remote_inference:
             handler = RemoteInferenceHandler(
                 api_base_url=api_base_url,
@@ -122,8 +152,13 @@ class PriorityQueueMiniAgent:
                 handler = create_registered_android_app_handler(provider_id=provider_id)
             else:
                 handler = create_registered_model_handler(
-                    FreeLLMAPIClient.from_env(agent_id=agent_id),
+                    FreeLLMAPIClient.from_env(
+                        agent_id=agent_id,
+                        provider_override=provider_id if provider_id != "unknown" else None,
+                        model_override=config.model if config is not None else None,
+                    ),
                     provider_id=provider_id,
+                    role_instructions=config.instructions if config is not None else None,
                 )
         return cls(
             api_base_url=api_base_url,
@@ -135,6 +170,9 @@ class PriorityQueueMiniAgent:
             handler=handler,
             remote_inference=remote_inference,
             lease_seconds=int(os.getenv("JARVIS_TASK_QUEUE_LEASE_SECONDS", "90")),
+            provider_id="remote" if remote_inference else provider_id,
+            available_tools=list(config.granted_tools) if config is not None else ["text_reasoning"],
+            agent_config=config,
         )
 
     def run_once(self) -> dict[str, Any] | None:
@@ -155,8 +193,8 @@ class PriorityQueueMiniAgent:
                 "agent_id": self.agent_id,
                 "runtime_version": "jarvis-freellmapi-mini/1",
                 "environment": os.getenv("JARVIS_AGENT_ENVIRONMENT", "local").strip() or "local",
-                "model_provider": "remote" if self.remote_inference else configured_provider_id(self.agent_id),
-                "available_tools": ["text_reasoning"],
+                "model_provider": self.provider_id,
+                "available_tools": list(self.available_tools),
                 "status": "available",
                 "concurrency_limit": 1,
             })
