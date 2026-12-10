@@ -27,12 +27,15 @@ def create_registered_model_handler(
     provider_id: str,
     max_tokens: int = 1200,
     temperature: float = 0.2,
+    role_instructions: str | None = None,
 ) -> FreeLLMAgentHandler:
     """Bind the configured model profile to its provider adapter.
 
     Task-level model overrides remain supported by the OpenAI-compatible
     gateway adapter. The registry profile describes the configured default
     model; it is not a claim that every upstream model alias was discovered.
+    ``role_instructions``, when given, is appended to the handler's fixed
+    safety scope as the agent's role; it never replaces that scope.
     """
     if not isinstance(client, FreeLLMAPIClient):
         raise TypeError("client must be a FreeLLMAPIClient")
@@ -65,6 +68,7 @@ def create_registered_model_handler(
         runtime,
         max_tokens=max_tokens,
         temperature=temperature,
+        role_instructions=role_instructions,
     )
 
 

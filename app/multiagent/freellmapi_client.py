@@ -90,12 +90,31 @@ class FreeLLMAPIClient:
         self._client = client
 
     @classmethod
-    def from_env(cls, agent_id: str | None = None) -> FreeLLMAPIClient:
-        """Build a client from per-agent settings, falling back to global configuration."""
+    def from_env(
+        cls,
+        agent_id: str | None = None,
+        *,
+        provider_override: str | None = None,
+        model_override: str | None = None,
+    ) -> FreeLLMAPIClient:
+        """Build a client from per-agent settings, falling back to global configuration.
+
+        Explicit overrides (from a declarative agent config) take precedence
+        over environment resolution. Credentials and base URLs are never
+        taken from the config; they still come from the environment.
+        """
         provider_id = configured_provider_id(agent_id)
+        if provider_override is not None:
+            override = provider_override.strip().lower()
+            if override and override != "unknown":
+                provider_id = override
         api_key = worker_env_value("FREELLMAPI_API_KEY", agent_id).strip()
         base_url = worker_env_value("FREELLMAPI_BASE_URL", agent_id).strip()
         model = worker_env_value("FREELLMAPI_MODEL", agent_id).strip()
+        if model_override is not None:
+            override = model_override.strip()
+            if override:
+                model = override
 
         if provider_id == "gemini" and not api_key:
             # The Gemini key may live in GEMINI_API_KEY (declared in
