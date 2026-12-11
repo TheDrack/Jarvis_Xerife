@@ -7,6 +7,7 @@ import logging
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, Optional
 
 import yaml
@@ -134,14 +135,97 @@ def run_pipeline(
     return context
 
 
+def _pipeline_agent_id() -> str:
+    """Agent identity the pipeline runner executes as.
+
+    Same convention as the text worker (PR #911): ``JARVIS_AGENT_ID``,
+    default ``mini-freellmapi-1``. The declarative config for this agent
+    is the single policy source for the tool gateway (B1).
+    """
+    return (
+        os.getenv("JARVIS_AGENT_ID", "mini-freellmapi-1").strip()
+        or "mini-freellmapi-1"
+    )
+
+
+class _DenyAllGateway:
+    """Duck-typed fail-closed gateway used only when the real gateway module
+    cannot be imported. It satisfies the dispatcher's gateway protocol
+    (``evaluate`` returns a verdict with ``.allowed``/``.reason``) and
+    denies every call.
+    """
+
+    def evaluate(self, tool_id, *, effect=None):
+        return SimpleNamespace(
+            allowed=False,
+            reason="no_policy",
+            detail="tool gateway unavailable; fail-closed deny",
+        )
+
+
+def _build_tool_gateway(agent_id: str | None = None):
+    """Build the fail-closed tool gateway from the declarative agent config.
+
+    The declarative agent config (PR #911) is the single policy source:
+    its ``granted_tools`` become the gateway permit list
+    (``ToolGateway.from_agent_config``). When no config is found for the
+    runner's agent, or the config cannot be resolved (explicit file
+    missing, wrong agent declared), the gateway is built with no policy
+    and denies every tool call (fail-closed, ``no_policy``). Nothing runs
+    ungated: the operator grants pipeline tools by creating the agent's
+    config (``JARVIS_AGENT_CONFIG_FILE``, ``JARVIS_AGENT_CONFIG_DIR``,
+    ``~/.config/jarvis/agents/<agent-id>.yaml`` or
+    ``<repo>/config/agents/<agent-id>.yaml``).
+    """
+    agent = (agent_id or _pipeline_agent_id()).strip() or "mini-freellmapi-1"
+    try:
+        from app.multiagent.agent_config import resolve_agent_config
+        from app.multiagent.tool_gateway import ToolGateway
+    except Exception as exc:  # noqa: BLE001 - fail closed when gateway cannot load
+        logger.error(
+            "Tool gateway unavailable (%s); denying all tool calls.", exc
+        )
+        return _DenyAllGateway()
+    try:
+        config = resolve_agent_config(agent)
+    except Exception as exc:  # noqa: BLE001 - fail closed on misconfiguration
+        logger.error(
+            "Agent config resolution failed for %r (%s); denying all tool calls.",
+            agent,
+            exc,
+        )
+        return ToolGateway(policy=None)
+    if config is None:
+        logger.warning(
+            "No declarative agent config for %r; tool gateway denies all "
+            "calls. Create %r (or set JARVIS_AGENT_CONFIG_FILE) to grant "
+            "pipeline tools.",
+            agent,
+            f"<config-dir>/{agent}.yaml",
+        )
+        return ToolGateway(policy=None)
+    logger.info(
+        "Tool gateway policy loaded for %r (%d granted tools).",
+        agent,
+        len(config.granted_tools),
+    )
+    return ToolGateway.from_agent_config(config)
+
+
 def _get_tool_dispatcher():
-    """Load the manifest-backed dispatcher lazily to preserve legacy startup."""
+    """Load the manifest-backed dispatcher lazily to preserve legacy startup.
+
+    The dispatcher is built WITH the fail-closed tool gateway (B1): the
+    declarative agent config is the single policy source, and without a
+    config every tool call is denied.
+    """
     from app.runtime.toolbox import ToolDispatcher, ToolRegistry
     from app.runtime.toolbox.audit import JsonlToolAuditSink
 
     return ToolDispatcher(
         ToolRegistry.from_file(),
         event_sink=JsonlToolAuditSink(),
+        gateway=_build_tool_gateway(),
     )
 
 
