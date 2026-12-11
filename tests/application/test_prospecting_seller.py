@@ -483,3 +483,96 @@ def test_seller_requires_an_authorization_record(tmp_path):
             contacts=contacts,
             now=NOW,
         )
+
+
+def _run_with_checker(tmp_path, checker, whatsapp="+551124124422", email="vendas@alfa.com.br"):
+    outreach, _store = outreach_service(tmp_path)
+    buyers = (company("Distribuidora Alfa", cnpj="11111111000190", has_phone=True, has_email=True),)
+    contacts = contacts_for(
+        ("11111111000190", BuyerContact(whatsapp=whatsapp, email=email)),
+    )
+    return run_seller(
+        StubProvider(buyers),
+        campaign_definition(),
+        outreach=outreach,
+        offer=offer(),
+        authorization=authorization(),
+        contacts=contacts,
+        now=NOW,
+        whatsapp_check=checker,
+    )
+
+
+def test_seller_without_validator_leaves_whatsapp_unchecked(tmp_path):
+    result = _run_with_checker(tmp_path, None)
+    assert result.candidates[0].whatsapp_status == "not_checked"
+    assert result.candidates[0].channel == Channel.WHATSAPP
+    assert result.whatsapp_invalid == 0
+
+
+def test_seller_drops_api_confirmed_invalid_whatsapp_and_falls_back_to_email(tmp_path):
+    from app.application.prospecting.whatsapp_validator import WhatsAppCheck
+
+    def checker(_number):
+        return WhatsAppCheck(
+            status="invalid",
+            confidence=0.99,
+            method="wavalidator",
+            line_type="landline",
+            normalized_number="551124124422",
+            wa_me_url="https://wa.me/551124124422",
+            reason="WA Validator: number not registered on WhatsApp",
+        )
+
+    result = _run_with_checker(tmp_path, checker)
+    candidate = result.candidates[0]
+    assert candidate.whatsapp_status == "invalid"
+    assert candidate.channel == Channel.EMAIL
+    assert candidate.destination == "vendas@alfa.com.br"
+    assert result.whatsapp_invalid == 1
+    assert result.plans_created == 1
+
+
+def test_seller_marks_unverified_landline_but_keeps_whatsapp(tmp_path):
+    from app.application.prospecting.whatsapp_validator import check_heuristic
+
+    # A landline the heuristic cannot confirm stays on WhatsApp, flagged
+    # so the operator checks the wa.me link before sending.
+    result = _run_with_checker(tmp_path, check_heuristic)
+    candidate = result.candidates[0]
+    assert candidate.whatsapp_status == "unverified"
+    assert candidate.channel == Channel.WHATSAPP
+    assert candidate.destination == "+551124124422"
+    assert result.whatsapp_invalid == 0
+
+
+def test_seller_marks_heuristic_mobile_as_likely(tmp_path):
+    from app.application.prospecting.whatsapp_validator import check_heuristic
+
+    result = _run_with_checker(tmp_path, check_heuristic, whatsapp="+5548991644519")
+    candidate = result.candidates[0]
+    assert candidate.whatsapp_status == "likely"
+    assert candidate.channel == Channel.WHATSAPP
+
+
+def test_seller_invalid_whatsapp_without_email_has_no_channel(tmp_path):
+    from app.application.prospecting.whatsapp_validator import WhatsAppCheck
+
+    def checker(_number):
+        return WhatsAppCheck(
+            status="invalid",
+            confidence=0.99,
+            method="wavalidator",
+            line_type="landline",
+            normalized_number="551124124422",
+            wa_me_url="https://wa.me/551124124422",
+            reason="WA Validator: number not registered on WhatsApp",
+        )
+
+    result = _run_with_checker(tmp_path, checker, email=None)
+    candidate = result.candidates[0]
+    assert candidate.whatsapp_status == "invalid"
+    assert candidate.channel is None
+    assert candidate.skip_reason == "no_contact"
+    assert result.skipped_no_contact == 1
+    assert result.whatsapp_invalid == 1
