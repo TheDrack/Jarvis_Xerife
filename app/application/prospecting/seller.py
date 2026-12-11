@@ -37,6 +37,10 @@ from app.application.prospecting.outreach import (
     ContactAuthorization,
     OutreachService,
 )
+from app.application.prospecting.whatsapp_validator import (
+    WhatsAppCheck,
+    validate_whatsapp,
+)
 from app.domain.prospecting.contracts import ProspectCompany
 from app.domain.prospecting.qualification import QualificationTier
 
@@ -117,6 +121,11 @@ class BuyerCandidate(BaseModel):
     destination: Optional[str] = None
     draft_message: str = Field(min_length=1)
     hook_needs_verification: bool = True
+    # WhatsApp validation for the destination, when a checker ran:
+    # "not_checked" (no checker), "confirmed" (API-confirmed), "likely"
+    # (heuristic mobile), "unverified" (landline, heuristic cannot tell),
+    # "invalid" (API-confirmed no WhatsApp; the channel fell back to e-mail).
+    whatsapp_status: str = "not_checked"
     plan_id: Optional[str] = None
     skip_reason: Optional[str] = None
 
@@ -138,6 +147,9 @@ class SellerRun(BaseModel):
     skipped_duplicate: int = Field(ge=0)
     skipped_daily_limit: int = Field(ge=0)
     skipped_plan_failed: int = Field(ge=0)
+    # Buyers whose WhatsApp number was API-confirmed invalid and fell back
+    # to e-mail (or to no channel). Zero when no validator ran.
+    whatsapp_invalid: int = Field(ge=0)
     approval_checklist: tuple[str, ...] = ()
 
 
@@ -256,6 +268,17 @@ def _approval_checklist(offer: SellerOffer) -> tuple[str, ...]:
     )
 
 
+def _whatsapp_status_label(check: WhatsAppCheck) -> str:
+    """Map a validator result to the candidate's ``whatsapp_status``."""
+    if check.status == "valid":
+        return "confirmed" if check.method != "heuristic" else "likely"
+    if check.status == "invalid":
+        return "invalid"
+    if check.status == "unknown":
+        return "unverified"
+    return "not_checked"
+
+
 def run_seller(
     provider,
     campaign: CampaignDefinition,
@@ -268,6 +291,7 @@ def run_seller(
     daily_limit: int = _DEFAULT_DAILY_LIMIT,
     min_readiness: int = _DEFAULT_MIN_READINESS,
     now: Optional[datetime] = None,
+    whatsapp_check=None,
 ) -> SellerRun:
     """Run one autonomous selling pass over a buyer campaign.
 
@@ -277,6 +301,16 @@ def run_seller(
     from the approved template and creates an outreach plan that stays
     ``pending_approval``. It never dispatches: sending needs an approved
     plan, a configured relay and the operator's explicit approval.
+
+    ``whatsapp_check`` is an optional validator callable taking a phone
+    string and returning a ``WhatsAppCheck`` (see
+    ``app.application.prospecting.whatsapp_validator``). When provided,
+    a WhatsApp number that the validator confirms invalid loses the
+    WhatsApp channel (the buyer falls back to e-mail, or to no channel);
+    a number the validator cannot confirm stays on WhatsApp but is
+    marked ``unverified`` so the operator checks the wa.me link before
+    sending. Without a validator, behavior is unchanged: any phone number
+    counts as WhatsApp.
 
     Safety ceilings: at most ``max_plans`` new plans per run, at most
     ``daily_limit`` new plans per campaign per UTC day (counted from the
@@ -319,10 +353,21 @@ def run_seller(
     # Campaign rows arrive ordered by tier then fit; keep that order and
     # rank by readiness only when it changes the order.
     scored: list[tuple[int, int, BuyerCandidate]] = []
+    whatsapp_invalid = 0
     for index, row in enumerate(campaign_run.rows):
         company = row.prospect.company
         key = _company_key(company)
         contact = known_contacts.get(key, BuyerContact())
+        whatsapp_status = "not_checked"
+        if whatsapp_check is not None and contact.whatsapp:
+            check = whatsapp_check(contact.whatsapp)
+            whatsapp_status = _whatsapp_status_label(check)
+            if check.status == "invalid":
+                # API-confirmed: the number has no WhatsApp. Drop the
+                # WhatsApp channel so the buyer falls back to e-mail (or
+                # to no channel); the contact points follow the fallback.
+                whatsapp_invalid += 1
+                contact = BuyerContact(whatsapp=None, email=contact.email)
         readiness, breakdown = score_buyer_readiness(
             company, fit_score=row.assessment.fit.fit_score, contact=contact
         )
@@ -350,6 +395,7 @@ def run_seller(
                     destination=destination,
                     draft_message=message,
                     hook_needs_verification=hook_flag,
+                    whatsapp_status=whatsapp_status,
                 ),
             )
         )
@@ -419,6 +465,7 @@ def run_seller(
         skipped_duplicate=skipped["duplicate"],
         skipped_daily_limit=skipped["daily_limit"],
         skipped_plan_failed=skipped["plan_failed"],
+        whatsapp_invalid=whatsapp_invalid,
         approval_checklist=_approval_checklist(offer),
     )
 
