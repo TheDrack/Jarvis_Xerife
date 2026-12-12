@@ -120,6 +120,9 @@ jobs:
           # C1 World Model persist RPC (depends on the schema above).
           psql -h 127.0.0.1 -U jarvis_test -d jarvis_test -v ON_ERROR_STOP=1 -q \
             -f supabase/migrations/20261212170000_world_model_persist_rpc.sql
+          # C1 World Model read/promote RPCs.
+          psql -h 127.0.0.1 -U jarvis_test -d jarvis_test -v ON_ERROR_STOP=1 -q \
+            -f supabase/migrations/20261212180000_world_model_read_promote_rpc.sql
       - name: Run ledger unit, migration and PostgreSQL E2E tests
         env:
           JARVIS_TASK_QUEUE_E2E_POSTGRES_URL: postgresql+psycopg2://jarvis_test:jarvis_test_local@127.0.0.1:5432/jarvis_test
