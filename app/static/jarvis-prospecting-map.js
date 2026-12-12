@@ -115,6 +115,10 @@
         cnpj: marker.cnpj,
         city: marker.city,
         state: marker.state,
+        // How exact the coordinate is: 'premise'/'rooftop' = the address
+        // itself (street + number), 'street'/'interpolated' = along the
+        // street, 'postal_code'/'locality'/'region' = coarser fallbacks.
+        precision: marker.precision,
         approximate: marker.approximate,
         coordinate: marker.coordinate,
         distanceKm: distanceKm(
