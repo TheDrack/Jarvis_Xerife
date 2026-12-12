@@ -59,10 +59,12 @@ test('aircraft routes render airport endpoints as well as the great-circle line'
   assert.ok(html.includes('for(const endpoint of [route.origin,route.destination])'));
   assert.ok(html.includes('fillText(code.slice(0,18)'));
 });
-test('orbital inline script remains syntactically valid after aircraft-layer changes', () => {
+test('orbital inline scripts remain syntactically valid after aircraft-layer changes', () => {
   const scripts = html.split('<script>').slice(1).map((script) => script.split('</script>')[0]);
-  assert.equal(scripts.length, 1);
-  assert.doesNotThrow(() => new Function(scripts[0]));
+  assert.ok(scripts.length >= 1);
+  for (const script of scripts) {
+    assert.doesNotThrow(() => new Function(script));
+  }
 });
 
 
