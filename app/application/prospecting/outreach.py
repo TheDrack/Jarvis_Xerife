@@ -263,6 +263,26 @@ class SQLiteOutreachStore:
             ).fetchone()
         return int(row[0])
 
+    def company_ids_with_plans(self, company_ids) -> set[str]:
+        """Subset of ``company_ids`` that already has an outreach plan.
+
+        Campaign-agnostic on purpose: the plan table's uniqueness includes
+        ``campaign_id``, so renaming or expanding a campaign would otherwise
+        let the autonomous seller draft a second first-contact plan for a
+        buyer it already selected (or the operator already contacted).
+        """
+        wanted = [str(company_id) for company_id in company_ids if company_id]
+        if not wanted:
+            return set()
+        placeholders = ",".join("?" for _ in wanted)
+        with self._connect() as db:
+            rows = db.execute(
+                f"SELECT DISTINCT company_id FROM outreach_plans "
+                f"WHERE company_id IN ({placeholders})",
+                wanted,
+            ).fetchall()
+        return {row[0] for row in rows}
+
     def list_events(self, plan_id: str) -> list[dict[str, Any]]:
         with self._connect() as db:
             rows = db.execute(
