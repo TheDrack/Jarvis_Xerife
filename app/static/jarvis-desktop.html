@@ -541,7 +541,7 @@ button.row{width:100%;text-align:left;font:inherit;color:inherit}
      <div class="prospecting-nearby-controls">
       <span id="prospectingNearbyHint">EMPRESAS AO REDOR · clique no mapa ou selecione uma empresa e use como centro</span>
       <label for="prospectingNearbyRadius">RAIO (KM)</label>
-      <input id="prospectingNearbyRadius" type="number" min="0.1" max="200" step="0.5" value="5" inputmode="decimal">
+      <input id="prospectingNearbyRadius" type="text" value="5" inputmode="decimal">
       <button class="mini" id="prospectingNearbyClear" type="button" hidden>LIMPAR PONTO</button>
      </div>
      <div id="prospectingNearbyList" class="prospecting-nearby-list" aria-live="polite"></div>
@@ -2039,8 +2039,9 @@ function wxPlay(){
  state.wxPlaying=true;
  state.wxTimer=setInterval(()=>{
   if(!state.wxGrid||!state.wxGrid.points||!state.wxGrid.points.length)return;
-  const maxH=state.wxGrid.points[0].hourly.time.length;
-  state.wxHour=(state.wxHour+1)%Math.max(1,maxH);
+  const maxH=((state.wxGrid.points[0].hourly||{}).time||[]).length;
+  if(!maxH)return;
+  state.wxHour=(state.wxHour+1)%maxH;
   renderWeatherPanel();
  }, 800);
 }
@@ -2209,7 +2210,13 @@ async function searchLocation(){
  const input=$('locationSearch');
  const q=(input&&input.value?input.value:'').trim();
  if(!q)return;
- const res=await api('/api/geocode?q='+encodeURIComponent(q));
+ let res=null;
+ try{
+  res=await api('/api/geocode?q='+encodeURIComponent(q));
+ }catch(e){
+  if(input){ input.style.borderColor='var(--danger,#ff6b6b)'; setTimeout(()=>{input.style.borderColor='';},1200); }
+  return;
+ }
  if(res&&res.success&&Number.isFinite(res.lat)&&Number.isFinite(res.lon)){
   Globe.focusTo(res.lat,res.lon,3);
   await fetchWeatherPoint(res.lat,res.lon);

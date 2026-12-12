@@ -243,9 +243,86 @@ def test_observe_mode_has_no_executor_or_dispatcher():
     # The loop must not accept any tool, dispatcher, executor or network
     # dependency: observe mode is proposal-only by construction.
     params = inspect.signature(CognitiveLoop.__init__).parameters
-    assert set(params) == {"self", "projector", "mode", "recall"}
+    assert set(params) == {"self", "projector", "mode", "recall", "max_seen_keys"}
     assert "dispatcher" not in params
     assert "executor" not in params
     assert "tool" not in str(params)
     run_params = inspect.signature(CognitiveLoop.run_cycle).parameters
     assert set(run_params) == {"self", "observations", "scope_id"}
+
+
+class FlakyRecall:
+    """Recall that fails once, then behaves like InMemoryRecall."""
+
+    def __init__(self) -> None:
+        self._inner = InMemoryRecall()
+        self.fail_next = True
+
+    def recall_last_state(self, entity_id: str):
+        if self.fail_next:
+            self.fail_next = False
+            raise RuntimeError("recall unavailable")
+        return self._inner.recall_last_state(entity_id)
+
+    def remember(self, entity_id: str, state_hash: str) -> None:
+        self._inner.remember(entity_id, state_hash)
+
+
+def test_recall_failure_does_not_lose_the_projection_on_retry():
+    loop = CognitiveLoop(projector(), recall=FlakyRecall())
+    item = observation("provider-a", "asset-1")
+
+    first = loop.run_cycle([item], scope_id="scope:user:1")
+    assert first.projections == ()
+    assert len(first.errors) == 1
+
+    retry = loop.run_cycle([item], scope_id="scope:user:1")
+    assert retry.errors == ()
+    assert len(retry.projections) == 1
+    assert [c.reason for c in retry.candidates] == ["first_seen"]
+
+
+def test_stale_observation_neither_overwrites_state_nor_proposes():
+    loop = CognitiveLoop(projector())
+    newer = observation(
+        "provider-a", "asset-1", callsign="NEW", observed_at=LATER
+    )
+    older = observation(
+        "provider-a", "asset-1", callsign="OLD", observed_at=NOW
+    )
+    loop.run_cycle([newer], scope_id="scope:user:1")
+
+    stale = loop.run_cycle([older], scope_id="scope:user:1")
+    assert len(stale.projections) == 1  # valid evidence still projects
+    assert stale.candidates == ()
+
+    # Remembered state is still the newer one: replaying the newer
+    # state at an even later time proposes nothing.
+    again = observation(
+        "provider-a",
+        "asset-1",
+        callsign="NEW",
+        observed_at=LATER + timedelta(minutes=5),
+    )
+    result = loop.run_cycle([again], scope_id="scope:user:1")
+    assert result.candidates == ()
+
+
+def test_seen_keys_and_recall_are_bounded_fifo():
+    recall = InMemoryRecall(max_entities=2)
+    recall.remember("e1", "h1")
+    recall.remember("e2", "h2")
+    recall.remember("e3", "h3")
+    assert recall.recall_last_state("e1") is None
+    assert recall.recall_last_state("e3") == "h3"
+
+    loop = CognitiveLoop(projector(), max_seen_keys=2)
+    items = [
+        observation("provider-a", f"asset-{index}") for index in range(3)
+    ]
+    loop.run_cycle(items, scope_id="scope:user:1")
+    assert len(loop._seen_idempotency_keys) == 2
+    # The evicted first key is processed again instead of skipped.
+    replay = loop.run_cycle([items[0]], scope_id="scope:user:1")
+    assert replay.skipped_observation_ids == ()
+    assert len(replay.projections) == 1
