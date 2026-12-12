@@ -157,6 +157,15 @@ test('companiesNear returns companies around a point, nearest first, within radi
   assert.deepEqual(near.map((entry) => entry.name), ['Perto', 'Media']);
   assert.ok(near[0].distanceKm < near[1].distanceKm);
   assert.ok(near[1].distanceKm > 7 && near[1].distanceKm < 10);
+  // coordinate precision travels with the result so address-level matches
+  // (premise/street) are distinguishable from city-level fallbacks (region)
+  assert.equal(near[0].precision, 'premise');
+  const cityLevel = companiesNear(
+    [company('So cidade', -27.6, -48.6, 'partial', 'region')],
+    -27.5954, -48.5480, 20,
+  );
+  assert.equal(cityLevel[0].precision, 'region');
+  assert.equal(cityLevel[0].approximate, true);
 });
 
 test('companiesNear without radius ranks every geocoded company by distance', () => {
