@@ -10,8 +10,12 @@ const {
   clusterCompanyMarkers,
   companiesNear,
   distanceKm,
+  formatDistanceKm,
   heatColor,
+  precisionLabel,
   projectPoint,
+  radiusEllipseRadii,
+  unprojectPoint,
 } = require('../../app/static/jarvis-prospecting-map.js');
 
 const company = (name, latitude, longitude, status = 'success', precision = 'premise') => ({
@@ -177,4 +181,47 @@ test('companiesNear without radius ranks every geocoded company by distance', ()
   assert.deepEqual(ranked.map((entry) => entry.name), ['Perto', 'Longe']);
   // an invalid reference point yields no results instead of throwing
   assert.deepEqual(companiesNear(companies, 999, -48.5, 10), []);
+});
+
+test('unprojectPoint inverts projectPoint for map clicks', () => {
+  const bounds = calculateBounds(buildCompanyMarkers([
+    company('Alfa', -27.6136, -48.6366),
+    company('Beta', -27.5954, -48.5480),
+  ]));
+  const projected = projectPoint(-48.59, -27.60, bounds, 1000, 560);
+  const chosen = unprojectPoint(projected.x, projected.y, bounds, 1000, 560);
+  assert.ok(Math.abs(chosen.latitude - (-27.60)) < 1e-9);
+  assert.ok(Math.abs(chosen.longitude - (-48.59)) < 1e-9);
+  // clicks outside the viewport choose nothing
+  assert.equal(unprojectPoint(-1, 10, bounds, 1000, 560), null);
+  assert.equal(unprojectPoint(10, 9999, bounds, 1000, 560), null);
+  assert.equal(unprojectPoint('x', 10, bounds, 1000, 560), null);
+});
+
+test('radiusEllipseRadii scales km to pixels per axis', () => {
+  const bounds = { minLatitude: -28, maxLatitude: -27, minLongitude: -49, maxLongitude: -48 };
+  const radii = radiusEllipseRadii(-27.5, 11.132, bounds, 1000, 560);
+  // 11.132 km = 0.1 latitude degree = 10% of the 560px height
+  assert.ok(Math.abs(radii.ry - 56) < 0.01);
+  // longitude degrees are shorter than latitude degrees at this latitude,
+  // so the same ground radius spans more pixels horizontally
+  assert.ok(radii.rx > 100);
+  assert.deepEqual(radiusEllipseRadii(-27.5, 0, bounds, 1000, 560), { rx: 0, ry: 0 });
+});
+
+test('precisionLabel distinguishes address-level from coarse fallbacks', () => {
+  assert.equal(precisionLabel('premise'), 'endereço exato');
+  assert.equal(precisionLabel('rooftop'), 'endereço exato');
+  assert.equal(precisionLabel('interpolated'), 'número aproximado na rua');
+  assert.equal(precisionLabel('street'), 'na rua (aproximado)');
+  assert.equal(precisionLabel('postal_code'), 'área do CEP (aproximado)');
+  assert.equal(precisionLabel('region'), 'cidade (aproximado)');
+  assert.equal(precisionLabel(undefined), 'precisão desconhecida');
+});
+
+test('formatDistanceKm uses meters below 1 km and pt-BR decimals above', () => {
+  assert.equal(formatDistanceKm(0), '0 m');
+  assert.equal(formatDistanceKm(0.35), '350 m');
+  assert.equal(formatDistanceKm(1), '1,0 km');
+  assert.equal(formatDistanceKm(8.42), '8,4 km');
 });

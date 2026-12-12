@@ -139,6 +139,65 @@
     };
   }
 
+  // Inverse of projectPoint: a click on the map becomes the chosen point
+  // for the nearby search. Returns null outside the projected viewport.
+  function unprojectPoint(x, y, bounds, width, height) {
+    const px = Number(x);
+    const py = Number(y);
+    if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
+    if (px < 0 || px > width || py < 0 || py > height) return null;
+    const longitudeSpan = bounds.maxLongitude - bounds.minLongitude;
+    const latitudeSpan = bounds.maxLatitude - bounds.minLatitude;
+    return {
+      latitude: bounds.maxLatitude - (py / height) * latitudeSpan,
+      longitude: bounds.minLongitude + (px / width) * longitudeSpan,
+    };
+  }
+
+  // Pixel radii of the search-radius ellipse. The projection is linear in
+  // degrees with independent axis spans, so a ground circle renders as an
+  // ellipse: latitude degrees are ~111.32 km everywhere, longitude degrees
+  // shrink by cos(latitude).
+  function radiusEllipseRadii(latitude, radiusKm, bounds, width, height) {
+    const kmPerDegree = 111.32;
+    const radius = Math.max(0, Number(radiusKm) || 0);
+    const latitudeSpan = Math.max(1e-9, bounds.maxLatitude - bounds.minLatitude);
+    const longitudeSpan = Math.max(1e-9, bounds.maxLongitude - bounds.minLongitude);
+    const cosLatitude = Math.max(0.01, Math.cos((Number(latitude) * Math.PI) / 180));
+    return {
+      rx: ((radius / (kmPerDegree * cosLatitude)) / longitudeSpan) * width,
+      ry: ((radius / kmPerDegree) / latitudeSpan) * height,
+    };
+  }
+
+  // Human label for how exact a coordinate is, shown next to every nearby
+  // result so an approximate point is never read as the exact address.
+  function precisionLabel(precision) {
+    switch (String(precision || 'unknown')) {
+      case 'premise':
+      case 'rooftop':
+        return 'endereço exato';
+      case 'interpolated':
+        return 'número aproximado na rua';
+      case 'street':
+        return 'na rua (aproximado)';
+      case 'postal_code':
+        return 'área do CEP (aproximado)';
+      case 'locality':
+        return 'localidade (aproximado)';
+      case 'region':
+        return 'cidade (aproximado)';
+      default:
+        return 'precisão desconhecida';
+    }
+  }
+
+  function formatDistanceKm(km) {
+    const value = Math.max(0, Number(km) || 0);
+    if (value < 1) return Math.round(value * 1000) + ' m';
+    return value.toFixed(1).replace('.', ',') + ' km';
+  }
+
   function clusterCompanyMarkers(markers, threshold = 26) {
     const source = Array.isArray(markers) ? markers : [];
     const radius = Number.isFinite(Number(threshold)) ? Math.max(4, Number(threshold)) : 26;
@@ -329,6 +388,58 @@
     const projected = markers.map((marker) => Object.assign({}, marker,
       projectPoint(marker.coordinate.longitude, marker.coordinate.latitude, bounds, width, height)));
 
+    // Nearby search overlay: chosen point + radius ellipse under the
+    // markers, and clusters holding an in-radius company highlighted.
+    const nearby = options && options.nearby &&
+      validCoordinate(options.nearby.latitude, -90, 90) &&
+      validCoordinate(options.nearby.longitude, -180, 180)
+      ? options.nearby
+      : null;
+    if (nearby) {
+      const center = projectPoint(nearby.longitude, nearby.latitude, bounds, width, height);
+      const radii = radiusEllipseRadii(
+        nearby.latitude, nearby.radiusKm, bounds, width, height);
+      const overlay = svgElement('g', { class: 'prospecting-map-nearby', 'aria-hidden': 'true' });
+      overlay.appendChild(svgElement('ellipse', {
+        cx: center.x, cy: center.y, rx: radii.rx, ry: radii.ry,
+        class: 'prospecting-map-nearby-radius',
+      }));
+      overlay.appendChild(svgElement('circle', {
+        cx: center.x, cy: center.y, r: 5,
+        class: 'prospecting-map-nearby-center',
+      }));
+      svg.appendChild(overlay);
+      const limit = nearby.radiusKm === null || nearby.radiusKm === undefined
+        ? null
+        : Math.max(0, Number(nearby.radiusKm));
+      projected.forEach((marker) => {
+        marker.nearby = limit === null || distanceKm(
+          nearby.latitude, nearby.longitude,
+          marker.coordinate.latitude, marker.coordinate.longitude,
+        ) <= limit;
+      });
+    }
+
+    // Clicking the map background chooses the nearby-search point.
+    // Marker clicks stopPropagation so selecting a company never moves it.
+    if (options && typeof options.onMapClick === 'function') {
+      svg.addEventListener('click', (event) => {
+        let x = null;
+        let y = null;
+        const matrix = typeof svg.getScreenCTM === 'function' && svg.getScreenCTM();
+        if (matrix && typeof svg.createSVGPoint === 'function') {
+          const point = svg.createSVGPoint();
+          point.x = event.clientX;
+          point.y = event.clientY;
+          const local = point.matrixTransform(matrix.inverse());
+          x = local.x;
+          y = local.y;
+        }
+        const chosen = unprojectPoint(x, y, bounds, width, height);
+        if (chosen) options.onMapClick(chosen.latitude, chosen.longitude);
+      });
+    }
+
     // Heat layer under the markers: density of companies across the region.
     let heatCells = [];
     if (options && options.heat) {
@@ -341,7 +452,8 @@
 
     clusters.forEach((cluster) => {
       const group = svgElement('g', {
-        class: 'prospecting-map-marker' + (cluster.approximate ? ' is-approximate' : ''),
+        class: 'prospecting-map-marker' + (cluster.approximate ? ' is-approximate' : '') +
+          (nearby && cluster.members.some((member) => member.nearby) ? ' is-nearby' : ''),
         role: 'button',
         tabindex: 0,
         'aria-label': cluster.count === 1
@@ -363,7 +475,10 @@
         : cluster.count + ' empresas agrupadas';
       group.appendChild(title);
 
-      const select = () => {
+      const select = (event) => {
+        if (event && typeof event.stopPropagation === 'function') {
+          event.stopPropagation();
+        }
         if (typeof onSelect === 'function') onSelect(cluster);
       };
       group.addEventListener('click', select);
@@ -395,9 +510,13 @@
     clusterCompanyMarkers,
     companiesNear,
     distanceKm,
+    formatDistanceKm,
     heatColor,
+    precisionLabel,
     projectPoint,
+    radiusEllipseRadii,
     render,
     renderHeat,
+    unprojectPoint,
   };
 });
