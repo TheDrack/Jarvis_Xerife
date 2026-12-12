@@ -29,6 +29,11 @@ MAX_PAIRING_ATTEMPTS = 5
 MIN_TTL_MINUTES = 5
 MAX_TTL_MINUTES = 120
 AUTHENTICATED_IDLE_TIMEOUT_MINUTES = 24 * 60
+# Absolute ceiling on an authenticated session, counted from pairing. Activity
+# renews the idle lease, but never past this point: without a hard cap a
+# session used at least once per idle window would live forever, and its
+# declared expiry would keep moving instead of ever taking effect.
+AUTHENTICATED_MAX_LIFETIME_MINUTES = 7 * 24 * 60
 
 PROFILES: dict[str, frozenset[str]] = {
     "observer": frozenset(
@@ -130,7 +135,17 @@ class SessionAuthorizationGateway:
             current = self._read_state(required=False)
             if current and not current.get("revoked_at"):
                 expires = _parse_timestamp(current["expires_at"])
-                if expires > self._now():
+                # A session past its absolute lifetime is dead even if a
+                # legacy stored expiry still lies in the future; do not let
+                # it block issuing a fresh pairing.
+                consumed_at = current.get("pairing_consumed_at")
+                past_absolute_lifetime = bool(
+                    consumed_at
+                    and self._now()
+                    >= _parse_timestamp(consumed_at)
+                    + timedelta(minutes=AUTHENTICATED_MAX_LIFETIME_MINUTES)
+                )
+                if expires > self._now() and not past_absolute_lifetime:
                     raise ValueError(
                         "an unexpired session exists; revoke it before creating another"
                     )
@@ -210,11 +225,19 @@ class SessionAuthorizationGateway:
                     f"session lacks capability: {capability}"
                 )
             # The consumed pairing is the durable authentication record. Renew
-            # the idle lease atomically so MCP process restarts do not revoke it.
+            # the idle lease atomically so MCP process restarts do not revoke it,
+            # but never past the absolute lifetime counted from pairing.
             now = self._now()
+            paired_at = _parse_timestamp(state["pairing_consumed_at"])
+            absolute_deadline = paired_at + timedelta(
+                minutes=AUTHENTICATED_MAX_LIFETIME_MINUTES
+            )
             state["last_activity_at"] = _timestamp(now)
             state["expires_at"] = _timestamp(
-                now + timedelta(minutes=AUTHENTICATED_IDLE_TIMEOUT_MINUTES)
+                min(
+                    now + timedelta(minutes=AUTHENTICATED_IDLE_TIMEOUT_MINUTES),
+                    absolute_deadline,
+                )
             )
             self._write_state(state)
             return {
@@ -345,6 +368,17 @@ class SessionAuthorizationGateway:
             ):
                 raise SessionAuthorizationError(
                     "authenticated session lease is invalid"
+                )
+            # Activity renews the idle lease, but the session still dies at
+            # the absolute lifetime counted from pairing. This also retires
+            # legacy sessions whose stored expiry was renewed past the cap
+            # by older code.
+            paired_at = _parse_timestamp(consumed_at)
+            if now >= paired_at + timedelta(
+                minutes=AUTHENTICATED_MAX_LIFETIME_MINUTES
+            ):
+                raise SessionAuthorizationError(
+                    "remote session expired (maximum lifetime reached)"
                 )
         elif expires_at - created_at > timedelta(minutes=MAX_TTL_MINUTES):
             raise SessionAuthorizationError("session time window is invalid")
