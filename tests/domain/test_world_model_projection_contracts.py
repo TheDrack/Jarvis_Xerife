@@ -356,3 +356,42 @@ def test_projection_contract_is_immutable_and_forbids_extra_fields():
         WorldModelProjection.model_validate(
             {**projection.model_dump(), "unreviewed_field": "must be rejected"}
         )
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["entity_id", "identity_id", "idempotency_key", "identity_key_digest"],
+)
+def test_projection_rejects_forged_derived_identifiers(field):
+    from pydantic import ValidationError
+
+    from app.domain.intelligence.world_model import WorldModelProjection
+
+    projection = projector().project(
+        observation("provider-a", "asset-1"),
+        scope_id="scope:user:1",
+        snapshot_content_hash=SNAPSHOT_HASH,
+    )
+    forged = projection.model_dump()
+    if field in ("entity_id", "identity_id"):
+        prefix = field.split("_")[0]
+        forged[field] = f"{prefix}:{'b' * 64}"
+    else:
+        forged[field] = "b" * 64
+
+    with pytest.raises(ValidationError):
+        WorldModelProjection.model_validate(forged)
+
+
+def test_projection_round_trip_through_model_dump_still_validates():
+    from app.domain.intelligence.world_model import WorldModelProjection
+
+    projection = projector().project(
+        observation("provider-a", "asset-1"),
+        scope_id="scope:user:1",
+        snapshot_content_hash=SNAPSHOT_HASH,
+    )
+    assert (
+        WorldModelProjection.model_validate(projection.model_dump())
+        == projection
+    )

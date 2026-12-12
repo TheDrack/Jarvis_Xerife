@@ -198,6 +198,13 @@ class SupabaseWorldModelRepository(WorldModelRepository):
             raise WorldModelPersistenceError(
                 "world model list RPC returned incompatible records"
             ) from None
+        if has_more and not records:
+            # A page claiming more results but carrying none cannot
+            # produce a cursor; that is a malformed RPC result, not an
+            # empty final page.
+            raise WorldModelPersistenceError(
+                "world model list RPC returned an invalid result"
+            )
         next_cursor = None
         if has_more and records:
             last = records[-1]
@@ -259,7 +266,12 @@ class SupabaseWorldModelRepository(WorldModelRepository):
         data = self._rpc(
             PROMOTE_RPC, {"p_command": self._promotion_payload(command)}
         )
-        status = WorldModelPromotionStatus(data["status"])
+        try:
+            status = WorldModelPromotionStatus(data["status"])
+        except Exception:
+            raise WorldModelPersistenceError(
+                "world model promote RPC returned an invalid result"
+            ) from None
         if status is WorldModelPromotionStatus.PROMOTED:
             try:
                 record = self._projection_record(data["projection"])
@@ -390,28 +402,41 @@ class SupabaseWorldModelRepository(WorldModelRepository):
         }
 
     def _result_from_rpc(self, data: dict[str, Any]) -> WorldModelPersistResult:
-        status = WorldModelPersistStatus(data["status"])
+        try:
+            status = WorldModelPersistStatus(data["status"])
+        except Exception:
+            raise WorldModelPersistenceError(
+                "world model persist RPC returned an invalid result"
+            ) from None
         if status is WorldModelPersistStatus.IN_PROGRESS:
+            try:
+                retry_after = int(data["retry_after_seconds"])
+            except Exception:
+                raise WorldModelPersistenceError(
+                    "world model persist RPC returned an invalid result"
+                ) from None
             return WorldModelPersistResult(
                 status=status,
-                retry_after_seconds=int(data["retry_after_seconds"]),
+                retry_after_seconds=retry_after,
             )
         if status is WorldModelPersistStatus.IDEMPOTENCY_CONFLICT:
             return WorldModelPersistResult(status=status)
         try:
             snapshot_record = self._snapshot_record(data["snapshot"])
             projection_record = self._projection_record(data["projection"])
+            return WorldModelPersistResult(
+                status=status,
+                snapshot_record=snapshot_record,
+                projection_record=projection_record,
+                snapshot_inserted=bool(data["snapshot_inserted"]),
+                projection_inserted=bool(data["projection_inserted"]),
+            )
+        except WorldModelPersistenceError:
+            raise
         except Exception:
             raise WorldModelPersistenceError(
                 "world model persist RPC returned incompatible records"
             ) from None
-        return WorldModelPersistResult(
-            status=status,
-            snapshot_record=snapshot_record,
-            projection_record=projection_record,
-            snapshot_inserted=bool(data["snapshot_inserted"]),
-            projection_inserted=bool(data["projection_inserted"]),
-        )
 
     @staticmethod
     def _snapshot_record(row: dict[str, Any]) -> WorldModelSnapshotRecord:

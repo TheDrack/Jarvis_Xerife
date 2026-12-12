@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.domain.intelligence.contracts import IntelligenceObservation
 
@@ -79,6 +79,64 @@ class WorldModelProjection(BaseModel):
     projector_id: str = Field(min_length=1, max_length=120)
     projector_version: str = Field(min_length=1, max_length=80)
     idempotency_key: str = Field(pattern=_SHA256_PATTERN)
+
+    @model_validator(mode="after")
+    def validate_derivation(self) -> "WorldModelProjection":
+        """Reject forged derived identifiers.
+
+        entity_id, identity_id and idempotency_key are deterministic
+        functions of the other fields (see WorldModelProjector.project);
+        a projection whose derived ids do not recompute is not a
+        projection this system produced. Records read back from storage
+        pass through the same model, so stored rows are held to the
+        exact derivation the projector used.
+        """
+        if (
+            self.observed_at.tzinfo is None
+            or self.observed_at.utcoffset() is None
+        ):
+            raise ValueError("observed_at must be timezone-aware")
+        if self.identity_kind == "provider":
+            expected_namespace = "provider:" + _digest(
+                _canonical_parts(self.source_id, self.entity_type)
+            )
+            if (
+                self.identity_namespace != expected_namespace
+                or self.identity_key_digest != _digest(self.provider_entity_id)
+                or self.identity_method != "provider-entity-id"
+                or self.identity_version != "1"
+            ):
+                raise ValueError(
+                    "provider identity fields do not match their derivation"
+                )
+        if self.entity_id != _stable_id(
+            "entity", self.scope_id, self.identity_namespace,
+            self.identity_key_digest,
+        ):
+            raise ValueError("entity_id does not match its derivation")
+        if self.identity_id != _stable_id(
+            "identity", self.scope_id, self.identity_namespace,
+            self.identity_key_digest,
+        ):
+            raise ValueError("identity_id does not match its derivation")
+        expected_key = _digest(
+            _canonical_parts(
+                self.scope_id,
+                self.source_id,
+                self.entity_type,
+                self.provider_entity_id,
+                self.observed_at.astimezone(timezone.utc).isoformat(),
+                self.snapshot_content_hash,
+                self.entity_id,
+                self.identity_method,
+                self.identity_version,
+                self.projector_id,
+                self.projector_version,
+            )
+        )
+        if self.idempotency_key != expected_key:
+            raise ValueError("idempotency_key does not match its derivation")
+        return self
 
 
 class WorldModelProjector:
