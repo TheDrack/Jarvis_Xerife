@@ -162,8 +162,11 @@ def _real_supabase_client(postgrest_url: str, service_jwt: str):
 
 
 def _truncate(engine) -> None:
+    # CASCADE: world_model_snapshots references this table by natural key
+    # (C1 schema), so a plain TRUNCATE is refused. Test cleanup only; the
+    # cascade also clears the World Model claim tables between tests.
     with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE public.{OBSERVATION_TABLE}"))
+        conn.execute(text(f"TRUNCATE public.{OBSERVATION_TABLE} CASCADE"))
 
 
 def _count_observations(engine) -> int:
