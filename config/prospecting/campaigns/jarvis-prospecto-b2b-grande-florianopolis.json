@@ -1,0 +1,99 @@
+{
+  "campaign_id": "jarvis-prospecto-b2b-grande-florianopolis",
+  "icp": {
+    "fit_threshold": 70,
+    "minimum_confidence": 40,
+    "name": "Jarvis Prospecto - empresas B2B na Grande Florianopolis",
+    "offer": "Banco de prospects qualificado e automacao comercial",
+    "profile_id": "icp-jarvis-prospecto-b2b-grande-florianopolis",
+    "target_cities": [
+      "Florianópolis",
+      "São José",
+      "Palhoça",
+      "Biguaçu"
+    ],
+    "target_industries": [
+      "COMERCIO ATACADISTA",
+      "CONSTRUCAO",
+      "OBRAS DE",
+      "INSTALACAO",
+      "FABRICACAO",
+      "MANUTENCAO",
+      "SERVICOS ESPECIALIZADOS",
+      "COMERCIO DE VEICULOS",
+      "TRANSPORTE",
+      "LOGISTICA",
+      "ARMAZENAGEM",
+      "TECNOLOGIA",
+      "INFORMATICA",
+      "SOFTWARE",
+      "TELECOMUNICACOES",
+      "CONSULTORIA",
+      "ASSESSORIA",
+      "CONTABILIDADE",
+      "ADVOCACIA",
+      "PUBLICIDADE",
+      "MARKETING",
+      "ENGENHARIA",
+      "ARQUITETURA",
+      "FINANCEIRO",
+      "SEGUROS",
+      "IMOBILIARIO",
+      "LOCACAO",
+      "TERCEIRIZACAO",
+      "SERVICOS ADMINISTRATIVOS"
+    ],
+    "target_states": [
+      "SC"
+    ],
+    "tenant_id": "7f4c1f9a-3e2b-4c8d-9a11-5b6c7d8e9f01",
+    "weights": {
+      "industry": 0.4,
+      "territory": 0.6
+    }
+  },
+  "name": "Clientes B2B para o Jarvis Prospecto - Grande Florianopolis",
+  "notes": [
+    "Expansao B2B aprovada pelo usuario em 2026-12-11: o alvo deixa de ser so empresas que atendem construcao e passa a ser empresas B2B no geral. O gancho 'atende construtoras' nao fazia sentido para empresas fora do setor (ex.: FRUTT SUL, atacado de frutas, lote 1).",
+    "O produto vira 'lista de empresas do segmento do cliente': cada comprador recebe a lista do SEU segmento (restaurantes para quem vende alimentos, construtoras para quem vende elevadores, etc.), nao so a lista de construtoras.",
+    "CNAEs desta campanha (limite de 20 do modelo): atacado (46), construcao (41/43), industria (25/28/33), comercio de veiculos (45), transporte e armazenagem (49/52), informacao e comunicacao (62/63), financeiro (64), imobiliario (68), servicos profissionais (69/70/71/73/74) e apoio administrativo (77/82). Exclui varejo (47), alimentacao/hospedagem (55/56), educacao (85), saude (86-88) e servicos pessoais (90-97), que sao majoritariamente B2C. Divisoes B2B fora do recorte (ex.: 42, 26, 27, 53, 58, 61, 65, 66, 72, 75, 78, 80, 81) podem entrar numa segunda versao apos validar este recorte.",
+    "A consulta casa CNAE principal e CNAE secundario, porque empresa do segmento frequentemente se registra em atividade vizinha.",
+    "limit e o tamanho da pagina, nao o teto da lista: a execucao percorre todas as paginas por CNPJ base ate esgotar o filtro. max_companies fica nulo; quando definido, o manifesto marca truncated.",
+    "Primeira execucao desta campanha deve usar teto de 1000 empresas (truncated=true), como na primeira execucao da campanha de construcao, para validar o recorte antes de ampliar."
+  ],
+  "query": {
+    "cnae_prefixes": [
+      "46",
+      "41",
+      "43",
+      "25",
+      "28",
+      "33",
+      "45",
+      "49",
+      "52",
+      "62",
+      "63",
+      "64",
+      "68",
+      "69",
+      "70",
+      "71",
+      "73",
+      "74",
+      "77",
+      "82"
+    ],
+    "include_secondary_cnae": true,
+    "limit": 500,
+    "municipalities": [
+      "Florianópolis",
+      "São José",
+      "Palhoça",
+      "Biguaçu"
+    ],
+    "only_active": true,
+    "uf": "SC"
+  },
+  "tenant_id": "7f4c1f9a-3e2b-4c8d-9a11-5b6c7d8e9f01"
+}

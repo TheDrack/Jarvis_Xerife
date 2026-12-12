@@ -232,6 +232,25 @@ def test_our_own_campaign_file_loads_and_stays_consistent():
     assert campaign.notes, "assumptions must stay documented in the campaign file"
 
 
+def test_expanded_b2b_campaign_file_loads_and_stays_consistent():
+    # Ampliacao de 2026-12-11: B2B no geral, nao somente construcao.
+    campaign = load_campaign(
+        REPO_ROOT
+        / "config/prospecting/campaigns/jarvis-prospecto-b2b-grande-florianopolis.json"
+    )
+
+    assert campaign.campaign_id == "jarvis-prospecto-b2b-grande-florianopolis"
+    assert campaign.icp.tenant_id == campaign.tenant_id
+    assert campaign.query.uf == "SC"
+    # 20 CNAE prefixes: atacado, construcao, industria, veiculos, transporte,
+    # TI, financeiro, imobiliario, servicos profissionais e apoio.
+    assert len(campaign.query.cnae_prefixes) == 20
+    for prefix in ("46", "41", "49", "62", "68", "69"):
+        assert prefix in campaign.query.cnae_prefixes
+    assert campaign.query.only_active is True
+    assert campaign.notes, "assumptions must stay documented in the campaign file"
+
+
 
 def test_campaign_geocodes_only_delivered_companies_and_keeps_precision():
     from app.domain.prospecting.geography import (
