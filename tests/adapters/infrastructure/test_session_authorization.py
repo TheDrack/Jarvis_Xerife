@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from app.adapters.infrastructure.session_authorization import (
+    AUTHENTICATED_MAX_LIFETIME_MINUTES,
     MAX_PAIRING_ATTEMPTS,
     SessionAuthorizationError,
     SessionAuthorizationGateway,
@@ -244,3 +245,46 @@ def test_termux_jarvis_profile_grants_shell_chatgpt_and_prospecting_capabilities
     assert gateway.require("prospecting.demand.manage")["profile"] == "termux_jarvis"
     with pytest.raises(SessionAuthorizationError, match="lacks capability"):
         gateway.require("host.fs.read")
+
+
+def test_authenticated_session_expires_at_absolute_lifetime_despite_activity(tmp_path):
+    now = [_clock()]
+    path = tmp_path / "session.json"
+    gateway = SessionAuthorizationGateway(path, clock=lambda: now[0])
+    created = gateway.create_session(profile="termux_developer", ttl_minutes=5)
+    gateway.authenticate(created["pairing_code"])
+
+    # Stay active every 12 hours: the idle lease keeps renewing, but the
+    # session must still die at the absolute lifetime counted from pairing.
+    deadline = _clock() + timedelta(minutes=AUTHENTICATED_MAX_LIFETIME_MINUTES)
+    while now[0] + timedelta(hours=12) < deadline:
+        now[0] += timedelta(hours=12)
+        gateway.require("android.shell.exec")
+
+    # Renewal is capped at the deadline instead of extending past it.
+    state = json.loads(path.read_text(encoding="utf-8"))
+    assert datetime.fromisoformat(state["expires_at"]) <= deadline
+
+    now[0] = deadline
+    with pytest.raises(SessionAuthorizationError, match="maximum lifetime"):
+        gateway.require("android.shell.exec")
+    assert gateway.status()["status"] == "inactive"
+
+
+def test_new_session_can_be_issued_after_absolute_lifetime_without_revocation(
+    tmp_path,
+):
+    now = [_clock()]
+    path = tmp_path / "session.json"
+    gateway = SessionAuthorizationGateway(path, clock=lambda: now[0])
+    created = gateway.create_session(profile="termux_developer", ttl_minutes=5)
+    gateway.authenticate(created["pairing_code"])
+    gateway.require("android.shell.exec")
+
+    # Past the absolute lifetime the dead session no longer blocks pairing,
+    # even though its stored idle expiry was renewed into the future.
+    now[0] += timedelta(minutes=AUTHENTICATED_MAX_LIFETIME_MINUTES, hours=1)
+    replacement = gateway.create_session(profile="termux_developer", ttl_minutes=5)
+    assert replacement["session_id"] != created["session_id"]
+    gateway.authenticate(replacement["pairing_code"])
+    assert gateway.require("android.shell.exec")["session_id"] == replacement["session_id"]
