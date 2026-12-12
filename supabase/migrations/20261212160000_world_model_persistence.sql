@@ -97,9 +97,10 @@ create table if not exists public.world_model_projections (
     record_version integer not null default 1 check (record_version >= 1),
     constraint world_model_projections_version_unique
         unique (scope_class, scope_id, projection_idempotency_key),
-    -- Enables the composite FK from the active pointer (same snapshot only).
+    -- Enables the composite FK from the active pointer (same snapshot only,
+    -- and the pointer's declared projector_version must match the row).
     constraint world_model_projections_snapshot_unique
-        unique (record_id, snapshot_record_id),
+        unique (record_id, snapshot_record_id, projector_version),
     constraint world_model_projections_snapshot_fk
         foreign key (snapshot_record_id, scope_class, scope_id)
         references public.world_model_snapshots (record_id, scope_class, scope_id)
@@ -130,10 +131,14 @@ create table if not exists public.world_model_active_projections (
     constraint world_model_active_projections_snapshot_fk
         foreign key (snapshot_record_id)
         references public.world_model_snapshots (record_id),
-    -- The pointer can only target a version of the same snapshot.
+    -- The pointer can only target a version of the same snapshot, and its
+    -- declared projector_version must be that row's real version: the CAS
+    -- compares projector_version, so a divergent declaration would corrupt
+    -- promotion semantics (review finding on PR #928).
     constraint world_model_active_projections_projection_fk
-        foreign key (projection_record_id, snapshot_record_id)
-        references public.world_model_projections (record_id, snapshot_record_id)
+        foreign key (projection_record_id, snapshot_record_id, projector_version)
+        references public.world_model_projections
+            (record_id, snapshot_record_id, projector_version)
 );
 alter table public.world_model_active_projections enable row level security;
 revoke all on table public.world_model_active_projections
