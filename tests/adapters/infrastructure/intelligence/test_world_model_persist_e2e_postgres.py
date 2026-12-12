@@ -1,0 +1,287 @@
+"""Real PostgreSQL/PostgREST integration for WorldModelRepository.persist.
+
+Proves the transactional semantics of public.world_model_persist against
+a disposable PostgreSQL 16 + PostgREST with the ADR-004, World Model
+schema and persist RPC migrations applied, through the real supabase-py
+client -- the exact path production uses. Runs in the
+ledger-postgres-e2e CI job; skips when the disposable services are not
+configured (same env contract as the ADR-004 E2E module).
+"""
+
+from __future__ import annotations
+
+import os
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import create_engine, text
+
+from app.adapters.infrastructure.intelligence.supabase_world_model_repository import (
+    SupabaseWorldModelRepository,
+)
+from app.domain.intelligence.source_scope_policy import ScopeClass
+from app.domain.intelligence.world_model_repository import (
+    WorldModelPersistStatus,
+)
+from tests.adapters.infrastructure.intelligence.test_supabase_world_model_repository import (
+    make_write,
+)
+
+PG_URL_ENV = "JARVIS_TASK_QUEUE_E2E_POSTGRES_URL"
+POSTGREST_URL_ENV = "JARVIS_INTELLIGENCE_E2E_POSTGREST_URL"
+POSTGREST_JWT_SECRET_ENV = "JARVIS_INTELLIGENCE_E2E_POSTGREST_JWT_SECRET"
+
+
+def _normalize_pg_url(url: str) -> str:
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg2://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg2://" + url[len("postgresql://"):]
+    return url
+
+
+def _service_role_jwt(secret: str) -> str:
+    import jwt
+
+    now = datetime.now(timezone.utc)
+    return jwt.encode(
+        {"role": "service_role", "iat": now, "exp": now + timedelta(hours=1)},
+        secret,
+        algorithm="HS256",
+    )
+
+
+def _real_supabase_client(postgrest_url: str, service_jwt: str):
+    from postgrest import SyncPostgrestClient
+    from supabase import create_client
+
+    client = create_client(postgrest_url, service_jwt)
+    client._postgrest = SyncPostgrestClient(
+        postgrest_url,
+        headers={
+            "apikey": service_jwt,
+            "Authorization": f"Bearer {service_jwt}",
+        },
+        schema="public",
+    )
+    return client
+
+
+def _truncate(engine) -> None:
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "TRUNCATE public.world_model_active_projections, "
+                "public.world_model_projections, "
+                "public.world_model_snapshots, "
+                "public.intelligence_observation_snapshots CASCADE"
+            )
+        )
+
+
+@pytest.fixture()
+def pg_e2e():
+    pg_url = os.environ.get(PG_URL_ENV, "").strip()
+    postgrest_url = os.environ.get(POSTGREST_URL_ENV, "").strip()
+    jwt_secret = os.environ.get(POSTGREST_JWT_SECRET_ENV, "").strip()
+    if not pg_url or not postgrest_url or not jwt_secret:
+        pytest.skip(
+            f"{PG_URL_ENV}, {POSTGREST_URL_ENV} and "
+            f"{POSTGREST_JWT_SECRET_ENV} must all be set; this module needs "
+            "a disposable PostgreSQL with the ADR-004, World Model schema "
+            "and persist RPC migrations applied and a disposable PostgREST "
+            "in front of it. CI jobs without them skip these tests."
+        )
+    try:
+        from supabase import create_client  # noqa: F401
+        import jwt  # noqa: F401
+    except ImportError:
+        pytest.fail(
+            "supabase-py/PyJWT not installed; the ledger-postgres-e2e CI "
+            "job installs them for this module."
+        )
+    engine = create_engine(_normalize_pg_url(pg_url), pool_pre_ping=True)
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("select 1")).scalar_one()
+            fn_exists = (
+                conn.execute(
+                    text(
+                        "select count(*) from pg_proc "
+                        "where proname = 'world_model_persist'"
+                    )
+                ).scalar_one()
+                > 0
+            )
+    except Exception as exc:
+        engine.dispose()
+        pytest.fail(f"Postgres E2E database at {PG_URL_ENV} is not usable: {exc!r}")
+    if not fn_exists:
+        engine.dispose()
+        pytest.fail(
+            "Postgres E2E database is missing world_model_persist "
+            "(apply the World Model migrations first)"
+        )
+    _truncate(engine)
+    client = _real_supabase_client(postgrest_url, _service_role_jwt(jwt_secret))
+    adapter = SupabaseWorldModelRepository(client, lock_timeout_ms=500)
+    yield engine, adapter
+    _truncate(engine)
+    engine.dispose()
+
+
+def _active_version(engine, snapshot_record_id: str) -> str | None:
+    with engine.connect() as conn:
+        return conn.execute(
+            text(
+                "select projector_version from "
+                "public.world_model_active_projections "
+                "where snapshot_record_id = :id"
+            ),
+            {"id": snapshot_record_id},
+        ).scalar_one_or_none()
+
+
+def _counts(engine) -> dict[str, int]:
+    with engine.connect() as conn:
+        return {
+            table: conn.execute(
+                text(f"select count(*) from public.{table}")
+            ).scalar_one()
+            for table in (
+                "intelligence_observation_snapshots",
+                "world_model_snapshots",
+                "world_model_projections",
+                "world_model_active_projections",
+            )
+        }
+
+
+def test_persist_insert_then_duplicate_replay(pg_e2e):
+    engine, adapter = pg_e2e
+    write = make_write()
+
+    first = adapter.persist(write)
+    assert first.status is WorldModelPersistStatus.INSERTED
+    assert first.snapshot_inserted and first.projection_inserted
+    assert _counts(engine) == {
+        "intelligence_observation_snapshots": 1,
+        "world_model_snapshots": 1,
+        "world_model_projections": 1,
+        "world_model_active_projections": 1,
+    }
+    assert _active_version(engine, first.snapshot_record.record_id) == "v1"
+
+    replay = adapter.persist(write)
+    assert replay.status is WorldModelPersistStatus.DUPLICATE
+    assert not replay.snapshot_inserted and not replay.projection_inserted
+    assert replay.snapshot_record.record_id == first.snapshot_record.record_id
+    assert replay.projection_record.record_id == first.projection_record.record_id
+    assert _counts(engine)["world_model_projections"] == 1
+
+
+def test_persist_conflict_same_event_different_content(pg_e2e):
+    engine, adapter = pg_e2e
+    first = adapter.persist(make_write())
+    assert first.status is WorldModelPersistStatus.INSERTED
+
+    conflicting = make_write(attributes={"speed_mps": 999.0})
+    assert conflicting.idempotency_key == make_write().idempotency_key
+    assert conflicting.source_snapshot_hash != make_write().source_snapshot_hash
+
+    result = adapter.persist(conflicting)
+    assert result.status is WorldModelPersistStatus.IDEMPOTENCY_CONFLICT
+    assert result.snapshot_record is None
+    counts = _counts(engine)
+    # Conflicting evidence variant is preserved in ADR-004 history, but
+    # no second claim or projection is written.
+    assert counts["intelligence_observation_snapshots"] == 2
+    assert counts["world_model_snapshots"] == 1
+    assert counts["world_model_projections"] == 1
+
+
+def test_persist_reprojected_activates_and_replay_never_moves_pointer_back(pg_e2e):
+    engine, adapter = pg_e2e
+    first = adapter.persist(make_write(projector_version="v1"))
+    snapshot_id = first.snapshot_record.record_id
+
+    upgraded = adapter.persist(make_write(projector_version="v2"))
+    assert upgraded.status is WorldModelPersistStatus.REPROJECTED
+    assert not upgraded.snapshot_inserted and upgraded.projection_inserted
+    assert upgraded.snapshot_record.record_id == snapshot_id
+    assert _active_version(engine, snapshot_id) == "v2"
+    assert _counts(engine)["world_model_projections"] == 2
+
+    replay_v1 = adapter.persist(make_write(projector_version="v1"))
+    assert replay_v1.status is WorldModelPersistStatus.DUPLICATE
+    assert _active_version(engine, snapshot_id) == "v2"
+
+
+def test_persist_scope_isolation_same_event_two_scopes(pg_e2e):
+    engine, adapter = pg_e2e
+    user_write = make_write(scope_id="shared-id", scope_class=ScopeClass.USER)
+    tenant_write = make_write(scope_id="shared-id", scope_class=ScopeClass.TENANT)
+
+    first = adapter.persist(user_write)
+    second = adapter.persist(tenant_write)
+
+    assert first.status is WorldModelPersistStatus.INSERTED
+    assert second.status is WorldModelPersistStatus.INSERTED
+    assert first.snapshot_record.record_id != second.snapshot_record.record_id
+    counts = _counts(engine)
+    assert counts["world_model_snapshots"] == 2
+    assert counts["world_model_projections"] == 2
+    # One evidence row serves both scoped claims.
+    assert counts["intelligence_observation_snapshots"] == 1
+
+
+def test_persist_in_progress_while_claim_transaction_is_open(pg_e2e):
+    engine, adapter = pg_e2e
+    write = make_write()
+
+    # Hold an uncommitted claim for the same scoped key on a side
+    # connection; persist must hit its bounded lock wait instead of
+    # blocking forever or double-inserting.
+    with engine.connect() as holder:
+        trans = holder.begin()
+        holder.execute(
+            text(
+                "INSERT INTO public.intelligence_observation_snapshots "
+                "(source_id, observation_id, entity_type, entity_id, "
+                " observed_at, content_hash, payload) VALUES "
+                "('radar-a', 'radar-a:aircraft-01', 'aircraft', "
+                " 'aircraft-01', :observed_at, :hash, '{}')"
+            ),
+            {
+                "observed_at": write.source_snapshot.observed_at,
+                "hash": write.source_snapshot_hash,
+            },
+        )
+        holder.execute(
+            text(
+                "INSERT INTO public.world_model_snapshots "
+                "(record_id, scope_class, scope_id, idempotency_key, "
+                " content_hash, source_id, entity_type, provider_entity_id, "
+                " observed_at, scope_decision, recorded_at) VALUES "
+                "('held-claim', :scope_class, :scope_id, :key, :hash, "
+                " 'radar-a', 'aircraft', 'aircraft-01', :observed_at, "
+                " '{}', clock_timestamp())"
+            ),
+            {
+                "scope_class": write.scope.scope_class.value,
+                "scope_id": write.scope.scope_id,
+                "key": write.idempotency_key,
+                "hash": write.source_snapshot_hash,
+                "observed_at": write.source_snapshot.observed_at,
+            },
+        )
+
+        result = adapter.persist(write)
+        assert result.status is WorldModelPersistStatus.IN_PROGRESS
+        assert result.retry_after_seconds >= 1
+
+        trans.rollback()
+
+    # After the holder rolls back, the same write inserts cleanly.
+    retry = adapter.persist(write)
+    assert retry.status is WorldModelPersistStatus.INSERTED
