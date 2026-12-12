@@ -1,9 +1,9 @@
-"""Unit tests for SupabaseWorldModelRepository.persist RPC mapping.
+"""Unit tests for SupabaseWorldModelRepository RPC/read mapping.
 
 The real transactional semantics are proven against disposable
 PostgreSQL/PostgREST in test_world_model_persist_e2e_postgres.py; here a
 fake client proves payload construction, result mapping for every
-status, sanitized failures and the explicit not-implemented units.
+status, scoped read filters and sanitized failures.
 """
 
 from __future__ import annotations
@@ -33,6 +33,8 @@ from app.domain.intelligence.source_scope_policy import (
 from app.domain.intelligence.world_model import WorldModelProjector
 from app.domain.intelligence.world_model_repository import (
     WorldModelPersistStatus,
+    WorldModelPromotionCommand,
+    WorldModelPromotionStatus,
     WorldModelWrite,
     canonical_observation_hash,
 )
@@ -142,14 +144,43 @@ class FakeRpc:
         return SimpleNamespace(data=self._client.result)
 
 
+class FakeQuery:
+    def __init__(self, client, table):
+        self._client = client
+        self._table = table
+        self.filters = {}
+
+    def select(self, *_args):
+        return self
+
+    def eq(self, column, value):
+        self.filters[column] = value
+        return self
+
+    def execute(self):
+        self._client.selects.append((self._table, dict(self.filters)))
+        rows = self._client.tables.get(self._table, [])
+        matched = [
+            row
+            for row in rows
+            if all(row.get(column) == value for column, value in self.filters.items())
+        ]
+        return SimpleNamespace(data=matched)
+
+
 class FakeClient:
-    def __init__(self, result=None, error=None):
+    def __init__(self, result=None, error=None, tables=None):
         self.result = result
         self.error = error
         self.calls = []
+        self.tables = tables or {}
+        self.selects = []
 
     def rpc(self, name, params):
         return FakeRpc(self, name, params)
+
+    def table(self, name):
+        return FakeQuery(self, name)
 
 
 def test_persist_inserted_maps_records_and_payload():
@@ -243,17 +274,101 @@ def test_persist_rejects_invalid_result_and_write_type():
         SupabaseWorldModelRepository(FakeClient()).persist(object())
 
 
-def test_other_port_methods_are_explicitly_not_implemented():
-    adapter = SupabaseWorldModelRepository(FakeClient())
-    scope = ScopeReference(scope_class=ScopeClass.USER, scope_id="u1")
-    with pytest.raises(NotImplementedError):
-        adapter.get_snapshot_by_idempotency_key(scope, "a" * 64)
-    with pytest.raises(NotImplementedError):
-        adapter.list_snapshots(scope, "entity:" + "a" * 64)
-    with pytest.raises(NotImplementedError):
-        adapter.get_active_projection(scope, "snap-1")
-    with pytest.raises(NotImplementedError):
-        adapter.promote_projection(object())
+def _tables_for(write):
+    snapshot_row, projection_row = rpc_rows(write)
+    return {
+        "world_model_snapshots": [snapshot_row],
+        "world_model_active_projections": [
+            {
+                "snapshot_record_id": "snap-1",
+                "projection_record_id": "proj-1",
+                "projector_version": "v1",
+            }
+        ],
+        "world_model_projections": [projection_row],
+    }
+
+
+def test_get_snapshot_by_idempotency_key_scoped_view_and_miss():
+    write = make_write()
+    scope = write.scope
+    client = FakeClient(tables=_tables_for(write))
+    adapter = SupabaseWorldModelRepository(client)
+
+    view = adapter.get_snapshot_by_idempotency_key(scope, write.idempotency_key)
+    assert view.snapshot.record_id == "snap-1"
+    assert view.active_projection.record_id == "proj-1"
+    # Every read is pinned to the exact scope.
+    assert client.selects[0][1]["scope_class"] == "user"
+    assert client.selects[0][1]["scope_id"] == scope.scope_id
+
+    other_scope = ScopeReference(scope_class=ScopeClass.TENANT, scope_id=scope.scope_id)
+    assert (
+        adapter.get_snapshot_by_idempotency_key(other_scope, write.idempotency_key)
+        is None
+    )
+    assert adapter.get_active_projection(other_scope, "snap-1") is None
+
+
+def test_list_snapshots_maps_page_and_cursor():
+    write = make_write()
+    snapshot_row, projection_row = rpc_rows(write)
+    client = FakeClient(
+        result={
+            "records": [{"snapshot": snapshot_row, "projection": projection_row}],
+            "has_more": True,
+        }
+    )
+    adapter = SupabaseWorldModelRepository(client)
+    page = adapter.list_snapshots(
+        write.scope, write.projection.entity_id, limit=1
+    )
+    assert page.has_more
+    assert page.next_cursor.record_id == "snap-1"
+    (name, params), = client.calls
+    assert name == "world_model_list_snapshots"
+    assert params["p_limit"] == 1
+    with pytest.raises(ValueError):
+        adapter.list_snapshots(write.scope, write.projection.entity_id, limit=0)
+
+
+def test_promote_projection_status_mapping():
+    write = make_write(projector_version="v2")
+    command = WorldModelPromotionCommand(
+        snapshot_record_id="snap-1",
+        scope_decision=write.scope_decision,
+        expected_projector_version="v1",
+        replacement=write.projection,
+    )
+    _snapshot_row, projection_row = rpc_rows(write)
+    promoted = SupabaseWorldModelRepository(
+        FakeClient(
+            result={
+                "status": "promoted",
+                "current_projector_version": "v2",
+                "projection": projection_row,
+            }
+        )
+    ).promote_projection(command)
+    assert promoted.status is WorldModelPromotionStatus.PROMOTED
+    assert promoted.current_projector_version == "v2"
+
+    conflict = SupabaseWorldModelRepository(
+        FakeClient(
+            result={"status": "version_conflict", "current_projector_version": "v9"}
+        )
+    ).promote_projection(command)
+    assert conflict.status is WorldModelPromotionStatus.VERSION_CONFLICT
+    assert conflict.current_projector_version == "v9"
+
+    for status in ("not_found", "rejected"):
+        result = SupabaseWorldModelRepository(
+            FakeClient(result={"status": status})
+        ).promote_projection(command)
+        assert result.status is WorldModelPromotionStatus(status)
+
+    with pytest.raises(TypeError):
+        SupabaseWorldModelRepository(FakeClient()).promote_projection(object())
 
 
 def test_constructor_validation():
