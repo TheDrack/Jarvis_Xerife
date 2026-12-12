@@ -401,7 +401,18 @@ def run_seller(
         )
     scored.sort(key=lambda item: (item[0], item[1]))
 
+    # Buyers that already have an outreach plan (any campaign) are not new
+    # approaches: expanding or renaming the campaign must not draft them a
+    # second first-contact message.
+    already_planned = outreach.store.company_ids_with_plans(
+        _company_key(candidate.company) for _neg, _idx, candidate in scored
+    )
+
     for _negative_readiness, _index, candidate in scored:
+        if _company_key(candidate.company) in already_planned:
+            skipped["duplicate"] += 1
+            candidates.append(candidate.model_copy(update={"skip_reason": "duplicate"}))
+            continue
         if candidate.channel is None:
             skipped["no_contact"] += 1
             candidates.append(candidate.model_copy(update={"skip_reason": "no_contact"}))
