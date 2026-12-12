@@ -113,6 +113,10 @@ jobs:
           # ADR-004 intelligence history tables for the get_observation E2E.
           psql -h 127.0.0.1 -U jarvis_test -d jarvis_test -v ON_ERROR_STOP=1 -q \
             -f supabase/migrations/20261103184307_20261103100304_intelligence_history.sql
+          # C1 World Model persistence schema (FK to the ADR-004 natural key,
+          # so it applies after intelligence_history).
+          psql -h 127.0.0.1 -U jarvis_test -d jarvis_test -v ON_ERROR_STOP=1 -q \
+            -f supabase/migrations/20261212160000_world_model_persistence.sql
       - name: Run ledger unit, migration and PostgreSQL E2E tests
         env:
           JARVIS_TASK_QUEUE_E2E_POSTGRES_URL: postgresql+psycopg2://jarvis_test:jarvis_test_local@127.0.0.1:5432/jarvis_test
@@ -120,7 +124,8 @@ jobs:
           python -m pytest \
             tests/application/test_agent_message_service.py \
             tests/multiagent/test_agent_message_ledger_integrity_migration.py \
-            tests/multiagent/test_agent_messages_e2e_postgres.py -q
+            tests/multiagent/test_agent_messages_e2e_postgres.py \
+            tests/adapters/infrastructure/intelligence/test_world_model_schema_e2e_postgres.py -q
       # C1-ADR004-POSTGRES-E2E-01: the intelligence get_observation E2E runs
       # against a real disposable PostgREST in front of the same disposable
       # PostgreSQL. PostgREST is started here (not as a service container):
