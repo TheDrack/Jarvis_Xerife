@@ -242,6 +242,48 @@ def test_active_pointer_cas_and_same_snapshot_fk(engine):
             )
 
 
+def test_active_pointer_version_must_match_projection_row(engine):
+    """Declared projector_version is bound to the referenced row (PR #928 review).
+
+    Without the three-column FK, a pointer could reference proj-1 (real
+    version '1') while declaring projector_version='9', and the CAS would
+    compare inconsistent metadata.
+    """
+    with engine.begin() as conn:
+        _insert_evidence(conn)
+        _insert_snapshot(conn)
+        _insert_projection(conn)  # proj-1, projector_version '1'
+    # Insert with a divergent declared version is refused.
+    with engine.begin() as conn:
+        with pytest.raises(IntegrityError):
+            conn.execute(
+                text(
+                    "INSERT INTO public.world_model_active_projections "
+                    "(snapshot_record_id, projection_record_id, projector_version) "
+                    "VALUES ('snap-1', 'proj-1', '9')"
+                )
+            )
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO public.world_model_active_projections "
+                "(snapshot_record_id, projection_record_id, projector_version) "
+                "VALUES ('snap-1', 'proj-1', '1')"
+            )
+        )
+    # Updating only the declared version, without moving to a row that
+    # really has that version, is refused too.
+    with engine.begin() as conn:
+        with pytest.raises(IntegrityError):
+            conn.execute(
+                text(
+                    "UPDATE public.world_model_active_projections "
+                    "SET projector_version = '9' "
+                    "WHERE snapshot_record_id = 'snap-1'"
+                )
+            )
+
+
 def test_append_only_grants_for_service_role(engine):
     """service_role can append and CAS, never rewrite or delete evidence."""
     with engine.begin() as conn:
