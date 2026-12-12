@@ -1,17 +1,11 @@
 name: Jarvis Task Queue Tests
 
+# Sem filtro de paths no pull_request: `tests` e `ledger-postgres-e2e`
+# sao checks obrigatorios da protecao A1 da main, e check obrigatorio
+# precisa reportar em toda PR. Com filtro, PR so de config/docs nunca
+# reportava os checks e travava para sempre (PR #925, 2026-12-12).
 on:
   pull_request:
-    paths:
-      - "app/application/services/agent_task_queue_service.py"
-      - "app/adapters/infrastructure/routers/agent_tasks.py"
-      - "app/adapters/infrastructure/api_server.py"
-      - "app/application/services/agent_message_service.py"
-      - "app/adapters/infrastructure/routers/agent_messages.py"
-      - "tests/**"
-      - "supabase/migrations/**"
-      - "requirements/**"
-      - ".github/workflows/task-queue-tests.yml"
   push:
     branches: [main]
     paths:
