@@ -1,31 +1,35 @@
 name: 🏗️ Auto-Documentation JARVIS
 
+# O mapa de módulos é gerado e incluído dentro da própria PR que toca
+# app/** (decisão A do usuário, 2026-12-12). O push direto do bot na main
+# é recusado pela proteção A1, e um commit do bot na branch da PR com o
+# GITHUB_TOKEN padrão não redispara os checks obrigatórios. Este workflow
+# só verifica: se o mapa commitado estiver velho, falha pedindo a
+# regeneração local (`python scripts/autodoc.py`).
+
 on:
-  push:
-    branches:
-      - main
+  pull_request:
     paths:
       - 'app/**'
       - 'scripts/autodoc.py'
+      - 'docs/ARQUIVO_MAP.md'
+      - '.github/workflows/autodoc.yml'
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: jarvis-autodoc-main
-  cancel-in-progress: false
+  group: jarvis-autodoc-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout main
+      - name: Checkout
         uses: actions/checkout@v5
-        with:
-          ref: main
-          fetch-depth: 0
 
       - name: Configure Python
         uses: actions/setup-python@v6
@@ -35,23 +39,12 @@ jobs:
       - name: Generate active module map
         run: python scripts/autodoc.py
 
-      - name: Commit generated documentation
+      - name: Verify committed module map is current
         run: |
-          set -e
-
-          if [ ! -f docs/ARQUIVO_MAP.md ]; then
-            echo "docs/ARQUIVO_MAP.md was not generated"
-            exit 1
-          fi
-
-          git config --local user.email "github-actions[bot]@users.noreply.github.com"
-          git config --local user.name "github-actions[bot]"
-          git add docs/ARQUIVO_MAP.md
-
-          if git diff --quiet --cached -- docs/ARQUIVO_MAP.md; then
-            echo "No module-map changes."
+          if git diff --quiet -- docs/ARQUIVO_MAP.md; then
+            echo "Module map is current."
             exit 0
           fi
-
-          git commit -m "docs: update generated module map [skip ci]"
-          git push
+          echo "::error::docs/ARQUIVO_MAP.md está desatualizado. Rode 'python scripts/autodoc.py' e inclua o mapa atualizado nesta PR."
+          git diff -- docs/ARQUIVO_MAP.md | head -50
+          exit 1
