@@ -112,6 +112,83 @@
     }));
   }
 
+  // Heat map: aggregate projected markers into a density grid. Each cell
+  // carries its company count and a 0..1 intensity (log-scaled so a few dense
+  // blocks do not wash out the rest of the region). Cells are keyed by their
+  // grid position, mirroring clusterCompanyMarkers' bucketing.
+  function buildHeatCells(markers, cellSize = 40) {
+    const source = Array.isArray(markers) ? markers : [];
+    const size = Number.isFinite(Number(cellSize)) ? Math.max(8, Number(cellSize)) : 40;
+    const buckets = new Map();
+    for (const marker of source) {
+      if (!marker || !Number.isFinite(Number(marker.x)) || !Number.isFinite(Number(marker.y))) continue;
+      const column = Math.floor(Number(marker.x) / size);
+      const row = Math.floor(Number(marker.y) / size);
+      const key = column + ':' + row;
+      if (!buckets.has(key)) buckets.set(key, { column, row, count: 0 });
+      buckets.get(key).count += 1;
+    }
+    const cells = Array.from(buckets.values());
+    const maxCount = cells.reduce((max, cell) => Math.max(max, cell.count), 0);
+    const logMax = maxCount > 0 ? Math.log1p(maxCount) : 1;
+    return cells
+      .map((cell) => ({
+        kind: 'heat_cell',
+        column: cell.column,
+        row: cell.row,
+        count: cell.count,
+        intensity: maxCount > 0 ? Math.log1p(cell.count) / logMax : 0,
+        x: cell.column * size,
+        y: cell.row * size,
+        size,
+      }))
+      .sort((a, b) => a.intensity - b.intensity);
+  }
+
+  // Density color ramp: transparent blue (sparse) through cyan, green and
+  // yellow to opaque red (densest). Alpha grows with intensity so empty areas
+  // stay clean and hotspots read at a glance.
+  function heatColor(intensity) {
+    const value = Math.min(1, Math.max(0, Number(intensity) || 0));
+    const stops = [
+      [0.0, 59, 130, 246],
+      [0.25, 34, 211, 238],
+      [0.5, 74, 222, 128],
+      [0.75, 250, 204, 21],
+      [1.0, 239, 68, 68],
+    ];
+    let lower = stops[0];
+    let upper = stops[stops.length - 1];
+    for (let index = 1; index < stops.length; index += 1) {
+      if (value <= stops[index][0]) {
+        lower = stops[index - 1];
+        upper = stops[index];
+        break;
+      }
+    }
+    const span = Math.max(1e-9, upper[0] - lower[0]);
+    const ratio = (value - lower[0]) / span;
+    const channel = (offset) => Math.round(lower[offset] + (upper[offset] - lower[offset]) * ratio);
+    const alpha = 0.18 + value * 0.62;
+    return 'rgba(' + channel(1) + ',' + channel(2) + ',' + channel(3) + ',' + alpha.toFixed(3) + ')';
+  }
+
+  function renderHeat(svg, cells) {
+    const group = svgElement('g', { class: 'prospecting-map-heat', 'aria-hidden': 'true' });
+    (Array.isArray(cells) ? cells : []).forEach((cell) => {
+      group.appendChild(svgElement('rect', {
+        x: cell.x,
+        y: cell.y,
+        width: cell.size,
+        height: cell.size,
+        fill: heatColor(cell.intensity),
+        class: 'prospecting-map-heat-cell',
+      }));
+    });
+    svg.appendChild(group);
+    return group;
+  }
+
   function svgElement(name, attributes = {}) {
     const element = document.createElementNS(SVG_NS, name);
     Object.entries(attributes).forEach(([key, value]) => element.setAttribute(key, String(value)));
@@ -174,7 +251,7 @@
     svg.appendChild(group);
   }
 
-  async function render(container, companies, onSelect) {
+  async function render(container, companies, onSelect, options = {}) {
     if (!container) return { markers: 0, clusters: 0 };
     const markers = buildCompanyMarkers(companies);
     container.replaceChildren();
@@ -204,6 +281,14 @@
 
     const projected = markers.map((marker) => Object.assign({}, marker,
       projectPoint(marker.coordinate.longitude, marker.coordinate.latitude, bounds, width, height)));
+
+    // Heat layer under the markers: density of companies across the region.
+    let heatCells = [];
+    if (options && options.heat) {
+      heatCells = buildHeatCells(projected, options.heatCellSize);
+      renderHeat(svg, heatCells);
+    }
+
     const clusters = clusterCompanyMarkers(projected, 28);
     const markerGroup = svgElement('g', { class: 'prospecting-map-markers' });
 
@@ -249,6 +334,7 @@
     return {
       markers: markers.length,
       clusters: clusters.length,
+      heatCells: heatCells.length,
       success: markers.filter((marker) => !marker.approximate).length,
       partial: markers.filter((marker) => marker.approximate).length,
       bounds,
@@ -257,9 +343,12 @@
 
   return {
     buildCompanyMarkers,
+    buildHeatCells,
     calculateBounds,
     clusterCompanyMarkers,
+    heatColor,
     projectPoint,
     render,
+    renderHeat,
   };
 });
