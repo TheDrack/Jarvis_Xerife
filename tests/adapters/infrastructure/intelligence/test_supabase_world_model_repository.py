@@ -378,3 +378,28 @@ def test_constructor_validation():
         SupabaseWorldModelRepository(FakeClient(), lock_timeout_ms=50)
     with pytest.raises(TypeError):
         SupabaseWorldModelRepository(FakeClient(), lock_timeout_ms=True)
+
+
+def test_malformed_rpc_results_raise_sanitized_error():
+    write = make_write()
+    # Unknown persist status.
+    with pytest.raises(WorldModelPersistenceError):
+        SupabaseWorldModelRepository(
+            FakeClient(result={"status": "exploded"})
+        ).persist(write)
+    # Missing promote status.
+    command = WorldModelPromotionCommand(
+        snapshot_record_id="snap-1",
+        scope_decision=write.scope_decision,
+        expected_projector_version="v0",
+        replacement=write.projection,
+    )
+    with pytest.raises(WorldModelPersistenceError):
+        SupabaseWorldModelRepository(
+            FakeClient(result={"nope": True})
+        ).promote_projection(command)
+    # has_more with no records cannot produce a cursor.
+    with pytest.raises(WorldModelPersistenceError):
+        SupabaseWorldModelRepository(
+            FakeClient(result={"records": [], "has_more": True})
+        ).list_snapshots(write.scope, write.projection.entity_id)

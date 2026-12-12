@@ -311,7 +311,8 @@ function wire(){
  const radiusInput=$('prospectingNearbyRadius');
  if(radiusInput){
   radiusInput.addEventListener('change',()=>{
-   const value=Number(radiusInput.value);
+   // Accept pt-BR decimal comma ("2,5") as well as dot.
+   const value=Number(String(radiusInput.value).trim().replace(',','.'));
    if(!Number.isFinite(value)||value<=0){
     radiusInput.value=String(state.nearbyRadiusKm);
     return;
