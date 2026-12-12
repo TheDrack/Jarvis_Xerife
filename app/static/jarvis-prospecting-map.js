@@ -83,6 +83,49 @@
     };
   }
 
+  // Great-circle distance in kilometres between two geographic coordinates.
+  function distanceKm(latitudeA, longitudeA, latitudeB, longitudeB) {
+    const toRadians = (degrees) => (Number(degrees) * Math.PI) / 180;
+    const earthRadiusKm = 6371.0088;
+    const deltaLatitude = toRadians(latitudeB) - toRadians(latitudeA);
+    const deltaLongitude = toRadians(longitudeB) - toRadians(longitudeA);
+    const haversine =
+      Math.sin(deltaLatitude / 2) ** 2 +
+      Math.cos(toRadians(latitudeA)) * Math.cos(toRadians(latitudeB)) *
+        Math.sin(deltaLongitude / 2) ** 2;
+    return 2 * earthRadiusKm * Math.asin(Math.min(1, Math.sqrt(haversine)));
+  }
+
+  // Companies around a chosen point: every geocoded company within radiusKm
+  // of (latitude, longitude), nearest first, each with its distance attached.
+  // Omit radiusKm (or pass null) to rank all geocoded companies by distance
+  // with no cutoff. Companies without a usable coordinate are skipped, using
+  // the same validation as the map markers.
+  function companiesNear(companies, latitude, longitude, radiusKm) {
+    if (!validCoordinate(latitude, -90, 90) || !validCoordinate(longitude, -180, 180)) {
+      return [];
+    }
+    const limit = radiusKm === null || radiusKm === undefined
+      ? null
+      : Math.max(0, Number(radiusKm));
+    return buildCompanyMarkers(companies)
+      .map((marker) => ({
+        company: marker.company,
+        name: marker.name,
+        cnpj: marker.cnpj,
+        city: marker.city,
+        state: marker.state,
+        approximate: marker.approximate,
+        coordinate: marker.coordinate,
+        distanceKm: distanceKm(
+          latitude, longitude,
+          marker.coordinate.latitude, marker.coordinate.longitude,
+        ),
+      }))
+      .filter((entry) => limit === null || entry.distanceKm <= limit)
+      .sort((a, b) => a.distanceKm - b.distanceKm);
+  }
+
   function projectPoint(longitude, latitude, bounds, width, height) {
     const longitudeSpan = Math.max(1e-9, bounds.maxLongitude - bounds.minLongitude);
     const latitudeSpan = Math.max(1e-9, bounds.maxLatitude - bounds.minLatitude);
@@ -346,6 +389,8 @@
     buildHeatCells,
     calculateBounds,
     clusterCompanyMarkers,
+    companiesNear,
+    distanceKm,
     heatColor,
     projectPoint,
     render,
