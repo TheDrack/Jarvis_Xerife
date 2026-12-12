@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import OrderedDict
 from datetime import datetime
 from typing import Iterable, Literal, Protocol
 
@@ -133,15 +134,28 @@ class InMemoryRecall:
 
     State is lost on restart. That is explicit, not hidden: a durable
     recall must be supplied for the loop to survive restarts.
+
+    Bounded: at most ``max_entities`` entities are remembered (default
+    100_000); beyond the cap the oldest-inserted entity is evicted FIFO.
+    Re-remembering an existing entity updates its hash without changing
+    its eviction position.
     """
 
-    def __init__(self) -> None:
-        self._last_state_by_entity: dict[str, str] = {}
+    def __init__(self, *, max_entities: int = 100_000) -> None:
+        if isinstance(max_entities, bool) or not isinstance(max_entities, int):
+            raise TypeError("max_entities must be an integer")
+        if max_entities < 1:
+            raise ValueError("max_entities must be >= 1")
+        self._max_entities = max_entities
+        self._last_state_by_entity: OrderedDict[str, str] = OrderedDict()
 
     def recall_last_state(self, entity_id: str) -> str | None:
         return self._last_state_by_entity.get(entity_id)
 
     def remember(self, entity_id: str, state_hash: str) -> None:
+        if entity_id not in self._last_state_by_entity:
+            while len(self._last_state_by_entity) >= self._max_entities:
+                self._last_state_by_entity.popitem(last=False)
         self._last_state_by_entity[entity_id] = state_hash
 
 
@@ -152,6 +166,11 @@ class CognitiveLoop:
     exact replay of an observation is skipped (idempotent), and it consults
     the recall port to decide whether an entity was first seen, changed
     state, or is unchanged.
+
+    The seen-key set is bounded (``max_seen_keys``, default 100_000) with
+    FIFO eviction: an evicted key replayed later is processed again,
+    which is safe because projection and candidate ids are deterministic
+    and recall still suppresses duplicate candidates for unchanged state.
     """
 
     def __init__(
@@ -160,6 +179,7 @@ class CognitiveLoop:
         *,
         mode: str = "observe",
         recall: MemoryRecall | None = None,
+        max_seen_keys: int = 100_000,
     ) -> None:
         if mode != "observe":
             raise ValueError(
@@ -168,9 +188,18 @@ class CognitiveLoop:
             )
         if not isinstance(projector, WorldModelProjector):
             raise TypeError("projector must be a WorldModelProjector")
+        if isinstance(max_seen_keys, bool) or not isinstance(max_seen_keys, int):
+            raise TypeError("max_seen_keys must be an integer")
+        if max_seen_keys < 1:
+            raise ValueError("max_seen_keys must be >= 1")
         self._projector = projector
         self._recall = recall if recall is not None else InMemoryRecall()
-        self._seen_idempotency_keys: set[str] = set()
+        self._max_seen_keys = max_seen_keys
+        self._seen_idempotency_keys: OrderedDict[str, None] = OrderedDict()
+        # Same FIFO bound as the seen-key set.
+        self._last_observed_at_by_entity: OrderedDict[str, datetime] = (
+            OrderedDict()
+        )
 
     def run_cycle(
         self,
@@ -197,43 +226,79 @@ class CognitiveLoop:
                     scope_id=normalized_scope,
                     snapshot_content_hash=snapshot_hash,
                 )
+                if projection.idempotency_key in self._seen_idempotency_keys:
+                    skipped.append(observation.observation_id)
+                    continue
+
+                # Monotonic guard: an observation older than the newest
+                # one already processed for this entity still projects
+                # (it is valid evidence), but it must not overwrite the
+                # remembered state or raise a spurious state_changed.
+                last_observed = self._last_observed_at_by_entity.get(
+                    projection.entity_id
+                )
+                stale = (
+                    last_observed is not None
+                    and projection.observed_at < last_observed
+                )
+
+                candidate: InitiativeCandidate | None = None
+                if not stale:
+                    state_hash = _state_hash(observation)
+                    prior = self._recall.recall_last_state(projection.entity_id)
+                    if prior is None:
+                        reason: Literal["first_seen", "state_changed"] | None = (
+                            "first_seen"
+                        )
+                    elif prior != state_hash:
+                        reason = "state_changed"
+                    else:
+                        reason = None
+                    if reason is not None:
+                        candidate = InitiativeCandidate(
+                            candidate_id="candidate:"
+                            + _digest(
+                                normalized_scope,
+                                projection.entity_id,
+                                reason,
+                                projection.idempotency_key,
+                            ),
+                            scope_id=normalized_scope,
+                            entity_id=projection.entity_id,
+                            reason=reason,
+                            projection_idempotency_key=(
+                                projection.idempotency_key
+                            ),
+                            observed_at=projection.observed_at,
+                        )
+                    self._recall.remember(projection.entity_id, state_hash)
             except Exception as exc:  # per-observation failure: record, continue
+                # Nothing is marked seen and no projection is emitted, so
+                # a retry of the same observation reprocesses it fully
+                # instead of losing the projection to a recall failure.
                 errors.append(f"{observation.observation_id}: {exc}")
                 continue
 
-            if projection.idempotency_key in self._seen_idempotency_keys:
-                skipped.append(observation.observation_id)
-                continue
-            self._seen_idempotency_keys.add(projection.idempotency_key)
+            # Only a fully processed observation is marked seen/emitted.
+            while len(self._seen_idempotency_keys) >= self._max_seen_keys:
+                self._seen_idempotency_keys.popitem(last=False)
+            self._seen_idempotency_keys[projection.idempotency_key] = None
             projections.append(projection)
-
-            state_hash = _state_hash(observation)
-            prior = self._recall.recall_last_state(projection.entity_id)
-            if prior is None:
-                reason: Literal["first_seen", "state_changed"] | None = "first_seen"
-            elif prior != state_hash:
-                reason = "state_changed"
-            else:
-                reason = None
-            self._recall.remember(projection.entity_id, state_hash)
-
-            if reason is not None:
-                candidates.append(
-                    InitiativeCandidate(
-                        candidate_id="candidate:"
-                        + _digest(
-                            normalized_scope,
-                            projection.entity_id,
-                            reason,
-                            projection.idempotency_key,
-                        ),
-                        scope_id=normalized_scope,
-                        entity_id=projection.entity_id,
-                        reason=reason,
-                        projection_idempotency_key=projection.idempotency_key,
-                        observed_at=projection.observed_at,
-                    )
+            if not stale:
+                if (
+                    projection.entity_id
+                    not in self._last_observed_at_by_entity
+                ):
+                    while (
+                        len(self._last_observed_at_by_entity)
+                        >= self._max_seen_keys
+                    ):
+                        self._last_observed_at_by_entity.popitem(last=False)
+                self._last_observed_at_by_entity[projection.entity_id] = (
+                    projection.observed_at
                 )
+            if candidate is not None:
+                candidates.append(candidate)
 
         return CognitiveCycleResult(
             projections=tuple(projections),
