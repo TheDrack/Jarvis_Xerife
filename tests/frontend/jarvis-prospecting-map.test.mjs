@@ -8,6 +8,8 @@ const {
   buildHeatCells,
   calculateBounds,
   clusterCompanyMarkers,
+  companiesNear,
+  distanceKm,
   heatColor,
   projectPoint,
 } = require('../../app/static/jarvis-prospecting-map.js');
@@ -135,4 +137,35 @@ test('heat color ramps from translucent blue to opaque red with density', () => 
   // out-of-range intensities clamp instead of producing invalid colors
   assert.equal(heatColor(-5), sparse);
   assert.equal(heatColor(99), dense);
+});
+
+test('distanceKm measures great-circle distance between coordinates', () => {
+  // Florianópolis center to São José center is roughly 8 km.
+  const km = distanceKm(-27.5954, -48.5480, -27.6136, -48.6366);
+  assert.ok(km > 7 && km < 10, 'expected ~8 km, got ' + km);
+  assert.equal(distanceKm(-27.6, -48.6, -27.6, -48.6), 0);
+});
+
+test('companiesNear returns companies around a point, nearest first, within radius', () => {
+  const companies = [
+    company('Perto', -27.5960, -48.5490),   // ~0.1 km from the point
+    company('Media', -27.6136, -48.6366),   // ~8 km (São José)
+    company('Longe', -26.3045, -48.8487),   // ~150 km (Joinville)
+    company('Sem coordenada', null, null, 'failed', 'unknown'),
+  ];
+  const near = companiesNear(companies, -27.5954, -48.5480, 20);
+  assert.deepEqual(near.map((entry) => entry.name), ['Perto', 'Media']);
+  assert.ok(near[0].distanceKm < near[1].distanceKm);
+  assert.ok(near[1].distanceKm > 7 && near[1].distanceKm < 10);
+});
+
+test('companiesNear without radius ranks every geocoded company by distance', () => {
+  const companies = [
+    company('Longe', -26.3045, -48.8487),
+    company('Perto', -27.5960, -48.5490),
+  ];
+  const ranked = companiesNear(companies, -27.5954, -48.5480);
+  assert.deepEqual(ranked.map((entry) => entry.name), ['Perto', 'Longe']);
+  // an invalid reference point yields no results instead of throwing
+  assert.deepEqual(companiesNear(companies, 999, -48.5, 10), []);
 });
