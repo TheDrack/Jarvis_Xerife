@@ -311,7 +311,14 @@ def test_seller_caps_plans_per_run_and_per_day(tmp_path):
         now=NOW,
     )
     assert second.plans_created == 0
-    assert all(c.skip_reason == "daily_limit_reached" for c in second.candidates if c.plan_id is None and c.channel is not None)
+    # The buyer planned in the first run is a duplicate; the others hit the
+    # exhausted daily budget. Either way the cap holds: no new plans today.
+    reasons = {
+        c.skip_reason
+        for c in second.candidates
+        if c.plan_id is None and c.channel is not None
+    }
+    assert reasons == {"duplicate", "daily_limit_reached"}
 
 
 def test_seller_skips_blocked_buyers_without_error(tmp_path):
@@ -401,6 +408,52 @@ def test_seller_duplicate_plan_is_skipped_not_an_error(tmp_path):
     assert second.plans_created == 0
     assert second.candidates[0].skip_reason == "duplicate"
     assert second.candidates[0].plan_id is None
+
+
+def test_seller_skips_buyer_already_planned_under_another_campaign(tmp_path):
+    # Regression (2026-12-12): expanding the campaign renamed it, and the
+    # plan table uniqueness includes campaign_id, so batch 2 redrafted
+    # first-contact plans for buyers batch 1 had already selected.
+    outreach, _store = outreach_service(tmp_path)
+    buyers = (
+        company("Distribuidora Alfa", cnpj="11111111000190"),
+        company("Distribuidora Beta", cnpj="22222222000190"),
+    )
+    contacts = contacts_for(
+        ("11111111000190", BuyerContact(whatsapp="+5548999990001")),
+        ("22222222000190", BuyerContact(whatsapp="+5548999990002")),
+    )
+    first = run_seller(
+        StubProvider(buyers[:1]),
+        campaign_definition(),
+        outreach=outreach,
+        offer=offer(),
+        authorization=authorization(),
+        contacts=contacts,
+        now=NOW,
+    )
+    expanded = campaign_definition().model_copy(
+        update={"campaign_id": "venda-autonoma-teste-expandida"}
+    )
+    second = run_seller(
+        StubProvider(buyers),
+        expanded,
+        outreach=outreach,
+        offer=offer(),
+        authorization=authorization(),
+        contacts=contacts,
+        max_plans=1,
+        now=NOW,
+    )
+
+    assert first.plans_created == 1
+    # Alfa is skipped as duplicate without consuming the single plan slot;
+    # Beta, never planned, still gets the plan.
+    assert second.plans_created == 1
+    by_name = {c.company.company_name: c for c in second.candidates}
+    assert by_name["Distribuidora Alfa"].skip_reason == "duplicate"
+    assert by_name["Distribuidora Alfa"].plan_id is None
+    assert by_name["Distribuidora Beta"].plan_id is not None
 
 
 def test_seller_run_carries_the_approval_checklist(tmp_path):
