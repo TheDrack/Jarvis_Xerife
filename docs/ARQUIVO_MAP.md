@@ -27,7 +27,7 @@ graph LR
     app_adapters_infrastructure_graph["<b>graph</b><br/><hr/>📄 sensitive_store.py: SQLiteSensitiveStore"]
     class app_adapters_infrastructure_graph adapter
     app_adapters_infrastructure --> app_adapters_infrastructure_graph
-    app_adapters_infrastructure_intelligence["<b>intelligence</b><br/><hr/>📄 laya_decision_adapter.py: LayaDecisionError, LayaDecisionAdapter<br/>📄 public_intelligence_adapter.py: PublicIntelligenceAdapter<br/>📄 supabase_intelligence_history.py: IntelligenceHistoryPersistenceError, SupabaseIntelligenceHistoryAdapter<br/>📄 supabase_intelligence_history_adapter.py: SupabaseIntelligenceHistoryAdapter<br/>📄 supabase_intelligence_worker_store.py: SupabaseIntelligenceWorkerStore"]
+    app_adapters_infrastructure_intelligence["<b>intelligence</b><br/><hr/>📄 laya_decision_adapter.py: LayaDecisionError, LayaDecisionAdapter<br/>📄 public_intelligence_adapter.py: PublicIntelligenceAdapter<br/>📄 supabase_intelligence_history.py: IntelligenceHistoryPersistenceError, SupabaseIntelligenceHistoryAdapter<br/>📄 supabase_intelligence_history_adapter.py: SupabaseIntelligenceHistoryAdapter<br/>📄 supabase_intelligence_worker_store.py: SupabaseIntelligenceWorkerStore<br/>📄 supabase_world_model_repository.py: WorldModelPersistenceError, SupabaseWorldModelRepository"]
     class app_adapters_infrastructure_intelligence adapter
     app_adapters_infrastructure --> app_adapters_infrastructure_intelligence
     app_adapters_infrastructure_osint["<b>osint</b><br/><hr/>📄 censys_adapter.py: CensysAdapter, query_radius<br/>📄 eagle_osint_adapter.py: EagleOsintAdapter<br/>📄 ipinfo_adapter.py: IPInfoAdapter, locate<br/>📄 shodan_adapter.py: ShodanAdapter, query_radius<br/>📄 wigle_adapter.py: WigleAdapter, query_radius"]
