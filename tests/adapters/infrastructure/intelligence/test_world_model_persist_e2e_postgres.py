@@ -19,7 +19,10 @@ from sqlalchemy import create_engine, text
 from app.adapters.infrastructure.intelligence.supabase_world_model_repository import (
     SupabaseWorldModelRepository,
 )
-from app.domain.intelligence.source_scope_policy import ScopeClass
+from app.domain.intelligence.source_scope_policy import (
+    ScopeClass,
+    ScopeReference,
+)
 from app.domain.intelligence.world_model_repository import (
     WorldModelPersistStatus,
 )
@@ -285,3 +288,153 @@ def test_persist_in_progress_while_claim_transaction_is_open(pg_e2e):
     # After the holder rolls back, the same write inserts cleanly.
     retry = adapter.persist(write)
     assert retry.status is WorldModelPersistStatus.INSERTED
+
+
+def test_read_paths_are_scope_exact(pg_e2e):
+    engine, adapter = pg_e2e
+    write = make_write()
+    first = adapter.persist(write)
+    assert first.status is WorldModelPersistStatus.INSERTED
+
+    view = adapter.get_snapshot_by_idempotency_key(
+        write.scope, write.idempotency_key
+    )
+    assert view is not None
+    assert view.snapshot.record_id == first.snapshot_record.record_id
+    assert view.active_projection.record_id == first.projection_record.record_id
+
+    active = adapter.get_active_projection(
+        write.scope, first.snapshot_record.record_id
+    )
+    assert active is not None
+    assert active.projection.projector_version == "v1"
+
+    other_scope = ScopeReference(
+        scope_class=ScopeClass.TENANT, scope_id=write.scope.scope_id
+    )
+    assert (
+        adapter.get_snapshot_by_idempotency_key(
+            other_scope, write.idempotency_key
+        )
+        is None
+    )
+    assert (
+        adapter.get_active_projection(
+            other_scope, first.snapshot_record.record_id
+        )
+        is None
+    )
+
+
+def test_list_snapshots_keyset_pagination(pg_e2e):
+    engine, adapter = pg_e2e
+    base = make_write()
+    entity_id = base.projection.entity_id
+    for index in range(3):
+        write = make_write()
+        # Distinct observed_at per snapshot via attribute-independent
+        # event identity: rebuild with shifted observation time.
+        snapshot = write.source_snapshot.model_copy(
+            update={
+                "observed_at": write.source_snapshot.observed_at.replace(
+                    minute=index
+                )
+            }
+        )
+        from app.domain.intelligence.world_model import WorldModelProjector
+        from app.domain.intelligence.world_model_repository import (
+            WorldModelWrite,
+            canonical_observation_hash,
+        )
+
+        projection = WorldModelProjector(
+            projector_id="world-model", projector_version="v1"
+        ).project(
+            snapshot,
+            scope_id=write.scope.scope_id,
+            snapshot_content_hash=canonical_observation_hash(snapshot),
+        )
+        result = adapter.persist(
+            WorldModelWrite(
+                source_snapshot=snapshot,
+                projection=projection,
+                scope_decision=write.scope_decision,
+            )
+        )
+        assert result.status is WorldModelPersistStatus.INSERTED
+
+    page1 = adapter.list_snapshots(base.scope, entity_id, limit=2)
+    assert len(page1.records) == 2
+    assert page1.has_more and page1.next_cursor is not None
+
+    page2 = adapter.list_snapshots(
+        base.scope, entity_id, cursor=page1.next_cursor, limit=2
+    )
+    assert len(page2.records) == 1
+    assert not page2.has_more and page2.next_cursor is None
+
+    seen = [v.snapshot.record_id for v in page1.records + page2.records]
+    assert len(set(seen)) == 3
+
+
+def test_promote_projection_cas_outcomes(pg_e2e):
+    from app.domain.intelligence.world_model_repository import (
+        WorldModelPromotionCommand,
+        WorldModelPromotionStatus,
+    )
+
+    engine, adapter = pg_e2e
+    first = adapter.persist(make_write(projector_version="v1"))
+    snapshot_id = first.snapshot_record.record_id
+    v2_write = make_write(projector_version="v2")
+
+    def command(expected, replacement=None, decision=None):
+        return WorldModelPromotionCommand(
+            snapshot_record_id=snapshot_id,
+            scope_decision=decision or v2_write.scope_decision,
+            expected_projector_version=expected,
+            replacement=replacement or v2_write.projection,
+        )
+
+    # Stale expectation: conflict reports the real current version.
+    conflict = adapter.promote_projection(command("v9"))
+    assert conflict.status is WorldModelPromotionStatus.VERSION_CONFLICT
+    assert conflict.current_projector_version == "v1"
+    assert _active_version(engine, snapshot_id) == "v1"
+
+    # Correct expectation: promoted, prior version preserved.
+    promoted = adapter.promote_projection(command("v1"))
+    assert promoted.status is WorldModelPromotionStatus.PROMOTED
+    assert promoted.current_projector_version == "v2"
+    assert _active_version(engine, snapshot_id) == "v2"
+    assert _counts(engine)["world_model_projections"] == 2
+
+    # Re-promoting the same replacement back is a pointer move only.
+    back = adapter.promote_projection(
+        command("v2", replacement=make_write(projector_version="v1").projection)
+    )
+    assert back.status is WorldModelPromotionStatus.PROMOTED
+    assert _active_version(engine, snapshot_id) == "v1"
+    assert _counts(engine)["world_model_projections"] == 2
+
+    # Unknown snapshot in scope: not_found.
+    missing = WorldModelPromotionCommand(
+        snapshot_record_id="no-such-record",
+        scope_decision=v2_write.scope_decision,
+        expected_projector_version="v1",
+        replacement=v2_write.projection,
+    )
+    assert (
+        adapter.promote_projection(missing).status
+        is WorldModelPromotionStatus.NOT_FOUND
+    )
+
+    # Replacement describing different content: rejected, pointer intact.
+    alien = make_write(
+        projector_version="v3", attributes={"speed_mps": 1.0}
+    )
+    rejected = adapter.promote_projection(
+        command("v1", replacement=alien.projection)
+    )
+    assert rejected.status is WorldModelPromotionStatus.REJECTED
+    assert _active_version(engine, snapshot_id) == "v1"
