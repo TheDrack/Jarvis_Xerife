@@ -165,7 +165,7 @@ def test_selects_only_reviewed_low_risk_mission_and_builds_roadmap_context(tmp_p
 
     assert selected is not None
     assert selected["criterion_id"] == "C0-CAPABILITY-MAP"
-    assert selected["legacy_capability_id"] == "CAP-058"
+    assert selected["legacy_capability_id"] == "objective:CAP-058"
     assert selected["target_file"] == "app/services/target.py"
     assert selected["tests"] == ["tests/test_target.py"]
     assert '"source_of_truth": "docs/COGNITIVE_ROADMAP.md"' in selected["roadmap_context"]
