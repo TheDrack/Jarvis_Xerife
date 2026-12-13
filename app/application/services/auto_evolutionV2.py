@@ -5,6 +5,10 @@ from typing import Optional
 
 from app.application.services.roadmap_mission_selector import RoadmapMissionSelector
 from app.core.nexus import NexusComponent, nexus
+from app.domain.capabilities.objectives import (
+    ObjectiveCatalogError,
+    normalize_objective_id,
+)
 from app.utils.document_store import document_store
 
 logger = logging.getLogger(__name__)
@@ -62,6 +66,22 @@ class AutoEvolutionServiceV2(NexusComponent):
                     }
 
                 requested_cap_id = context.get("cap_id")
+                if requested_cap_id:
+                    # Legacy bare CAP-### input stays compatible with the
+                    # canonical objective:CAP-### namespace (ADR-006 R1).
+                    try:
+                        requested_cap_id = normalize_objective_id(
+                            str(requested_cap_id)
+                        )
+                    except ObjectiveCatalogError:
+                        return {
+                            "success": False,
+                            "action": action,
+                            "reason": "requested_capability_id_invalid",
+                            "requested_cap_id": context.get("cap_id"),
+                            "eligible_cap_id": mission["id"],
+                            "criterion_id": mission["criterion_id"],
+                        }
                 if requested_cap_id and requested_cap_id != mission["id"]:
                     return {
                         "success": False,
@@ -197,6 +217,11 @@ class AutoEvolutionServiceV2(NexusComponent):
             if isinstance(capabilities, list)
             else 0
         )
+        legacy_unverified = (
+            sum(item.get("status") == "unverified" for item in capabilities if isinstance(item, dict))
+            if isinstance(capabilities, list)
+            else 0
+        )
         return {
             "missions_completed": progress["completed_criteria"],
             "total_missions": progress["total_criteria"],
@@ -210,6 +235,7 @@ class AutoEvolutionServiceV2(NexusComponent):
             "legacy_inventory": {
                 "total_capabilities": legacy_total,
                 "status_complete_count": legacy_complete,
+                "status_unverified_count": legacy_unverified,
                 "is_completion_evidence": False,
             },
         }
