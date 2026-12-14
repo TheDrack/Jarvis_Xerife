@@ -2,9 +2,12 @@
 
 The Markdown roadmap remains the source of truth. This module only accepts
 explicit, reviewed mappings from a roadmap heading to an existing repository
-target and its regression tests. The legacy capability catalog is consulted
-only to resolve the compatibility CAP identifier required by the existing
+target and its regression tests. The objective catalog (`data/capabilities.json`,
+namespace `objective:CAP-###`, ADR-006 R1) is consulted only to resolve the
+compatibility objective identifier required by the existing
 EvolutionOrchestrator pipeline; it never selects or prioritizes a mission.
+Legacy bare `CAP-###` identifiers in the manifest or catalog are normalized
+to the canonical namespace instead of being rejected.
 """
 from __future__ import annotations
 
@@ -19,9 +22,12 @@ from app.application.security.repository_path_policy import (
     protected_prefix_for,
     resolve_repository_path,
 )
+from app.domain.capabilities.objectives import (
+    ObjectiveCatalogError,
+    normalize_objective_id,
+)
 
 _CRITERION_RE = re.compile(r"^C[0-8]-[A-Z0-9]+(?:-[A-Z0-9]+)*$")
-_CAPABILITY_RE = re.compile(r"^CAP-[0-9]+$")
 _PHASE_RE = re.compile(r"^C[0-8]$")
 _ALLOWED_STATUSES = {"ready", "blocked", "complete"}
 _ALLOWED_RISKS = {"low", "medium", "high"}
@@ -104,11 +110,16 @@ class RoadmapMissionSelector:
         if not isinstance(capabilities, list):
             raise RoadmapManifestError("legacy_capability_catalog_schema_invalid")
 
-        identifiers = {
-            item.get("id")
-            for item in capabilities
-            if isinstance(item, dict) and isinstance(item.get("id"), str)
-        }
+        identifiers: set[str] = set()
+        for item in capabilities:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                continue
+            try:
+                identifiers.add(normalize_objective_id(item["id"]))
+            except ObjectiveCatalogError as exc:
+                raise RoadmapManifestError(
+                    "legacy_capability_catalog_id_invalid"
+                ) from exc
         return identifiers
 
     def _load_status_evidence(self, roadmap_content: str) -> dict[str, dict[str, Any]]:
@@ -299,8 +310,12 @@ class RoadmapMissionSelector:
             raise RoadmapManifestError("mission_criterion_id_invalid")
         if not _PHASE_RE.fullmatch(phase) or not criterion_id.startswith(phase + "-"):
             raise RoadmapManifestError("mission_phase_mismatch")
-        if not _CAPABILITY_RE.fullmatch(capability_id):
-            raise RoadmapManifestError("mission_legacy_capability_id_invalid")
+        try:
+            capability_id = normalize_objective_id(capability_id)
+        except ObjectiveCatalogError as exc:
+            raise RoadmapManifestError(
+                "mission_legacy_capability_id_invalid"
+            ) from exc
         if capability_id not in capability_ids:
             raise RoadmapManifestError("mission_legacy_capability_id_unknown")
         if status not in _ALLOWED_STATUSES:
