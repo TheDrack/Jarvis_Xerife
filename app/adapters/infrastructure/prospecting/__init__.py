@@ -13,6 +13,9 @@ from app.adapters.infrastructure.prospecting.cnpj_store import (
     CnpjStoreReport,
 )
 from app.adapters.infrastructure.prospecting.composite import CompositeDiscoveryProvider
+from app.adapters.infrastructure.prospecting.document_adapter import (
+    ProspectingDocumentsAdapter,
+)
 from app.adapters.infrastructure.prospecting.prospecting_adapter import ProspectingAdapter
 from app.adapters.infrastructure.prospecting.external_leads import (
     DEFAULT_LICENSE,
@@ -34,4 +37,5 @@ __all__ = [
     "CompositeDiscoveryProvider",
     "ExternalLeadsAdapter",
     "ProspectingAdapter",
+    "ProspectingDocumentsAdapter",
 ]
