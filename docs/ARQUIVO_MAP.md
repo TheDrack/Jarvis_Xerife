@@ -126,6 +126,9 @@ graph LR
     app_domain_prospecting["<b>prospecting</b><br/><hr/>📄 contracts.py: ProspectEvidenceType, RegistryPresence, ProspectStage<br/>📄 deliverable.py: DeliverableRow, validate_same_prospect_and_tenant<br/>📄 demand.py: RequesterType, MarketDirection, DemandIntent<br/>📄 discovery.py: DiscoveryQuery, validate_cursor, normalize_uf<br/>📄 filters.py: FilterPreset, FilterCatalog, get<br/>📄 geography.py: GeocodingStatus, GeocodingPrecision, GeoCoordinate<br/>📄 icp.py: FitCriterion, CriterionOutcome, IcpWeights<br/>📄 lifecycle.py: InvalidProspectTransition, transition_prospect<br/>📄 market_intelligence.py: MarketIndicator, validate_reference_period, MarketIndicatorDataset<br/>📄 qualification.py: IntentSignalType, IntentStrength, QualificationTier<br/>📄 source_registry.py: SourceKind, AcquisitionMode, SourceStatus"]
     class app_domain_prospecting support
     app_domain --> app_domain_prospecting
+    app_domain_self_funding["<b>self_funding</b><br/><hr/>📄 loop.py: normalize_title, idea_id"]
+    class app_domain_self_funding support
+    app_domain --> app_domain_self_funding
     app_domain_services["<b>services</b><br/><hr/>📄 agent_service.py: AgentService, execute<br/>📄 command_interpreter.py: CommandInterpreter, execute<br/>📄 intent_processor.py: IntentProcessor<br/>📄 llm_command_interpreter.py: LLMCommandInterpreter, execute<br/>📄 reward_signal_provider.py: record<br/>📄 safety_guardian.py: SafetyGuardian, configure<br/>📄 soldier_shield.py: SoldierShield, execute<br/>📄 state_manager.py: StateManager, execute<br/>📄 system_state_tracker.py: SystemStateTracker, execute<br/>📄 vocal_orchestrator.py: VocalOrchestrator, execute"]
     class app_domain_services support
     app_domain --> app_domain_services
@@ -172,6 +175,9 @@ graph LR
     config_prospecting_campaigns["<b>campaigns</b>"]
     class config_prospecting_campaigns support
     config_prospecting --> config_prospecting_campaigns
+    config_self_funding["<b>self_funding</b>"]
+    class config_self_funding support
+    config --> config_self_funding
     config_toolchains["<b>toolchains</b>"]
     class config_toolchains support
     config --> config_toolchains
