@@ -1023,6 +1023,411 @@
         "required": ["success", "found", "source_id", "identity_granularity", "identity_note", "company"],
         "additionalProperties": false
       }
+    },
+    {
+      "tool_id": "prospecting.documents.sample_pdf",
+      "version": "1.0.0",
+      "description": "Gera PDF de amostra de leads do Jarvis Prospecto (ferramenta propria leve, stdlib) no diretorio de documentos configurado.",
+      "adapter_id": "prospecting_documents_adapter",
+      "operation": "generate_sample_pdf",
+      "provider": "Jarvis Prospecto (ferramenta propria, stdlib)",
+      "origin": "first_party",
+      "capabilities": [
+        "prospecting.documents.generate"
+      ],
+      "permissions": [
+        "prospecting.documents.write"
+      ],
+      "allowed_scopes": [
+        "local",
+        "prospecting:documents"
+      ],
+      "execution_mode": "active_bounded",
+      "trust_level": "system",
+      "data_classification": "internal",
+      "side_effects": [
+        "write_local_document"
+      ],
+      "rate_limit": {
+        "requests": 20,
+        "window_seconds": 60
+      },
+      "timeout_seconds": 30,
+      "cost_units": 1,
+      "idempotency": "required",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "leads": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "nome": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "empresa": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "cnpj": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "phone": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "telefone": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "email": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "city": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "cidade": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "segment": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "segmento": {
+                  "type": "string",
+                  "maxLength": 200
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "generated_on": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "segment": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "city": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,60}$"
+          }
+        },
+        "required": [
+          "leads",
+          "generated_on"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "leads": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "success",
+          "path",
+          "bytes",
+          "sha256"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "tool_id": "prospecting.documents.sample_spreadsheet",
+      "version": "1.0.0",
+      "description": "Gera planilha XLSX/CSV da amostra de leads do Jarvis Prospecto (ferramenta propria leve, stdlib).",
+      "adapter_id": "prospecting_documents_adapter",
+      "operation": "generate_sample_spreadsheet",
+      "provider": "Jarvis Prospecto (ferramenta propria, stdlib)",
+      "origin": "first_party",
+      "capabilities": [
+        "prospecting.documents.generate"
+      ],
+      "permissions": [
+        "prospecting.documents.write"
+      ],
+      "allowed_scopes": [
+        "local",
+        "prospecting:documents"
+      ],
+      "execution_mode": "active_bounded",
+      "trust_level": "system",
+      "data_classification": "internal",
+      "side_effects": [
+        "write_local_document"
+      ],
+      "rate_limit": {
+        "requests": 20,
+        "window_seconds": 60
+      },
+      "timeout_seconds": 30,
+      "cost_units": 1,
+      "idempotency": "required",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "leads": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "nome": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "empresa": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "cnpj": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "phone": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "telefone": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "email": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "city": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "cidade": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "segment": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "segmento": {
+                  "type": "string",
+                  "maxLength": 200
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,60}$"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "xlsx",
+              "csv"
+            ]
+          }
+        },
+        "required": [
+          "leads"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "leads": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "success",
+          "path",
+          "bytes",
+          "sha256"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "tool_id": "prospecting.documents.offer_pdf",
+      "version": "1.0.0",
+      "description": "Gera PDF de proposta do Jarvis Prospecto com os niveis de preco parametrizados (ferramenta propria leve, stdlib).",
+      "adapter_id": "prospecting_documents_adapter",
+      "operation": "generate_offer_pdf",
+      "provider": "Jarvis Prospecto (ferramenta propria, stdlib)",
+      "origin": "first_party",
+      "capabilities": [
+        "prospecting.documents.generate"
+      ],
+      "permissions": [
+        "prospecting.documents.write"
+      ],
+      "allowed_scopes": [
+        "local",
+        "prospecting:documents"
+      ],
+      "execution_mode": "active_bounded",
+      "trust_level": "system",
+      "data_classification": "internal",
+      "side_effects": [
+        "write_local_document"
+      ],
+      "rate_limit": {
+        "requests": 20,
+        "window_seconds": 60
+      },
+      "timeout_seconds": 30,
+      "cost_units": 1,
+      "idempotency": "required",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "generated_on": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "client_name": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "segment": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "city": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "validity_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 90
+          },
+          "slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,60}$"
+          },
+          "pricing": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "essential_per_lead": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "professional_per_lead": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "launch_price": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "premium_campaign": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "launch_leads": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        },
+        "required": [
+          "generated_on"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "leads": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "success",
+          "path",
+          "bytes",
+          "sha256"
+        ],
+        "additionalProperties": true
+      }
     }
   ]
 }
