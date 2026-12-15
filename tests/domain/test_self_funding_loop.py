@@ -171,3 +171,63 @@ def test_seed_catalog_evaluates_without_gates_bypass(tmp_path):
             assert decision == "propor", title
     active = [e for e in store.experiments().values() if e["status"] == "ativo"]
     assert any(e["id"] == "exp-prospecto" for e in active)
+
+
+def test_evidence_facts_are_recorded_in_rationale():
+    idea = good_idea(evidence=["demanda visível nas empresas contatadas", "  "])
+    evaluation = evaluate_idea(idea, now=NOW)
+    assert any(
+        r == "evidência: demanda visível nas empresas contatadas"
+        for r in evaluation.rationale
+    )
+
+
+def test_designed_experiment_overrides_generic_defaults(tmp_path):
+    idea = good_idea(experiment={
+        "hypothesis": "Hipótese desenhada.",
+        "metric": "receita_brl",
+        "days": 14,
+        "kill_criterion": "matar assim",
+        "scale_criterion": "escalar assim",
+    })
+    store = SelfFundingStore(tmp_path / "store.jsonl")
+    run_cycle(store, FakeSource([idea]), now=NOW)
+    exp = store.experiments()[f"exp-{idea.id.removeprefix('idea-')}"]
+    assert exp["hypothesis"] == "Hipótese desenhada."
+    assert exp["kill_criterion"] == "matar assim"
+    assert exp["deadline"] == (NOW + timedelta(days=14)).isoformat()
+
+
+def test_malformed_experiment_design_falls_back_safely(tmp_path):
+    idea = good_idea(experiment={"days": "muitos", "hypothesis": 42})
+    store = SelfFundingStore(tmp_path / "store.jsonl")
+    run_cycle(store, FakeSource([idea]), now=NOW)
+    exp = store.experiments()[f"exp-{idea.id.removeprefix('idea-')}"]
+    assert exp["deadline"] == (NOW + timedelta(days=30)).isoformat()
+    assert exp["hypothesis"] == idea.summary
+
+
+def test_new_fronts_catalog_scores_and_gates(tmp_path):
+    catalog = ROOT / "config" / "self_funding" / "research_catalog.json"
+    source = CatalogResearchSource(catalog)
+    store = SelfFundingStore(tmp_path / "store.jsonl")
+    result = run_cycle(store, source, topics=source.topics(), now=NOW,
+                       max_ideas=20)
+    by_title = {e["title"]: e for e in result["evaluations"]}
+    expected = {
+        "Relatório de mercado local por segmento (PDF)": (87, "testar"),
+        "Atendente de WhatsApp com IA para empresa local (instalação + mensalidade)": (77, "testar"),
+        "Monitoramento de concorrente/CNPJ por assinatura": (68, "testar"),
+        "Automação sob medida para escritório (serviço)": (64, "testar"),
+        "Templates e skills de agente para desenvolvedores": (69, "propor"),
+        "Conteúdo técnico com afiliado (dev/IA)": (55, "propor"),
+    }
+    for title, (score, decision) in expected.items():
+        assert by_title[title]["score"] == score, title
+        assert by_title[title]["decision"] == decision, title
+        assert any(r.startswith("evidência:") for r in by_title[title]["rationale"])
+    experiments = {e["title"]: e for e in store.experiments().values()}
+    # Gate-blocked fronts are proposals, never active experiments.
+    assert experiments["Templates e skills de agente para desenvolvedores"]["status"] == "proposto"
+    assert experiments["Conteúdo técnico com afiliado (dev/IA)"]["status"] == "proposto"
+    assert experiments["Relatório de mercado local por segmento (PDF)"]["status"] == "ativo"

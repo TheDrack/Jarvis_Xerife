@@ -1,1 +1,209 @@
-{"description":"Catálogo da rotina de pesquisa de monetização do auto-suprimento. Tópicos rotativos amplos; candidatos-semente avaliados no primeiro ciclo. Novas pesquisas (web/GitHub) alimentam o mesmo formato. Ideias com gate viram proposta registrada, nunca execução.","seed_ideas":[{"capability_fit":9,"cost_brl":0,"days_to_first_revenue":30,"effort":3,"legal_risk":1,"source":"catalog","summary":"Assinatura Profissional do Prospecto: lista fresca mensal de até 200 leads do segmento do cliente por R$ 197/mês, reaproveitando o pipeline atual.","title":"Lista B2B recorrente por segmento (assinatura mensal)"},{"capability_fit":8,"cost_brl":0,"days_to_first_revenue":21,"effort":4,"legal_risk":2,"source":"catalog","summary":"Cliente manda a lista dele; Jarvis devolve telefone/e-mail conferidos, porte e situação cadastral, cobrando por registro enriquecido.","title":"Enriquecimento de lista do cliente sob demanda"},{"capability_fit":8,"cost_brl":0,"days_to_first_revenue":30,"effort":5,"legal_risk":1,"source":"catalog","summary":"Relatório semanal de CNPJs novos por CNAE/cidade para quem vende para empresas recém-abertas (contabilidade, gráficas, mobiliário).","title":"Alerta de empresas novas abertas na região"},{"capability_fit":7,"cost_brl":0,"days_to_first_revenue":60,"effort":7,"legal_risk":2,"requires_account":true,"requires_cnpj":true,"source":"catalog","summary":"API paga de consulta de empresa com contatos e geocodificação. Exige conta em plataforma de cobrança e provavelmente CNPJ.","title":"API pública de consulta CNPJ enriquecida"},{"capability_fit":7,"cost_brl":0,"days_to_first_revenue":45,"effort":6,"legal_risk":4,"requires_dispatch":true,"source":"catalog","summary":"Nível Premium do Prospecto (R$ 497/campanha). Exige relay de disparo configurado e aprovação por campanha; fora da política atual de envio manual pelo usuário.","title":"Campanha de outreach gerenciada (Premium)"},{"capability_fit":4,"cost_brl":0,"days_to_first_revenue":90,"effort":6,"legal_risk":2,"requires_account":true,"source":"catalog","summary":"Blog/canal com conteúdo de IA e links de afiliado. Exige conta em plataforma em nome do usuário e receita lenta e incerta.","title":"Conteúdo afiliado gerado por IA"}],"topics":["produtos de dados B2B e listas qualificadas","automações vendáveis para PMEs","micro-SaaS e APIs de dados abertos","serviços de agente de IA para empresas locais","conteúdo e afiliados com IA","relatórios de mercado local automatizados","enriquecimento e validação de contatos sob demanda","monitoramento de empresas novas por CNPJ/região"]}
+{
+  "description": "Catálogo da rotina de pesquisa de monetização do auto-suprimento. Tópicos rotativos amplos; candidatos-semente avaliados no primeiro ciclo. Novas pesquisas (web/GitHub) alimentam o mesmo formato. Ideias com gate viram proposta registrada, nunca execução.",
+  "seed_ideas": [
+    {
+      "capability_fit": 9,
+      "cost_brl": 0,
+      "days_to_first_revenue": 30,
+      "effort": 3,
+      "legal_risk": 1,
+      "source": "catalog",
+      "summary": "Assinatura Profissional do Prospecto: lista fresca mensal de até 200 leads do segmento do cliente por R$ 197/mês, reaproveitando o pipeline atual.",
+      "title": "Lista B2B recorrente por segmento (assinatura mensal)"
+    },
+    {
+      "capability_fit": 8,
+      "cost_brl": 0,
+      "days_to_first_revenue": 21,
+      "effort": 4,
+      "legal_risk": 2,
+      "source": "catalog",
+      "summary": "Cliente manda a lista dele; Jarvis devolve telefone/e-mail conferidos, porte e situação cadastral, cobrando por registro enriquecido.",
+      "title": "Enriquecimento de lista do cliente sob demanda"
+    },
+    {
+      "capability_fit": 8,
+      "cost_brl": 0,
+      "days_to_first_revenue": 30,
+      "effort": 5,
+      "legal_risk": 1,
+      "source": "catalog",
+      "summary": "Relatório semanal de CNPJs novos por CNAE/cidade para quem vende para empresas recém-abertas (contabilidade, gráficas, mobiliário).",
+      "title": "Alerta de empresas novas abertas na região"
+    },
+    {
+      "capability_fit": 7,
+      "cost_brl": 0,
+      "days_to_first_revenue": 60,
+      "effort": 7,
+      "legal_risk": 2,
+      "requires_account": true,
+      "requires_cnpj": true,
+      "source": "catalog",
+      "summary": "API paga de consulta de empresa com contatos e geocodificação. Exige conta em plataforma de cobrança e provavelmente CNPJ.",
+      "title": "API pública de consulta CNPJ enriquecida"
+    },
+    {
+      "capability_fit": 7,
+      "cost_brl": 0,
+      "days_to_first_revenue": 45,
+      "effort": 6,
+      "legal_risk": 4,
+      "requires_dispatch": true,
+      "source": "catalog",
+      "summary": "Nível Premium do Prospecto (R$ 497/campanha). Exige relay de disparo configurado e aprovação por campanha; fora da política atual de envio manual pelo usuário.",
+      "title": "Campanha de outreach gerenciada (Premium)"
+    },
+    {
+      "capability_fit": 4,
+      "cost_brl": 0,
+      "days_to_first_revenue": 90,
+      "effort": 6,
+      "legal_risk": 2,
+      "requires_account": true,
+      "source": "catalog",
+      "summary": "Blog/canal com conteúdo de IA e links de afiliado. Exige conta em plataforma em nome do usuário e receita lenta e incerta.",
+      "title": "Conteúdo afiliado gerado por IA"
+    },
+    {
+      "title": "Atendente de WhatsApp com IA para empresa local (instalação + mensalidade)",
+      "summary": "Instalação de atendente de IA no WhatsApp oficial do cliente (responde dúvidas, catálogo, horário, encaminha para humano) por taxa de instalação + mensalidade de suporte/ajustes. Conta e número são do cliente; sem disparo em massa e sem automação não-oficial.",
+      "source": "catalog",
+      "effort": 5,
+      "cost_brl": 0,
+      "days_to_first_revenue": 14,
+      "capability_fit": 9,
+      "legal_risk": 3,
+      "evidence": [
+        "empresas contatadas na rotina de vendas já usam menu/atendimento automatizado no WhatsApp: demanda visível, não hipotética",
+        "Jarvis já é plataforma de agentes (core multiagente, LLM em tier gratuito configurado): o atendente é configuração/template, não produto novo do zero",
+        "ticket de instalação + mensalidade é o maior das frentes novas e recorrente; cliente paga via Pix PF, sem CNPJ"
+      ],
+      "experiment": {
+        "hypothesis": "Empresas locais que já usam menu no WhatsApp pagam instalação (R$ 497) + mensalidade (R$ 147/mês) por atendente de IA no número oficial delas.",
+        "metric": "receita_brl",
+        "days": 30,
+        "kill_criterion": "30 dias / 40 contatos qualificados sem nenhuma reunião ou instalação fechada",
+        "scale_criterion": "1ª instalação paga; escalar com template reutilizável e fila própria dentro da política de 10 contatos/dia"
+      }
+    },
+    {
+      "title": "Relatório de mercado local por segmento (PDF)",
+      "summary": "Retrato agregado do segmento na região (total de empresas ativas, cidades, porte, aberturas por ano, cobertura de contato) gerado da base CNPJ existente e entregue em PDF pela ferramenta própria de documentos. Preço sugerido R$ 147 por relatório; pode acompanhar a lista do Prospecto como upsell.",
+      "source": "catalog",
+      "effort": 3,
+      "cost_brl": 0,
+      "days_to_first_revenue": 14,
+      "capability_fit": 9,
+      "legal_risk": 1,
+      "evidence": [
+        "base SC já coletada (3,6 milhões de estabelecimentos, 1,5 milhão ativos; DuckDB competência 2026-11 no Termux): dado real já existe, custo de coleta zero",
+        "ferramenta própria de documentos em PDF pronta e mesclada (PR #941): gerador do relatório reaproveita a mesma infra stdlib",
+        "dado agregado de fonte pública oficial (Receita Federal): risco LGPD mínimo, sem contato pessoal no relatório"
+      ],
+      "experiment": {
+        "hypothesis": "Empresas B2B pagam R$ 147 por um retrato do segmento delas na região antes/depois de comprar a lista.",
+        "metric": "receita_brl",
+        "days": 30,
+        "kill_criterion": "30 dias oferecendo junto da fila do Prospecto sem nenhuma venda nem pedido de amostra do relatório",
+        "scale_criterion": "1ª venda; escalar como upsell padrão da lista e relatório trimestral recorrente"
+      }
+    },
+    {
+      "title": "Monitoramento de concorrente/CNPJ por assinatura",
+      "summary": "Assinatura mensal que avisa mudanças em CNPJs acompanhados (situação cadastral, endereço, telefone, novos concorrentes no CNAE/cidade) comparando competências da base. Preço sugerido R$ 97/mês por até 20 CNPJs.",
+      "source": "catalog",
+      "effort": 6,
+      "cost_brl": 0,
+      "days_to_first_revenue": 30,
+      "capability_fit": 8,
+      "legal_risk": 2,
+      "evidence": [
+        "pipeline de coleta/competências da base CNPJ já roda no Termux: monitoramento é diff entre competências, não coleta nova",
+        "relacionado ao alerta de empresas novas (73) já registrado, mas vende vigilância de concorrentes nomeados, outro comprador e outro motivo de compra"
+      ],
+      "experiment": {
+        "hypothesis": "Empresas pagam R$ 97/mês para saber de mudanças nos concorrentes e novos entrantes do segmento/cidade.",
+        "metric": "receita_brl",
+        "days": 45,
+        "kill_criterion": "45 dias sem assinante nem lista de CNPJs enviada por interessado",
+        "scale_criterion": "1º assinante pagante por 2 meses seguidos"
+      }
+    },
+    {
+      "title": "Automação sob medida para escritório (serviço)",
+      "summary": "Automação pontual para escritório local (planilha, relatório, integração, rotina de dados) vendida como projeto fechado com escopo curto, usando a experiência de desenvolvedor sênior do usuário e os agentes para construir. Preço sugerido a partir de R$ 997 por projeto pequeno.",
+      "source": "catalog",
+      "effort": 8,
+      "cost_brl": 0,
+      "days_to_first_revenue": 30,
+      "capability_fit": 8,
+      "legal_risk": 2,
+      "evidence": [
+        "usuário é desenvolvedor Python sênior/arquiteto: capacidade já existe, custo zero para testar a oferta",
+        "esforço alto por cliente (descoberta, construção, suporte) e venda consultiva lenta pelo celular: por isso score abaixo das frentes de produto"
+      ],
+      "experiment": {
+        "hypothesis": "Escritórios locais pagam projeto fechado a partir de R$ 997 por uma automação de rotina com escopo de até 2 semanas.",
+        "metric": "receita_brl",
+        "days": 45,
+        "kill_criterion": "45 dias sem nenhuma conversa de escopo com orçamento aprovado",
+        "scale_criterion": "1º projeto pago e entregue; transformar o padrão repetido em produto/template"
+      }
+    },
+    {
+      "title": "Templates e skills de agente para desenvolvedores",
+      "summary": "Pacotes reutilizáveis (templates de agente, skills, harness leve) vendidos a desenvolvedores. Exige conta em plataforma de venda/checkout em nome do usuário para distribuição e pagamento internacional.",
+      "source": "catalog",
+      "effort": 5,
+      "cost_brl": 0,
+      "days_to_first_revenue": 45,
+      "capability_fit": 7,
+      "legal_risk": 1,
+      "requires_account": true,
+      "evidence": [
+        "o próprio Jarvis_Xerife é a vitrine e a fonte dos templates: custo de produção baixo",
+        "sem conta em plataforma não há checkout/distribuição: gate do usuário, vira proposta"
+      ],
+      "experiment": {
+        "hypothesis": "Desenvolvedores pagam por templates/skills de agente prontos extraídos do Jarvis.",
+        "metric": "receita_brl",
+        "days": 60,
+        "kill_criterion": "sem conta aprovada pelo usuário, não executa; com conta, 60 dias sem venda encerra",
+        "scale_criterion": "primeiras vendas e avaliações positivas na plataforma"
+      }
+    },
+    {
+      "title": "Conteúdo técnico com afiliado (dev/IA)",
+      "summary": "Conteúdo técnico de desenvolvedor (Jarvis, agentes, automação) com links de afiliado de ferramentas. Refina a semente genérica de conteúdo afiliado já registrada: aqui o ativo é a autoridade técnica do usuário. Exige conta em programa de afiliados/plataforma em nome dele.",
+      "source": "catalog",
+      "effort": 5,
+      "cost_brl": 0,
+      "days_to_first_revenue": 60,
+      "capability_fit": 6,
+      "legal_risk": 1,
+      "requires_account": true,
+      "evidence": [
+        "usuário desenvolvedor sênior construindo agente em público: conteúdo nasce do trabalho real, custo zero",
+        "receita lenta e dependente de audiência/conta de afiliado: gate do usuário, vira proposta"
+      ],
+      "experiment": {
+        "hypothesis": "Conteúdo técnico consistente gera receita de afiliado de ferramentas de dev/IA.",
+        "metric": "receita_brl",
+        "days": 90,
+        "kill_criterion": "sem conta aprovada pelo usuário, não executa; com conta, 90 dias sem clique qualificado encerra",
+        "scale_criterion": "primeira comissão e crescimento mensal de audiência"
+      }
+    }
+  ],
+  "topics": [
+    "produtos de dados B2B e listas qualificadas",
+    "automações vendáveis para PMEs",
+    "micro-SaaS e APIs de dados abertos",
+    "serviços de agente de IA para empresas locais",
+    "conteúdo e afiliados com IA",
+    "relatórios de mercado local automatizados",
+    "enriquecimento e validação de contatos sob demanda",
+    "monitoramento de empresas novas por CNPJ/região"
+  ]
+}

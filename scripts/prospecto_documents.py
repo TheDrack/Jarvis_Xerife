@@ -11,6 +11,12 @@ Uso (VM ou Termux, só stdlib):
     python scripts/prospecto_documents.py offer \
         --output proposta.pdf --client "Empresa X" \
         --segment construtoras --city Florianopolis --date 14/12/2026
+    python scripts/prospecto_documents.py market-report \
+        --input empresas.json --output relatorio.pdf \
+        --segment construtoras --city "Grande Florianopolis" \
+        --competence 2026-11 --price-brl 147
+    python scripts/prospecto_documents.py service-offer \
+        --config oferta.json --output oferta.pdf
 
 Entrada de leads: JSON (lista de objetos) ou CSV (``;`` ou ``,``).
 Com ``--json`` imprime o resultado como objeto JSON (padrão da skill
@@ -35,11 +41,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.adapters.infrastructure.prospecting.documents import (  # noqa: E402
     OfferPricing,
     normalize_leads,
+    render_market_report_pdf,
     render_offer_pdf,
     render_sample_csv,
     render_sample_pdf,
     render_sample_xlsx,
+    render_service_offer_pdf,
 )
+from app.domain.self_funding.market_report import build_market_report  # noqa: E402
 
 
 def _load_leads(path: Path) -> list[dict]:
@@ -47,7 +56,7 @@ def _load_leads(path: Path) -> list[dict]:
     if path.suffix.lower() == ".json":
         payload = json.loads(text)
         if isinstance(payload, dict):
-            payload = payload.get("leads", [])
+            payload = payload.get("leads", payload.get("rows", []))
         if not isinstance(payload, list):
             raise ValueError("JSON de leads deve ser uma lista de objetos")
         return payload
@@ -91,6 +100,24 @@ def main(argv: list[str] | None = None) -> int:
     offer.add_argument("--pricing-json", default="")
     offer.add_argument("--json", action="store_true")
 
+    market = sub.add_parser("market-report", help="PDF de relatório de mercado local")
+    market.add_argument("--input", required=True, help="JSON/CSV de empresas da base")
+    market.add_argument("--output", required=True)
+    market.add_argument("--segment", required=True)
+    market.add_argument("--city", default="")
+    market.add_argument("--competence", default="")
+    market.add_argument("--price-brl", type=float, default=None)
+    market.add_argument("--example", action="store_true",
+                        help="marca o PDF como dados de exemplo (fictícios)")
+    market.add_argument("--date", default=date.today().strftime("%d/%m/%Y"))
+    market.add_argument("--json", action="store_true")
+
+    service = sub.add_parser("service-offer", help="PDF genérico de oferta de serviço")
+    service.add_argument("--config", required=True, help="JSON da oferta")
+    service.add_argument("--output", required=True)
+    service.add_argument("--date", default=date.today().strftime("%d/%m/%Y"))
+    service.add_argument("--json", action="store_true")
+
     args = parser.parse_args(argv)
     output = Path(args.output).expanduser()
     try:
@@ -110,6 +137,32 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 raise ValueError("saida da planilha deve terminar em .xlsx ou .csv")
             extra = {"leads": len(leads)}
+        elif args.command == "market-report":
+            report = build_market_report(
+                _load_leads(Path(args.input)),
+                segment=args.segment,
+                city=args.city,
+                competence=args.competence,
+                example=args.example,
+            )
+            content = render_market_report_pdf(
+                report.as_dict(), generated_on=args.date,
+                price_brl=args.price_brl,
+            )
+            extra = {"total": report.total, "example": report.example}
+        elif args.command == "service-offer":
+            config = json.loads(Path(args.config).read_text(encoding="utf-8"))
+            if not isinstance(config, dict):
+                raise ValueError("config da oferta deve ser um objeto JSON")
+            allowed = {"title", "subtitle", "intro", "bullets", "price_lines",
+                       "terms", "validity_days", "example", "brand"}
+            unknown = sorted(set(config) - allowed)
+            if unknown:
+                raise ValueError(f"campos desconhecidos na oferta: {', '.join(unknown)}")
+            content = render_service_offer_pdf(
+                generated_on=args.date, **config
+            )
+            extra = {}
         else:
             pricing = (
                 OfferPricing.from_mapping(json.loads(args.pricing_json))

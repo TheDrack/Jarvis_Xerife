@@ -66,3 +66,36 @@ Loop contínuo e mensurável em `app/domain/self_funding/`:
 - Fatias seguintes: fonte de pesquisa web/GitHub real, store no
   Supabase (DDL é gate do usuário), alerta proativo de idle e de
   experimento vencendo o prazo, e propostas com decisão em uma palavra.
+
+## Fatia 2 (2026-12-14): frentes novas pontuadas e ofertas prontas
+
+Seis frentes registradas no catálogo com evidência por score e
+experimento desenhado (hipótese/métrica/prazo/matar-escalar no próprio
+catálogo; o loop grava o desenho, não um genérico):
+
+| Frente | Score | Decisão |
+|---|---|---|
+| Relatório de mercado local por segmento (PDF) | 87 | testar |
+| Atendente de WhatsApp com IA (instalação + mensalidade) | 77 | testar |
+| Templates/skills de agente para desenvolvedores | 69 | propor (gate: conta em plataforma) |
+| Monitoramento de concorrente/CNPJ por assinatura | 68 | testar |
+| Automação sob medida para escritório | 64 | testar |
+| Conteúdo técnico com afiliado | 55 | propor (gate: conta de afiliado) |
+
+As duas mais fortes fora do Prospecto ganharam oferta pronta
+(materiais do operador fora do repo): relatório de mercado
+(R$ 147/relatório; gerador em `app/domain/self_funding/market_report.py`
++ `render_market_report_pdf`, dado real só da base existente com
+competência registrada, exemplo sempre marcado) e atendente de
+WhatsApp (instalação R$ 497 + R$ 147/mês; conta/número oficiais do
+cliente, sem disparo em massa, sem automação não-oficial).
+
+Entrada na fila sem quebrar a política aprovada: as frentes novas
+**compartilham o mesmo teto** de 10 contatos com WhatsApp/dia
+(9h–18h, dias úteis), um canal por comprador e dedup contra quem já
+foi abordado pelo Prospecto — empresa abordada por uma frente não
+recebe abordagem de outra no mesmo ciclo; opt-out vale para todas.
+O relatório entra primeiro como upsell/amostra para quem já conversa
+(não consome contato novo); o atendente usa no máximo 3 dos 10
+contatos/dia, priorizando empresas que já exibem menu/atendimento
+automatizado (demanda visível) e que não estão na fila do Prospecto.
