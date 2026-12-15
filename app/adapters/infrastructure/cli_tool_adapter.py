@@ -82,6 +82,9 @@ class CliOperationSpec:
 
     executable: str
     workdir: str
+    # Fixed argv inserted after the executable (e.g. a script path when
+    # the executable is an interpreter). Operator-declared, never input.
+    argv_prefix: tuple[str, ...] = ()
     subcommand: tuple[str, ...] = ()
     arguments: tuple[CliArgument, ...] = ()
     json_output: bool = True
@@ -137,7 +140,7 @@ def build_argv(spec: CliOperationSpec, inputs: dict[str, Any]) -> list[str]:
     if unknown:
         raise _refuse(f"unknown fields: {', '.join(unknown)}")
     workdir = Path(spec.workdir).resolve()
-    argv: list[str] = [spec.executable, *spec.subcommand]
+    argv: list[str] = [spec.executable, *spec.argv_prefix, *spec.subcommand]
     for arg in spec.arguments:
         if arg.name not in inputs or inputs[arg.name] is None:
             if arg.required:

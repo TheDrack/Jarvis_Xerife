@@ -8,7 +8,6 @@ installed; manifests here exist only in tests.
 from __future__ import annotations
 
 import os
-import stat
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -38,18 +37,16 @@ def workdir(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def executable(tmp_path: Path) -> str:
-    # Wrap the fake harness in an executable script so the adapter sees
-    # a real absolute-path executable, like an admitted harness binary.
-    wrapper = tmp_path / "cli-anything-fake"
-    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n')
-    wrapper.chmod(wrapper.stat().st_mode | stat.S_IEXEC)
-    return str(wrapper)
+def executable() -> str:
+    # Interpreter + script via argv_prefix: no executable wrapper file,
+    # so the tests also pass on CI mounts where tmp is noexec.
+    return sys.executable
 
 
 def make_spec(executable: str, workdir: Path, **overrides) -> CliOperationSpec:
     kwargs = dict(
         executable=executable,
+        argv_prefix=(str(FAKE),),
         workdir=str(workdir),
         subcommand=("greet",),
         arguments=(
@@ -70,7 +67,7 @@ def make_spec(executable: str, workdir: Path, **overrides) -> CliOperationSpec:
 def test_build_argv_allowlisted_fields_only(executable, workdir):
     spec = make_spec(executable, workdir)
     argv = build_argv(spec, {"name": "jarvis", "verbose": True})
-    assert argv == [executable, "greet", "--name", "jarvis", "--verbose", "--json"]
+    assert argv == [executable, str(FAKE), "greet", "--name", "jarvis", "--verbose", "--json"]
 
 
 def test_unknown_field_refused(executable, workdir):
