@@ -296,10 +296,10 @@ def _wrap(text: str, max_width: float, size: float) -> list[str]:
     return lines or [""]
 
 
-def _header(page: _Page, title: str, subtitle: str) -> None:
+def _header(page: _Page, title: str, subtitle: str, brand: str = "JARVIS PROSPECTO") -> None:
     page.rect(0, page.height - 74, page.width, 74, _NAVY)
     page.rect(0, page.height - 78, page.width, 4, _CYAN)
-    page.text(36, page.height - 42, "JARVIS PROSPECTO", size=11, bold=True, color=_CYAN)
+    page.text(36, page.height - 42, brand, size=11, bold=True, color=_CYAN)
     page.text(36, page.height - 64, title, size=17, bold=True, color=_WHITE)
     if subtitle:
         page.text(
@@ -496,6 +496,273 @@ def render_offer_pdf(
     )
     _footer(page, generated_on, 1, 1)
     return _build_pdf([page], "Jarvis Prospecto - Proposta")
+
+
+# ---------------------------------------------------------------------------
+# Relatório de mercado local e oferta genérica de serviço (auto-suprimento).
+# ---------------------------------------------------------------------------
+
+
+def _clean_long(value: Any, *, limit: int = 500) -> str:
+    text = re.sub(r"[\x00-\x1f\x7f]", " ", str(value or ""))
+    return re.sub(r"\s+", " ", text).strip()[:limit]
+
+
+def _count(value: Any, *, field_name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{field_name} deve ser inteiro >= 0")
+    return value
+
+
+def _pairs(value: Any, *, field_name: str) -> list[tuple[str, int]]:
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)) or len(value) > 20:
+        raise ValueError(f"{field_name} deve ser lista de até 20 pares")
+    out: list[tuple[str, int]] = []
+    for item in value:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            raise ValueError(f"{field_name}: cada item deve ser [rotulo, contagem]")
+        label = _clean_long(item[0], limit=80)
+        if label:
+            out.append((label, _count(item[1], field_name=field_name)))
+    return out
+
+
+class _Flow:
+    """Fluxo retrato com quebra de página para relatórios/ofertas."""
+
+    def __init__(self, title: str, subtitle: str, brand: str) -> None:
+        self.width, self.height = 595.0, 842.0
+        self.title, self.subtitle, self.brand = title, subtitle, brand
+        self.pages: list[_Page] = []
+        self.page = self._new_page()
+        self.y = self.height - 116
+
+    def _new_page(self) -> _Page:
+        page = _Page(self.width, self.height)
+        _header(page, self.title, self.subtitle, brand=self.brand)
+        self.pages.append(page)
+        return page
+
+    def ensure(self, space: float) -> None:
+        if self.y - space < 70:
+            self.page = self._new_page()
+            self.y = self.height - 116
+
+    def heading(self, text: str) -> None:
+        self.ensure(44)
+        self.y -= 14
+        self.page.text(36, self.y, _fit(text, self.width - 72, 12.5),
+                       size=12.5, bold=True, color=_NAVY)
+        self.y -= 8
+
+    def paragraph(self, text: str, *, size: float = 10.5, color=_INK,
+                  bold: bool = False) -> None:
+        for line in _wrap(_clean_long(text), self.width - 72, size):
+            self.ensure(18)
+            self.y -= 16
+            self.page.text(36, self.y, _fit(line, self.width - 72, size),
+                           size=size, bold=bold, color=color)
+
+    def bullet(self, text: str) -> None:
+        lines = _wrap(_clean_long(text), self.width - 96, 10.5)
+        for index, line in enumerate(lines):
+            self.ensure(18)
+            self.y -= 16
+            if index == 0:
+                self.page.text(40, self.y, "•", size=10.5, bold=True, color=_CYAN)
+            self.page.text(56, self.y, _fit(line, self.width - 96, 10.5), size=10.5)
+
+    def table(self, rows: list[tuple[str, int]], total: int) -> None:
+        for index, (label, count) in enumerate(rows):
+            self.ensure(20)
+            self.y -= 18
+            if index % 2 == 0:
+                self.page.rect(36, self.y - 4, self.width - 72, 18, _ZEBRA)
+            pct = f"{100.0 * count / total:.1f}%".replace(".", ",") if total else "-"
+            self.page.text(44, self.y, _fit(label, 330, 10.5), size=10.5)
+            right = f"{count:,}".replace(",", ".") + f"  ({pct})"
+            self.page.text(self.width - 44 - len(right) * 5.6, self.y, right,
+                           size=10.5, bold=True)
+
+    def example_banner(self) -> None:
+        self.ensure(40)
+        self.y -= 30
+        self.page.rect(36, self.y - 6, self.width - 72, 30, (0.85, 0.45, 0.05))
+        self.page.text(
+            48, self.y + 4,
+            "DADOS DE EXEMPLO — números fictícios, só para demonstração",
+            size=10.5, bold=True, color=_WHITE,
+        )
+        self.y -= 10
+
+    def build(self, generated_on: str, pdf_title: str) -> bytes:
+        total = len(self.pages)
+        for index, page in enumerate(self.pages):
+            _footer(page, generated_on, index + 1, total)
+        return _build_pdf(self.pages, pdf_title)
+
+
+def render_market_report_pdf(
+    report: Mapping[str, Any],
+    *,
+    generated_on: str,
+    price_brl: float | None = None,
+) -> bytes:
+    """PDF do relatório de mercado local a partir dos agregados.
+
+    ``report`` é o dict de ``build_market_report(...).as_dict()`` (ou
+    equivalente). Com ``example=True`` o documento é marcado como
+    exemplo em destaque — número fictício nunca passa por real.
+    """
+    if not isinstance(report, Mapping):
+        raise ValueError("report deve ser um objeto/dict de agregados")
+    generated_on = _clean(generated_on, field_name="generated_on")
+    if not generated_on:
+        raise ValueError("generated_on é obrigatório (determinismo)")
+    segment = _clean_long(report.get("segment"), limit=120)
+    if not segment:
+        raise ValueError("segment é obrigatório")
+    city = _clean_long(report.get("city"), limit=80)
+    total = _count(report.get("total"), field_name="total")
+    if total == 0:
+        raise ValueError("total deve ser > 0")
+    example = bool(report.get("example"))
+    subtitle = " - ".join(part for part in (segment, city) if part)
+    flow = _Flow("Relatório de mercado local", subtitle, "JARVIS")
+    if example:
+        flow.example_banner()
+    flow.paragraph(
+        f"Empresas ativas do segmento {segment}"
+        + (f" em {city} e região" if city else " na região")
+        + f": {total:,}".replace(",", ".")
+        + " estabelecimentos na base consultada.",
+        size=11.5, bold=True,
+    )
+    coverage = [
+        ("Com telefone no cadastro", _count(report.get("with_phone", 0),
+                                            field_name="with_phone")),
+        ("Com e-mail no cadastro", _count(report.get("with_email", 0),
+                                          field_name="with_email")),
+        ("Com celular provável (candidato a WhatsApp)",
+         _count(report.get("with_whatsapp_candidate", 0),
+                field_name="with_whatsapp_candidate")),
+    ]
+    for label, count in coverage:
+        if count > total:
+            raise ValueError(f"{label}: contagem maior que o total")
+    flow.heading("Cobertura de contato")
+    flow.table([(label, count) for label, count in coverage if count], total)
+    for key, title in (("by_city", "Onde estão (cidades)"),
+                       ("by_size", "Porte das empresas"),
+                       ("opened_by_year", "Aberturas por ano")):
+        rows = _pairs(report.get(key), field_name=key)
+        if any(count > total for _, count in rows):
+            raise ValueError(f"{key}: contagem maior que o total")
+        if rows:
+            flow.heading(title)
+            flow.table(rows, total)
+    flow.heading("Como ler e limites")
+    flow.paragraph(
+        "Contagens agregadas da base oficial de CNPJs; contato no "
+        "cadastro não garante que o canal esteja ativo nem que a "
+        "empresa responda. Percentuais são sobre o total do segmento "
+        "na base consultada."
+    )
+    source = _clean_long(report.get("source"), limit=160)
+    competence = _clean_long(report.get("competence"), limit=40)
+    if source or competence:
+        flow.paragraph(
+            "Fonte: " + (source or "base consultada")
+            + (f" (competência {competence})" if competence else "") + ".",
+            color=_MUTED,
+        )
+    notes = report.get("notes") or []
+    if isinstance(notes, (list, tuple)):
+        for note in notes[:6]:
+            flow.bullet(str(note))
+    if price_brl is not None:
+        if isinstance(price_brl, bool) or not isinstance(price_brl, (int, float)) \
+                or not 0 < price_brl <= 1_000_000:
+            raise ValueError("price_brl fora da faixa aceita")
+        flow.heading("Relatório completo do seu segmento")
+        flow.paragraph(
+            f"Este retrato, gerado para o segmento e a região que você "
+            f"escolher, custa {format_brl(float(price_brl))} (pagamento "
+            f"via Pix). A lista de empresas do segmento pode acompanhar "
+            f"o relatório como produto separado."
+        )
+    return flow.build(generated_on, "Jarvis - Relatório de mercado local")
+
+
+def render_service_offer_pdf(
+    *,
+    title: str,
+    subtitle: str = "",
+    intro: str = "",
+    bullets: Sequence[str] = (),
+    price_lines: Sequence[Sequence[str]] = (),
+    terms: Sequence[str] = (),
+    generated_on: str,
+    validity_days: int = 7,
+    example: bool = False,
+    brand: str = "JARVIS",
+) -> bytes:
+    """PDF genérico de oferta de serviço (preços e termos por parâmetro)."""
+    title = _clean_long(title, limit=80)
+    if not title:
+        raise ValueError("title é obrigatório")
+    generated_on = _clean(generated_on, field_name="generated_on")
+    if not generated_on:
+        raise ValueError("generated_on é obrigatório (determinismo)")
+    if isinstance(validity_days, bool) or not isinstance(validity_days, int) \
+            or not 1 <= validity_days <= 90:
+        raise ValueError("validity_days fora da faixa aceita")
+    for name, value in (("bullets", bullets), ("price_lines", price_lines),
+                        ("terms", terms)):
+        if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+            raise ValueError(f"{name} deve ser uma lista")
+    if len(bullets) > 12 or len(price_lines) > 6 or len(terms) > 10:
+        raise ValueError("oferta excede os limites de itens")
+    flow = _Flow(title, _clean_long(subtitle, limit=80),
+                 _clean_long(brand, limit=40) or "JARVIS")
+    if example:
+        flow.example_banner()
+    if intro:
+        flow.paragraph(intro, size=11.5)
+    if bullets:
+        flow.heading("O que está incluído")
+        for item in bullets:
+            flow.bullet(str(item))
+    if price_lines:
+        flow.heading("Investimento")
+        for line in price_lines:
+            if not isinstance(line, (list, tuple)) or not 2 <= len(line) <= 3:
+                raise ValueError("price_lines: cada item é [rotulo, preco, descricao?]")
+            label = _clean_long(line[0], limit=80)
+            price = _clean_long(line[1], limit=60)
+            flow.ensure(30)
+            flow.y -= 22
+            flow.page.rect(36, flow.y - 6, flow.width - 72, 26, _ZEBRA)
+            flow.page.rect(36, flow.y - 6, 5, 26, _CYAN)
+            flow.page.text(52, flow.y + 2, _fit(label, 300, 11.5),
+                           size=11.5, bold=True, color=_NAVY)
+            flow.page.text(flow.width - 52 - len(price) * 6.4, flow.y + 2,
+                           price, size=11.5, bold=True)
+            if len(line) == 3 and str(line[2]).strip():
+                flow.paragraph(str(line[2]), size=10, color=_MUTED)
+    if terms:
+        flow.heading("Condições")
+        for item in terms:
+            flow.bullet(str(item))
+    flow.paragraph(
+        f"Proposta válida por {validity_days} dias a partir de {generated_on}. "
+        "Pagamento via Pix. Nenhum resultado de vendas é prometido; o que "
+        "se entrega é o serviço descrito acima.",
+        size=10, color=_MUTED,
+    )
+    return flow.build(generated_on, f"Jarvis - {title}")
 
 
 # ---------------------------------------------------------------------------
