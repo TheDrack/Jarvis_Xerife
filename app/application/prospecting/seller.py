@@ -41,6 +41,11 @@ from app.application.prospecting.whatsapp_validator import (
     WhatsAppCheck,
     validate_whatsapp,
 )
+from app.application.prospecting.value_first import (
+    TEMPLATE_APROVADO_V1,
+    SegmentInsight,
+    draft_value_first_message,
+)
 from app.domain.prospecting.contracts import ProspectCompany
 from app.domain.prospecting.qualification import QualificationTier
 
@@ -126,6 +131,10 @@ class BuyerCandidate(BaseModel):
     # (heuristic mobile), "unverified" (landline, heuristic cannot tell),
     # "invalid" (API-confirmed no WhatsApp; the channel fell back to e-mail).
     whatsapp_status: str = "not_checked"
+    # Which first-contact template produced the draft, and the provenance
+    # of the number it states (value-first only; None on the fallback).
+    template_id: str = TEMPLATE_APROVADO_V1
+    insight_source: Optional[str] = None
     plan_id: Optional[str] = None
     skip_reason: Optional[str] = None
 
@@ -292,6 +301,7 @@ def run_seller(
     min_readiness: int = _DEFAULT_MIN_READINESS,
     now: Optional[datetime] = None,
     whatsapp_check=None,
+    insight_provider=None,
 ) -> SellerRun:
     """Run one autonomous selling pass over a buyer campaign.
 
@@ -311,6 +321,12 @@ def run_seller(
     marked ``unverified`` so the operator checks the wa.me link before
     sending. Without a validator, behavior is unchanged: any phone number
     counts as WhatsApp.
+
+    ``insight_provider`` is an optional callable taking the buyer company
+    and returning a ``SegmentInsight`` (or ``None``). When it yields a
+    usable insight, the draft uses the value-first template stating that
+    sourced aggregate; otherwise the approved template is used verbatim.
+    The candidate records ``template_id``/``insight_source`` for audit.
 
     Safety ceilings: at most ``max_plans`` new plans per run, at most
     ``daily_limit`` new plans per campaign per UTC day (counted from the
@@ -381,6 +397,20 @@ def run_seller(
             channel = None
             destination = None
         message, hook_flag = draft_first_message(company, offer=offer)
+        template_id = TEMPLATE_APROVADO_V1
+        insight_source: Optional[str] = None
+        if insight_provider is not None:
+            insight: Optional[SegmentInsight] = insight_provider(company)
+            message, template_id = draft_value_first_message(
+                company_name=company.company_name,
+                sender_name=offer.sender_name,
+                sender_business=offer.sender_business,
+                sample_leads=offer.sample_leads,
+                insight=insight,
+                fallback_message=message,
+            )
+            if insight is not None and template_id != TEMPLATE_APROVADO_V1:
+                insight_source = insight.source_ref
         scored.append(
             (
                 -readiness,
@@ -396,6 +426,8 @@ def run_seller(
                     draft_message=message,
                     hook_needs_verification=hook_flag,
                     whatsapp_status=whatsapp_status,
+                    template_id=template_id,
+                    insight_source=insight_source,
                 ),
             )
         )
