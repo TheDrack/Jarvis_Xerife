@@ -21,6 +21,7 @@ Fonte canônica: skills/
 | Skill | Domínio |
 |---|---|
 | jarvis-android-navigation | Navegação e operações Android sob permissões concedidas. |
+| jarvis-cli-harness | Gerar/admitir CLI agent-native sobre software existente (metodologia CLI-Anything adaptada, ADR-012); harness externo só pinado, atrás do gateway fail-closed. |
 | jarvis-context-memory | Contexto compartilhado e memória; protocolo portátil [SKILL.md](../../skills/jarvis-context-memory/SKILL.md) e [Context & Memory Protocol](CONTEXT_MEMORY_PROTOCOL.md). |
 | jarvis-host-ops | Diagnóstico e operações do host. |
 | jarvis-mobile-notifications | Notificações móveis. |
