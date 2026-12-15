@@ -209,7 +209,8 @@ def run_cli_operation(spec: CliOperationSpec, inputs: dict[str, Any]) -> dict[st
                 stderr=err_file,
                 # Own process group so a timeout kills grandchildren the
                 # harness may have spawned, not just the direct child.
-                start_new_session=True,
+                # POSIX only; on Windows fall back to killing the child.
+                start_new_session=(os.name == "posix"),
             )
         except OSError as exc:
             return _error("cli_spawn_failed", f"Could not start CLI ({type(exc).__name__}).")
@@ -217,8 +218,11 @@ def run_cli_operation(spec: CliOperationSpec, inputs: dict[str, Any]) -> dict[st
             proc.wait(timeout=spec.timeout_seconds)
         except subprocess.TimeoutExpired:
             try:
-                os.killpg(proc.pid, 9)
-            except (ProcessLookupError, PermissionError):
+                if os.name == "posix":
+                    os.killpg(proc.pid, 9)
+                else:
+                    proc.kill()
+            except (ProcessLookupError, PermissionError, AttributeError):
                 proc.kill()
             proc.wait()
             return _error("cli_timeout", "CLI exceeded its timeout and was killed.")
