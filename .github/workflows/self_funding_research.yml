@@ -36,9 +36,13 @@ jobs:
       - name: Run self-funding cycle and report
         run: |
           mkdir -p self-funding-output
-          python scripts/self_funding_cycle.py \
-            --store self-funding-output/store.jsonl cycle \
-            > self-funding-output/cycle.json
+          # Teto anti-ruído de 5 ideias/ciclo: repete até o catálogo
+          # de sementes estar todo avaliado (dedup torna idempotente).
+          for i in 1 2 3 4; do
+            python scripts/self_funding_cycle.py \
+              --store self-funding-output/store.jsonl cycle \
+              > "self-funding-output/cycle-$i.json"
+          done
           python scripts/self_funding_cycle.py \
             --store self-funding-output/store.jsonl report \
             > self-funding-output/report.md

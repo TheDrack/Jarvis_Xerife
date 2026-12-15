@@ -74,6 +74,12 @@ class MonetizationIdea:
     requires_capital: bool = False
     requires_dispatch: bool = False  # messaging outside approved policy
     new_fact: bool = False     # reopens a previously discarded idea
+    # Facts backing the score inputs (visible demand, ready tooling...).
+    # Recorded verbatim in the evaluation rationale; never invented here.
+    evidence: list[str] = field(default_factory=list)
+    # Optional designed experiment: hypothesis, metric, days,
+    # kill_criterion, scale_criterion. Falls back to generic defaults.
+    experiment: dict[str, Any] = field(default_factory=dict)
 
     @property
     def id(self) -> str:
@@ -138,6 +144,12 @@ def evaluate_idea(idea: MonetizationIdea, now: Optional[datetime] = None) -> Eva
         rationale.append(f"risco legal/LGPD: {idea.legal_risk}/10")
     score = max(0, min(100, score))
 
+    evidence = idea.evidence if isinstance(idea.evidence, (list, tuple)) else []
+    for fact in evidence[:10]:
+        text = str(fact).strip()
+        if text:
+            rationale.append(f"evidência: {text[:300]}")
+
     blockers = idea.gate_blockers
     if idea.legal_risk >= 8:
         decision = "descartar"
@@ -180,16 +192,36 @@ def experiment_from_evaluation(
 ) -> Experiment:
     start = _now(now)
     status = "ativo" if evaluation.decision == "testar" else "proposto"
+    design = idea.experiment if isinstance(idea.experiment, dict) else {}
+
+    def _text(key: str, fallback: str) -> str:
+        value = design.get(key)
+        return str(value).strip()[:500] if isinstance(value, str) and value.strip() else fallback
+
+    design_days = design.get("days")
+    if (
+        isinstance(design_days, int)
+        and not isinstance(design_days, bool)
+        and 1 <= design_days <= 365
+    ):
+        days = design_days
     return Experiment(
         id=f"exp-{idea.id.removeprefix('idea-')}",
         idea_id=idea.id,
         title=idea.title,
-        hypothesis=idea.summary or f"{idea.title} gera receita com custo zero.",
-        metric="receita_brl",
+        hypothesis=_text(
+            "hypothesis",
+            idea.summary or f"{idea.title} gera receita com custo zero.",
+        ),
+        metric=_text("metric", "receita_brl"),
         started_at=start.isoformat(),
         deadline=(start + timedelta(days=days)).isoformat(),
-        kill_criterion="sem receita nem sinal de demanda até o prazo",
-        scale_criterion="primeira receita registrada e custo zero mantido",
+        kill_criterion=_text(
+            "kill_criterion", "sem receita nem sinal de demanda até o prazo"
+        ),
+        scale_criterion=_text(
+            "scale_criterion", "primeira receita registrada e custo zero mantido"
+        ),
         status=status,
     )
 
