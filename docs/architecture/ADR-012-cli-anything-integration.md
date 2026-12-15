@@ -1,7 +1,8 @@
 # ADR-012 — Integração CLI-Anything: metodologia como skill, harness pinado atrás do gateway
 
-**Status:** aceito em 14/12/2026 (decisão do operador); fatias 0–1 implementadas
-nesta branch, fatia 2 (primeiro harness real) pendente de decisão de candidato.
+**Status:** aceito em 14/12/2026 (decisão do operador); fatias 0–1 mescladas
+(PR #937). Fatia 2 redefinida pelo operador em 14/12/2026: ferramenta
+própria leve de documentos do Prospecto, sem harness externo (seção 6).
 **Contexto:** o CLI-Anything (`HKUDS/CLI-Anything`, Apache-2.0) propõe tornar
 software "agent-native" gerando uma CLI Click com `--json` e um `SKILL.md` por
 software. O estudo de 14/12/2026 (clone lido arquivo a arquivo, nenhum código
@@ -84,3 +85,25 @@ Preencher na PR que propõe cada harness; item sem resposta = não admite.
 - A fatia 1 não instala harness nenhum e não toca produção: manifests de
   exemplo vivem só em teste. O primeiro harness real (fatia 2) exige candidato
   nomeado pelo operador e o checklist acima preenchido.
+
+## 6. Fatia 2 redefinida: ferramenta própria, não harness pesado
+
+Decisão do operador (14/12/2026), princípio permanente: sem PC,
+ferramenta pesada é inviável. O Jarvis prefere **criar as próprias
+ferramentas**, baseadas e inspiradas no que já existe, construídas
+dentro das regras da casa e integradas aos ambientes dele (Termux,
+VM, Render, Supabase), em vez de adotar software ou harness externo
+pesado. O candidato LibreOffice foi descartado por esse princípio.
+
+A fatia 2 virou a ferramenta própria de documentos do Jarvis
+Prospecto (`app/adapters/infrastructure/prospecting/documents.py` +
+`document_adapter.py` + `scripts/prospecto_documents.py`): PDF de
+amostra, planilha XLSX/CSV e PDF de proposta gerados **só com a
+biblioteca padrão** (PDF e OOXML escritos à mão), sem rede, sem
+telemetria, saída determinística, rodando igual na VM e no Termux.
+Exposta como operações `prospecting.documents.*` no
+`config/tool_registry.json` (origin `first_party`), atrás do
+dispatcher e do gateway fail-closed, com escrita confinada ao
+diretório de documentos configurado. A metodologia CLI-Anything
+segue valendo como inspiração e skill; harness externo futuro
+continua exigindo o checklist da seção 4 e decisão do operador.
