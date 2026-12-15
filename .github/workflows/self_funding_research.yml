@@ -1,0 +1,56 @@
+name: "💰 JARVIS Self-Funding Research"
+
+on:
+  schedule:
+    # Weekly monetization research cycle (Mon 12:23 UTC = 09:23 BRT).
+    - cron: "23 12 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jarvis-self-funding-research
+  cancel-in-progress: false
+
+jobs:
+  cycle:
+    name: "Self-funding research cycle (read-only, report artifact)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Data stays out of the repository: the store lives in the runner
+      # workspace and only the report is uploaded as an artifact. The
+      # durable store is the operator host (Termux) / Supabase later.
+      - name: Run self-funding cycle and report
+        run: |
+          mkdir -p self-funding-output
+          python scripts/self_funding_cycle.py \
+            --store self-funding-output/store.jsonl cycle \
+            > self-funding-output/cycle.json
+          python scripts/self_funding_cycle.py \
+            --store self-funding-output/store.jsonl report \
+            > self-funding-output/report.md
+          python scripts/self_funding_cycle.py \
+            --store self-funding-output/store.jsonl health \
+            > self-funding-output/health.json
+          cat self-funding-output/report.md
+
+      - name: Upload self-funding report
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-self-funding-${{ github.run_id }}
+          path: self-funding-output/
+          if-no-files-found: error
+          retention-days: 90
