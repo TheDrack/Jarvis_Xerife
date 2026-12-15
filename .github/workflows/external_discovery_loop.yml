@@ -1,0 +1,70 @@
+name: "🔭 JARVIS External Discovery Loop"
+
+# Auto-evolução fora do roadmap: descobrir melhoria externa, comparar com o
+# Jarvis, registrar decisão e propor. Diário, com falha barulhenta se o loop
+# quebrar (zero candidatos = erro, não idle silencioso).
+
+on:
+  schedule:
+    - cron: "17 12 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: jarvis-external-discovery
+  cancel-in-progress: false
+
+jobs:
+  discovery:
+    name: "Descoberta + avaliação + registro"
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run discovery cycle
+        id: cycle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python scripts/external_discovery_loop.py \
+            --repo "${{ github.repository }}" \
+            --summary-file discovery-summary.json | tee discovery-summary.log
+          {
+            echo "## 🔭 Descoberta externa"
+            echo '```json'
+            cat discovery-summary.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload cycle summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-external-discovery-${{ github.run_id }}
+          path: discovery-summary.json
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Alert on broken loop
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create --repo "${{ github.repository }}" \
+            --title "[Jarvis] Loop de descoberta externa quebrou (run ${{ github.run_id }})" \
+            --body "O ciclo diário de descoberta externa falhou. Verifique o run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} — o loop não pode ficar idle em silêncio."
