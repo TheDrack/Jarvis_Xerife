@@ -4,6 +4,12 @@
 
 -r core.txt
 
+# LLM / tokenização usados em produção (antes instalados sem pin no
+# buildCommand do Render). Tetos evitam salto silencioso de major.
+google-generativeai>=0.8.0,<0.9.0
+groq>=0.4.0,<2.0.0
+tiktoken>=0.5.0,<1.0.0
+
 # Monitoring and logging (optional)
 # sentry-sdk>=1.32.0
 
