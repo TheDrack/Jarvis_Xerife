@@ -15,10 +15,9 @@ services:
       echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | tee /etc/apt/sources.list.d/github-cli.list > /dev/null
       apt update && apt install gh -y
       
-      # Instalação de dependências Python
-      pip install uv
-      uv pip install --system -r requirements/prod-cloud.txt
-      uv pip install google-generativeai groq tiktoken
+      # Dependências Python: fonte única e versionada em
+      # requirements/prod-cloud.txt (sem installs avulsos sem pin aqui).
+      pip install -r requirements/prod-cloud.txt
     
     # The production Render service uses the cloud entrypoint that owns API + worker lifecycle.
     startCommand: python main.py
