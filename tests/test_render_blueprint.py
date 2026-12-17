@@ -74,3 +74,37 @@ def test_wake_word_matches_the_application_default():
     assert entry.get("value") == expected, (
         f"WAKE_WORD in render.yaml must match the application default ({expected!r})"
     )
+
+
+def test_build_command_has_no_unpinned_python_installs():
+    """Python deps come only from the versioned requirements file.
+
+    Regression guard: the build used to ``pip install uv`` and
+    ``uv pip install google-generativeai groq tiktoken`` with no version
+    constraints, so two deploys of the same commit could resolve different
+    packages. Every pip install line must reference a requirements file.
+    """
+    build = _service()["buildCommand"]
+    offenders = [
+        line.strip()
+        for line in build.splitlines()
+        if "pip install" in line and "-r requirements/" not in line
+    ]
+    assert not offenders, f"unpinned pip installs in buildCommand: {offenders}"
+    assert "requirements/prod-cloud.txt" in build
+
+
+def test_prod_cloud_declares_llm_deps_with_version_bounds():
+    prod_cloud = (
+        BLUEPRINT_PATH.parent / "requirements" / "prod-cloud.txt"
+    ).read_text(encoding="utf-8")
+    declared = {
+        line.split(">=")[0].split("==")[0].strip().lower(): line.strip()
+        for line in prod_cloud.splitlines()
+        if line.strip() and not line.strip().startswith(("#", "-"))
+    }
+    for package in ("google-generativeai", "groq", "tiktoken"):
+        assert package in declared, f"{package} must be declared in prod-cloud.txt"
+        assert ">=" in declared[package] and "<" in declared[package], (
+            f"{package} needs lower and upper version bounds: {declared[package]}"
+        )
