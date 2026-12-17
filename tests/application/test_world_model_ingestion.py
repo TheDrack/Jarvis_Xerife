@@ -321,3 +321,113 @@ def test_composition_repository_unavailable_degrades_to_none():
         side_effect=RuntimeError("unavailable"),
     ):
         assert _build_world_model_ingestion() is None
+
+
+# -- Gate 2b event-to-observation conversion in the worker ---------------
+
+
+def usgs_event():
+    from app.domain.intelligence.contracts import GeoPoint, IntelligenceEvent
+
+    return IntelligenceEvent(
+        event_id="usgs_earthquakes:quake-1",
+        source_id="usgs_earthquakes",
+        domain="climate_disaster",
+        category="earthquake",
+        title="M 5.1 - Example",
+        url="https://earthquake.usgs.gov/earthquakes/eventpage/quake-1",
+        occurred_at=NOW,
+        observed_at=NOW,
+        location=GeoPoint(latitude=-27.6, longitude=-48.5),
+        magnitude=5.1,
+        magnitude_unit="magnitude",
+        evidence=IntelligenceEvidence(
+            source_id="usgs_earthquakes",
+            source_name="USGS Earthquake Hazards Program",
+            url="https://earthquake.usgs.gov/earthquakes/eventpage/quake-1",
+            collected_at=NOW,
+            license_or_terms="USGS public earthquake feed",
+        ),
+    )
+
+
+def make_event_worker(ingestion, events):
+    async def collector(*, limit):
+        return SimpleNamespace(events=tuple(events), observations=())
+
+    return IntelligenceRecurringWorker(
+        store=FakeStore(),
+        history_repository=FakeHistory(),
+        collector=collector,
+        config=IntelligenceWorkerConfig(
+            interval_seconds=300,
+            lease_seconds=120,
+            collection_limit=25,
+            collection_timeout_seconds=60,
+        ),
+        worker_id="worker-test",
+        world_model_ingestion=ingestion,
+    )
+
+
+def test_worker_converts_usgs_event_and_ingestion_inserts_then_duplicates():
+    repo = FakeRepository()
+    # The worker stamps wall-clock now, so the policy must already be
+    # valid then (the module NOW fixture is a fixed test instant).
+    ingestion = WorldModelIngestionService(
+        repository=repo,
+        projector=WorldModelProjector(
+            projector_id="world-model", projector_version="v1"
+        ),
+        policy=SourceScopePolicy(
+            policy_id="jarvis.world-model-ingestion",
+            policy_version="v1",
+            sources=policy().sources,
+            global_scope_id="global",
+            valid_from=datetime(2020, 1, 1, tzinfo=timezone.utc),
+        ),
+    )
+    worker = make_event_worker(ingestion, [usgs_event()])
+    first = worker.run_once()
+    assert first["status"] == "completed"
+    assert first["world_model"]["event_observations_converted"] == 1
+    assert first["world_model"]["inserted"] == 1
+    assert first["world_model"]["quarantined"] == 0
+    assert repo.writes[0].projection.entity_type == "earthquake"
+    assert repo.writes[0].projection.provider_entity_id == (
+        "usgs_earthquakes:quake-1"
+    )
+    replay = worker.run_once()
+    assert replay["world_model"]["duplicate"] == 1
+    assert replay["world_model"]["inserted"] == 0
+
+
+def test_worker_converted_event_quarantines_when_not_allowlisted():
+    repo = FakeRepository()
+    ingestion = WorldModelIngestionService(
+        repository=repo,
+        projector=WorldModelProjector(
+            projector_id="world-model", projector_version="v1"
+        ),
+        policy=SourceScopePolicy(
+            policy_id="jarvis.world-model-ingestion",
+            policy_version="v1",
+            sources=(
+                SourceScopeDefinition(
+                    source_id="nasa_eonet",
+                    scope_class=ScopeClass.GLOBAL,
+                    visibility=VisibilityClass.PUBLIC,
+                    projection_allowed=True,
+                    retention_policy_id="world-model-global-90d",
+                    sensitivity_class="public",
+                ),
+            ),
+            global_scope_id="global",
+            valid_from=datetime(2020, 1, 1, tzinfo=timezone.utc),
+        ),
+    )
+    result = make_event_worker(ingestion, [usgs_event()]).run_once()
+    assert result["world_model"]["event_observations_converted"] == 1
+    assert result["world_model"]["quarantined"] == 1
+    assert result["world_model"]["inserted"] == 0
+    assert repo.writes == []
