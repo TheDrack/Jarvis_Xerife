@@ -165,17 +165,36 @@ class IntelligenceRecurringWorker:
     def _ingest_world_model(self, report: Any) -> dict[str, Any] | None:
         """Ingest observations into the World Model after history persisted.
 
-        A failure here never invalidates the already-persisted history
-        cycle: it is recorded as a sanitized error code in the metrics
-        and the cycle completes. Returns None when ingestion is not
-        composed, preserving the historical result shape.
+        USGS/EONET arrive as events, not observations (Gate 2b), so they
+        are converted here -- inside the already-flag-gated ingestion
+        step, never in the collector/report/history path. Conversion
+        grants nothing: SourceScopePolicy still quarantines every source
+        that is not allowlisted. A failure here never invalidates the
+        already-persisted history cycle: it is recorded as a sanitized
+        error code in the metrics and the cycle completes. Returns None
+        when ingestion is not composed, preserving the historical
+        result shape.
         """
         if self.world_model_ingestion is None:
             return None
         try:
-            return self.world_model_ingestion.ingest(
-                report.observations, now=datetime.now(timezone.utc)
+            from app.domain.intelligence.event_observations import (
+                convert_events_to_observations,
             )
+
+            converted = convert_events_to_observations(
+                getattr(report, "events", ()) or ()
+            )
+            metrics = self.world_model_ingestion.ingest(
+                [*report.observations, *converted],
+                now=datetime.now(timezone.utc),
+            )
+            if isinstance(metrics, dict):
+                return {
+                    **metrics,
+                    "event_observations_converted": len(converted),
+                }
+            return metrics
         except Exception as exc:  # history already persisted; isolate failure
             logger.warning(
                 "World Model ingestion failed after history persist (%s)",
@@ -265,6 +284,10 @@ def _build_world_model_ingestion():
     and the worker behaves exactly as before. The policy is built
     server-side: allowlisted sources are classified GLOBAL/PUBLIC with
     projection allowed; every other source quarantines by default.
+    USGS/EONET events reach ingestion through the Gate 2b event-to-
+    observation converter in ``_ingest_world_model``; allowlisting an
+    ``osiris_*`` observation source is not audited as global/public
+    (see docs/WORLD_MODEL_SOURCE_AUDIT_GATE2B.md).
 
     Optional env: JARVIS_WORLD_MODEL_GLOBAL_SCOPE_ID (default "global"),
     JARVIS_WORLD_MODEL_RETENTION_POLICY_ID (default
