@@ -111,6 +111,12 @@ class IntelligenceRecurringWorker:
                 return {"status": "lease_lost_after_persist", "persisted": True}
             world_model_metrics = self._ingest_world_model(report)
             metrics = self.store.get_history_metrics()
+            if world_model_metrics is not None and isinstance(metrics, dict):
+                # The record-run RPC persists history_metrics (JSONB) but
+                # does not read a top-level world_model key, so the
+                # counters must ride inside history_metrics to survive.
+                # The top-level result key below is kept for callers.
+                metrics = {**metrics, "world_model": world_model_metrics}
             duration_ms = round((time.monotonic() - started) * 1000)
             result = {
                 "status": "completed",
