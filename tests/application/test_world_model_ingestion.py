@@ -243,6 +243,9 @@ def test_worker_ingests_after_history_and_records_metrics():
     assert len(ingestion.calls) == 1
     assert result["world_model"]["inserted"] == 1
     assert store.records[0]["world_model"]["inserted"] == 1
+    # The record-run RPC only persists history_metrics, so the World
+    # Model counters must also ride inside it to survive the RPC.
+    assert store.records[0]["history_metrics"]["world_model"]["inserted"] == 1
 
 
 def test_worker_ingestion_failure_does_not_fail_cycle():
@@ -252,9 +255,12 @@ def test_worker_ingestion_failure_does_not_fail_cycle():
 
 
 def test_worker_without_ingestion_keeps_historical_shape():
-    result = make_worker(None).run_once()
+    store = FakeStore()
+    result = make_worker(None, store=store).run_once()
     assert result["status"] == "completed"
     assert "world_model" not in result
+    assert "world_model" not in result["history_metrics"]
+    assert "world_model" not in store.records[0]["history_metrics"]
 
 
 def test_worker_lease_lost_after_persist_does_not_ingest():
