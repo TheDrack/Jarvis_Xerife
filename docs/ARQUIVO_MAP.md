@@ -262,6 +262,57 @@ graph LR
     mobile_android_app_src_test_java_com_thedrack_jarvismobile["<b>jarvismobile</b>"]
     class mobile_android_app_src_test_java_com_thedrack_jarvismobile support
     mobile_android_app_src_test_java_com_thedrack --> mobile_android_app_src_test_java_com_thedrack_jarvismobile
+    mobile_projector["<b>projector</b>"]
+    class mobile_projector support
+    mobile --> mobile_projector
+    mobile_projector_helpers["<b>helpers</b>"]
+    class mobile_projector_helpers support
+    mobile_projector --> mobile_projector_helpers
+    mobile_projector_helpers_pairhelper["<b>pairhelper</b>"]
+    class mobile_projector_helpers_pairhelper support
+    mobile_projector_helpers --> mobile_projector_helpers_pairhelper
+    mobile_projector_helpers_uhid["<b>uhid</b>"]
+    class mobile_projector_helpers_uhid support
+    mobile_projector_helpers --> mobile_projector_helpers_uhid
+    mobile_projector_launcher["<b>launcher</b>"]
+    class mobile_projector_launcher support
+    mobile_projector --> mobile_projector_launcher
+    mobile_projector_launcher_res["<b>res</b>"]
+    class mobile_projector_launcher_res support
+    mobile_projector_launcher --> mobile_projector_launcher_res
+    mobile_projector_launcher_res_xml["<b>xml</b>"]
+    class mobile_projector_launcher_res_xml support
+    mobile_projector_launcher_res --> mobile_projector_launcher_res_xml
+    mobile_projector_launcher_src["<b>src</b>"]
+    class mobile_projector_launcher_src support
+    mobile_projector_launcher --> mobile_projector_launcher_src
+    mobile_projector_launcher_src_com["<b>com</b>"]
+    class mobile_projector_launcher_src_com support
+    mobile_projector_launcher_src --> mobile_projector_launcher_src_com
+    mobile_projector_launcher_src_com_thedrackjesus["<b>thedrackjesus</b>"]
+    class mobile_projector_launcher_src_com_thedrackjesus support
+    mobile_projector_launcher_src_com --> mobile_projector_launcher_src_com_thedrackjesus
+    mobile_projector_launcher_src_com_thedrackjesus_jarvislauncher["<b>jarvislauncher</b>"]
+    class mobile_projector_launcher_src_com_thedrackjesus_jarvislauncher support
+    mobile_projector_launcher_src_com_thedrackjesus --> mobile_projector_launcher_src_com_thedrackjesus_jarvislauncher
+    mobile_projector_remote["<b>remote</b>"]
+    class mobile_projector_remote support
+    mobile_projector --> mobile_projector_remote
+    mobile_projector_remote_src["<b>src</b>"]
+    class mobile_projector_remote_src support
+    mobile_projector_remote --> mobile_projector_remote_src
+    mobile_projector_remote_src_com["<b>com</b>"]
+    class mobile_projector_remote_src_com support
+    mobile_projector_remote_src --> mobile_projector_remote_src_com
+    mobile_projector_remote_src_com_thedrackjesus["<b>thedrackjesus</b>"]
+    class mobile_projector_remote_src_com_thedrackjesus support
+    mobile_projector_remote_src_com --> mobile_projector_remote_src_com_thedrackjesus
+    mobile_projector_remote_src_com_thedrackjesus_jarvisremotehid["<b>jarvisremotehid</b>"]
+    class mobile_projector_remote_src_com_thedrackjesus_jarvisremotehid support
+    mobile_projector_remote_src_com_thedrackjesus --> mobile_projector_remote_src_com_thedrackjesus_jarvisremotehid
+    mobile_projector_tools["<b>tools</b><br/><hr/>📄 projector_agent.py: Agent<br/>📄 projector_fast.py: AdbShell, jarvis_cmd, diff_bbox"]
+    class mobile_projector_tools support
+    mobile_projector --> mobile_projector_tools
     requirements["<b>requirements</b>"]
     class requirements support
     skills["<b>skills</b>"]
