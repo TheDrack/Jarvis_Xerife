@@ -310,7 +310,7 @@ graph LR
     mobile_projector_remote_src_com_thedrackjesus_jarvisremotehid["<b>jarvisremotehid</b>"]
     class mobile_projector_remote_src_com_thedrackjesus_jarvisremotehid support
     mobile_projector_remote_src_com_thedrackjesus --> mobile_projector_remote_src_com_thedrackjesus_jarvisremotehid
-    mobile_projector_tools["<b>tools</b><br/><hr/>📄 projector_agent.py: Agent<br/>📄 projector_fast.py: AdbShell, jarvis_cmd, diff_bbox"]
+    mobile_projector_tools["<b>tools</b><br/><hr/>📄 projector_agent.py: Agent<br/>📄 projector_fast.py: AdbShell, run, key"]
     class mobile_projector_tools support
     mobile_projector --> mobile_projector_tools
     requirements["<b>requirements</b>"]
