@@ -1,0 +1,2516 @@
+package com.thedrackjesus.jarvislauncher;
+
+import android.app.ActivityManager;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Environment;
+import android.os.StatFs;
+import android.os.Build;
+import android.os.SystemClock;
+import android.provider.Settings;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.net.URLDecoder;
+import java.security.MessageDigest;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Minimal LAN-only HTTP control server. Every route except GET /health
+ * requires the on-screen token (header X-Jarvis-Token or Authorization: Bearer).
+ * Named allowlisted actions plus, by explicit user decision, a full
+ * interactive shell in the app uid (same privilege as the SSH shell it
+ * replaces). LAN-only, token-authenticated, audited by session events.
+ */
+final class LanServer {
+    static final int PORT = 18765;
+    static final int TLS_PORT = 18767;
+    static final int UDP_PORT = 18766;
+    private static final int MAX_BODY = 8192;
+    private static final long MAX_UPLOAD = 96L * 1024 * 1024;
+    private static final long STARTED_TS = System.currentTimeMillis();
+    private static final int MAX_MESSAGE = 280;
+    private static final int RATE_LIMIT_PER_MIN = 60;
+    private static final int AUTH_FAIL_LIMIT_PER_MIN = 10;
+
+    private final Context appContext;
+    private ExecutorService pool = Executors.newFixedThreadPool(8);
+    private final Map<String, Deque<Long>> hits = new HashMap<>();
+    private final Map<String, Deque<Long>> authFails = new HashMap<>();
+    private volatile ServerSocket serverSocket;
+    private volatile boolean running;
+    private Thread acceptThread;
+    private Thread tlsThread;
+    private String lastTlsError = "";
+    // v4.23: /laser/move keeps its HTTPS connection alive. Closing it
+    // forced a fresh TCP+TLS handshake (measured ~130 ms of TLS on
+    // this RK3326) for every cursor packet, which was most of the
+    // perceived laser delay. Only the laser move route opts in.
+    private final ThreadLocal<Boolean> keepAliveResponse =
+            new ThreadLocal<>();
+    // Latest-wins sequence guard for laser packets (POST or WS):
+    // a stale packet arriving after a newer one never moves the
+    // cursor backwards. Session id scopes the sequence per page load.
+    private volatile java.net.DatagramSocket udpSocket;
+    private Thread udpThread;
+    // v4.50 latency: buttons and mouse never share a queue. A move
+    // flood cannot delay a button, and a button injection cannot
+    // stall pointer motion. Moves coalesce latest-wins.
+    private final java.util.concurrent.ExecutorService udpButtonExec =
+            Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.ExecutorService udpMouseExec =
+            Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.atomic.AtomicReference<Runnable>
+            pendingMove = new java.util.concurrent.atomic.AtomicReference<Runnable>();
+    private volatile long helperLastAckTs;
+    private volatile long helperLastInjectMs = -1;
+    private volatile boolean helperAlive;
+    private java.net.DatagramSocket helperSocket;
+    private java.net.DatagramSocket helperHoverSocket;
+    private final java.util.LinkedHashSet<String> udpSeen =
+            new java.util.LinkedHashSet<>();
+    private volatile long udpPackets;
+    private volatile long udpExecuted;
+    private String lastUdpSession = "";
+    private long lastUdpSeq = -1L;
+    private String lastLaserSession = "";
+    private long lastLaserSeq = -1L;
+
+    LanServer(Context context) {
+        this.appContext = context.getApplicationContext();
+    }
+
+    synchronized void start() {
+        // Idempotent but self-healing: a dead accept thread must not
+        // leave running=true with nothing listening (silent loss of
+        // access while the process looks alive).
+        if (running && acceptThread != null && acceptThread.isAlive()) return;
+        if (pool.isShutdown()) pool = Executors.newFixedThreadPool(8);
+        running = true;
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (running) {
+                    try {
+                        // Reuse must be set BEFORE bind, otherwise a
+                        // socket in TIME_WAIT after an update blocks
+                        // the port and the agent stays unreachable.
+                        ServerSocket ss = new ServerSocket();
+                        ss.setReuseAddress(true);
+                        ss.bind(new java.net.InetSocketAddress(PORT));
+                        serverSocket = ss;
+                        State.log(appContext, "lan server listening port="
+                                + PORT);
+                        while (running) {
+                            final Socket socket = serverSocket.accept();
+                            pool.execute(new Runnable() {
+                                @Override
+                                public void run() {
+                                    handle(socket);
+                                }
+                            });
+                        }
+                    } catch (Exception e) {
+                        if (running) {
+                            State.log(appContext, "lan server bind/accept failed "
+                                    + e.getClass().getSimpleName() + ": "
+                                    + e.getMessage());
+                        }
+                        // Firmware kills are common on this projector. Keep the
+                        // foreground service light and retry with backoff while
+                        // the process is alive; /health fails loudly meanwhile.
+                        try {
+                            if (serverSocket != null) serverSocket.close();
+                        } catch (Exception ignored2) {
+                        }
+                        if (!running) break;
+                        try {
+                            Thread.sleep(2000L);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                }
+            }
+        }, "jarvis-lan-server");
+        t.setDaemon(true);
+        acceptThread = t;
+        t.start();
+        InputHelperBootstrap.ensureWatching(appContext);
+        if (tlsThread == null || !tlsThread.isAlive()) startTls();
+        if (udpThread == null || !udpThread.isAlive()) startUdp();
+    }
+
+    /**
+     * HTTPS twin on TLS_PORT (v4.14 laser): phone motion sensors only
+     * fire in a secure context, so the /laser page is served over TLS
+     * with a self-signed certificate embedded in the APK. The browser
+     * shows a one-time warning; after accepting, DeviceOrientation
+     * works. Same handler, same token, LAN-only. The embedded key is
+     * not a secret: it only enables the secure context on the LAN.
+     */
+    private volatile javax.net.ssl.SSLServerSocket tlsSocket;
+
+    private void startTls() {
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (running) {
+                    try {
+                        javax.net.ssl.SSLServerSocket ss = tlsServerSocket();
+                        tlsSocket = ss;
+                        while (running) {
+                            final Socket socket = ss.accept();
+                            pool.execute(new Runnable() {
+                                @Override
+                                public void run() {
+                                    handle(socket);
+                                }
+                            });
+                        }
+                    } catch (Exception e) {
+                        String sig = e.getClass().getSimpleName() + ": "
+                                + e.getMessage();
+                        if (!sig.equals(lastTlsError)) {
+                            lastTlsError = sig;
+                            State.log(appContext, "laser_tls_failed " + sig);
+                        }
+                        try {
+                            if (tlsSocket != null) tlsSocket.close();
+                        } catch (Exception ignored) {
+                        }
+                        if (!running) break;
+                        try {
+                            Thread.sleep(5000L);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                }
+            }
+        }, "jarvis-laser-tls");
+        t.setDaemon(true);
+        tlsThread = t;
+        t.start();
+    }
+
+    private javax.net.ssl.SSLServerSocket tlsServerSocket() throws Exception {
+        int id = appContext.getResources().getIdentifier(
+                "laser_tls", "raw", appContext.getPackageName());
+        if (id == 0) throw new IllegalStateException("laser_tls_missing");
+        java.security.KeyStore ks = java.security.KeyStore.getInstance("PKCS12");
+        InputStream in = appContext.getResources().openRawResource(id);
+        try {
+            ks.load(in, "jarvis-laser".toCharArray());
+        } finally {
+            in.close();
+        }
+        javax.net.ssl.KeyManagerFactory kmf =
+                javax.net.ssl.KeyManagerFactory.getInstance(
+                        javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm());
+        kmf.init(ks, "jarvis-laser".toCharArray());
+        javax.net.ssl.SSLContext ctx =
+                javax.net.ssl.SSLContext.getInstance("TLS");
+        ctx.init(kmf.getKeyManagers(), null, null);
+        javax.net.ssl.SSLServerSocket ss =
+                (javax.net.ssl.SSLServerSocket) ctx.getServerSocketFactory()
+                        .createServerSocket();
+        ss.setReuseAddress(true);
+        ss.bind(new java.net.InetSocketAddress(TLS_PORT));
+        return ss;
+    }
+
+    /**
+     * v4.44 connectionless remote channel: UDP fire-and-forget so the
+     * phone remote never waits for a Bluetooth (or TCP) connection to
+     * send a button. Packet = JSON {token, sid, seq, action, ...},
+     * same LAN token, allowlist remote/laser/ping only. Discrete
+     * commands may arrive twice (sender duplicates for loss); sid+seq
+     * dedupe makes execution exactly-once. Moves are latest-wins via
+     * the per-session seq guard. Replies "OK <seq>" as a liveness ack;
+     * the sender never blocks on it.
+     */
+    private void startUdp() {
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() {
+                while (running) {
+                    try {
+                        java.net.DatagramSocket ss =
+                                new java.net.DatagramSocket(null);
+                        ss.setReuseAddress(true);
+                        ss.bind(new java.net.InetSocketAddress(UDP_PORT));
+                        udpSocket = ss;
+                        State.log(appContext,
+                                "udp remote listening port=" + UDP_PORT);
+                        byte[] buf = new byte[4096];
+                        while (running) {
+                            java.net.DatagramPacket pkt =
+                                    new java.net.DatagramPacket(buf, buf.length);
+                            ss.receive(pkt);
+                            udpPackets++;
+                            handleUdp(ss, pkt);
+                        }
+                    } catch (Exception e) {
+                        if (running) {
+                            State.log(appContext, "udp remote failed "
+                                    + e.getClass().getSimpleName());
+                            try { Thread.sleep(2000L); }
+                            catch (InterruptedException ie) { break; }
+                        }
+                    }
+                }
+            }
+        }, "jarvis-udp-remote");
+        t.setDaemon(true);
+        udpThread = t;
+        t.start();
+    }
+
+    private void handleUdp(final java.net.DatagramSocket ss,
+            java.net.DatagramPacket pkt) {
+        try {
+            String body = new String(pkt.getData(), pkt.getOffset(),
+                    pkt.getLength(), StandardCharsets.UTF_8);
+            final JSONObject req = new JSONObject(body);
+            if (!State.tokenMatches(appContext, req.optString("token", ""))) return;
+            final String action = req.optString("action", "");
+            boolean allowed = action.startsWith("remote_")
+                    || "laser_show".equals(action)
+                    || "laser_hide".equals(action)
+                    || "laser_move".equals(action)
+                    || "ping".equals(action);
+            if (!allowed) return;
+            String sid = req.optString("sid", "");
+            long seq = req.optLong("seq", -1L);
+            boolean move = "remote_move".equals(action)
+                    || "laser_move".equals(action);
+            synchronized (udpSeen) {
+                String key = sid + ":" + seq;
+                if (seq >= 0 && udpSeen.contains(key)) {
+                    // duplicate of a discrete command: ack again, never re-run
+                    sendUdpAck(ss, pkt, seq);
+                    return;
+                }
+                if (seq >= 0) {
+                    udpSeen.add(key);
+                    while (udpSeen.size() > 1024) {
+                        java.util.Iterator<String> it = udpSeen.iterator();
+                        it.next(); it.remove();
+                    }
+                }
+                // v4.46: a move older than the newest command of this
+                // session (e.g. reordered behind its click) is stale:
+                // dropping it is what stops the pointer moving after
+                // / instead of the click.
+                if (seq >= 0 && sid.equals(lastUdpSession)
+                        && seq < lastUdpSeq) return;
+                if (seq >= 0) {
+                    if (!sid.equals(lastUdpSession)) {
+                        lastUdpSession = sid; lastUdpSeq = seq;
+                    } else if (seq > lastUdpSeq) lastUdpSeq = seq;
+                }
+                if (move && sid.equals(lastLaserSession) && seq >= 0
+                        && seq < lastLaserSeq) return; // stale move
+                if (move && seq >= 0) {
+                    lastLaserSession = sid; lastLaserSeq = seq;
+                }
+            }
+            sendUdpAck(ss, pkt, seq);
+            if ("ping".equals(action)) return;
+            final Runnable task = new Runnable() {
+                @Override public void run() {
+                    try {
+                        if (action.startsWith("remote_")) {
+                            remoteAction(action, req);
+                        } else if ("laser_show".equals(action)) {
+                            LaserCursor.show(appContext);
+                        } else if ("laser_hide".equals(action)) {
+                            LaserCursor.hide(appContext);
+                        } else if ("laser_move".equals(action)) {
+                            LaserCursor.move(appContext,
+                                    req.optDouble("x", 0.5),
+                                    req.optDouble("y", 0.5),
+                                    req.optDouble("smooth", 20.0));
+                            helperHover(LaserCursor.pixelX(),
+                                    LaserCursor.pixelY());
+                        }
+                        udpExecuted++;
+                    } catch (Exception ignored) {}
+                }
+            };
+            if (move) {
+                // Latest-wins: replace any not-yet-run move instead of
+                // queueing stale positions behind each other.
+                pendingMove.set(task);
+                udpMouseExec.execute(new Runnable() {
+                    @Override public void run() {
+                        Runnable m = pendingMove.getAndSet(null);
+                        if (m != null) m.run();
+                    }
+                });
+            } else {
+                udpButtonExec.execute(new Runnable() {
+                    @Override public void run() {
+                        // A click must land where the last move pointed:
+                        // drain the pending move before the button.
+                        Runnable m = pendingMove.getAndSet(null);
+                        if (m != null) m.run();
+                        task.run();
+                    }
+                });
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void sendUdpAck(java.net.DatagramSocket ss,
+            java.net.DatagramPacket pkt, long seq) {
+        try {
+            byte[] ack = ("OK " + seq).getBytes(StandardCharsets.UTF_8);
+            ss.send(new java.net.DatagramPacket(ack, ack.length,
+                    pkt.getAddress(), pkt.getPort()));
+        } catch (Exception ignored) {}
+    }
+
+    synchronized void stop() {
+        running = false;
+        try {
+            if (serverSocket != null) serverSocket.close();
+        } catch (Exception ignored) {
+        }
+        try {
+            if (tlsSocket != null) tlsSocket.close();
+        } catch (Exception ignored) {
+        }
+        try {
+            if (udpSocket != null) udpSocket.close();
+        } catch (Exception ignored) {
+        }
+        pool.shutdownNow();
+    }
+
+    private boolean rateLimited(Map<String, Deque<Long>> map, String ip, int limit) {
+        long now = System.currentTimeMillis();
+        synchronized (map) {
+            Deque<Long> q = map.get(ip);
+            if (q == null) {
+                q = new ArrayDeque<>();
+                map.put(ip, q);
+            }
+            while (!q.isEmpty() && now - q.peekFirst() > 60000L) q.pollFirst();
+            if (q.size() >= limit) return true;
+            q.addLast(now);
+            return false;
+        }
+    }
+
+    private void handle(Socket socket) {
+        try {
+            socket.setTcpNoDelay(true);
+            InputStream in = socket.getInputStream();
+            int requests = 0;
+            while (true) {
+                socket.setSoTimeout(requests == 0 ? 5000 : 20000);
+                if (!handleOne(socket, in)) break;
+                requests++;
+            }
+        } catch (Exception ignored) {
+        } finally {
+            try {
+                socket.close();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** Returns true when the connection stays open for another request. */
+    private boolean handleOne(Socket socket, InputStream in) {
+        boolean keep = false;
+        keepAliveResponse.set(false);
+        try {
+            String ip = socket.getInetAddress() == null
+                    ? "?" : socket.getInetAddress().getHostAddress();
+            java.net.InetAddress remote = socket.getInetAddress();
+            if (remote == null || !(remote.isSiteLocalAddress()
+                    || remote.isLoopbackAddress())) {
+                respond(socket, 403, error("lan_only"));
+                return keep;
+            }
+            String head = readHead(in);
+            if (head == null) return keep;
+            String[] headLines = head.split("\r\n");
+            if (headLines.length == 0) {
+                respond(socket, 400, error("bad_request"));
+                return keep;
+            }
+            String[] parts = headLines[0].split(" ");
+            if (parts.length < 2) {
+                respond(socket, 400, error("bad_request"));
+                return keep;
+            }
+            String method = parts[0].toUpperCase();
+            String path = parts[1];
+            boolean laserMove = "POST".equals(method)
+                    && "/laser/move".equals(path.split("\\?")[0]);
+            if (!laserMove && rateLimited(hits, ip, RATE_LIMIT_PER_MIN)) {
+                respond(socket, 429, error("rate_limited"));
+                return keep;
+            }
+            String query = "";
+            int q = path.indexOf('?');
+            if (q >= 0) {
+                query = path.substring(q + 1);
+                path = path.substring(0, q);
+            }
+
+            Map<String, String> headers = new HashMap<>();
+            for (int i = 1; i < headLines.length; i++) {
+                int colon = headLines[i].indexOf(':');
+                if (colon > 0) {
+                    headers.put(headLines[i].substring(0, colon).trim().toLowerCase(),
+                            headLines[i].substring(colon + 1).trim());
+                }
+            }
+
+            String conn = headers.get("connection");
+            keep = laserMove && (conn == null
+                    || !conn.toLowerCase().contains("close"));
+            keepAliveResponse.set(keep);
+            String body = "";
+            String lenHeader = headers.get("content-length");
+            boolean isUpload = "POST".equals(method) && "/upload".equals(path);
+            if (lenHeader != null && !isUpload) {
+                int len;
+                try {
+                    len = Integer.parseInt(lenHeader);
+                } catch (NumberFormatException e) {
+                    respond(socket, 400, error("bad_content_length"));
+                    return keep;
+                }
+                if (len < 0 || len > MAX_BODY) {
+                    respond(socket, 413, error("body_too_large"));
+                    return keep;
+                }
+                byte[] buf = new byte[len];
+                int read = 0;
+                while (read < len) {
+                    int n = in.read(buf, read, len - read);
+                    if (n < 0) break;
+                    read += n;
+                }
+                body = new String(buf, 0, read, StandardCharsets.UTF_8);
+            }
+
+            if ("GET".equals(method) && "/health".equals(path)) {
+                JSONObject ok = new JSONObject();
+                ok.put("ok", true);
+                ok.put("app", "jarvis-launcher");
+                ok.put("version", versionCode());
+                ok.put("version_name", versionName());
+                ok.put("agent", "embedded");
+                respond(socket, 200, ok);
+                return keep;
+            }
+
+            String presented = headers.get("x-jarvis-token");
+            if (presented == null && query.startsWith("token=")
+                    && ("/viewer".equals(path) || "/stream.mjpg".equals(path)
+                            || "/capture.png".equals(path) || "/capture.jpg".equals(path)
+                            || "/laser".equals(path)
+                            || "/laser/ws".equals(path))) {
+                // Browser <img>/viewer cannot set headers; query token is
+                // accepted only on this LAN server, same token, rate limited.
+                presented = query.substring("token=".length());
+                int amp = presented.indexOf('&');
+                if (amp >= 0) presented = presented.substring(0, amp);
+            }
+            if (presented == null) {
+                String auth = headers.get("authorization");
+                if (auth != null && auth.startsWith("Bearer ")) {
+                    presented = auth.substring("Bearer ".length()).trim();
+                }
+            }
+            if (!State.tokenMatches(appContext, presented)) {
+                if (rateLimited(authFails, ip, AUTH_FAIL_LIMIT_PER_MIN)) {
+                    respond(socket, 429, error("rate_limited"));
+                } else {
+                    respond(socket, 401, error("unauthorized"));
+                }
+                return keep;
+            }
+
+            if ("GET".equals(method) && "/laser/ws".equals(path)) {
+                laserWebSocket(socket, in, headers);
+                return false;
+            } else if ("GET".equals(method) && "/status".equals(path)) {
+                respond(socket, 200, status(query.contains("lite=1")));
+            } else if ("GET".equals(method) && "/apps".equals(path)) {
+                respond(socket, 200, apps());
+            } else if ("GET".equals(method) && "/viewer".equals(path)) {
+                respondHtml(socket, viewerHtml(presented));
+            } else if ("GET".equals(method) && "/laser".equals(path)) {
+                respondHtml(socket, laserHtml(presented));
+            } else if ("POST".equals(method) && "/laser/move".equals(path)) {
+                JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
+                boolean shown = acceptLaserPacket(req)
+                        ? LaserCursor.move(appContext,
+                                req.optDouble("x", 0.5),
+                                req.optDouble("y", 0.5),
+                                req.optDouble("smooth", 55.0))
+                        : LaserCursor.isShowing();
+                JSONObject o = new JSONObject();
+                o.put("ok", shown);
+                if (!shown) o.put("error", "overlay_permission_missing");
+                respond(socket, 200, o);
+            } else if ("POST".equals(method) && "/laser/click".equals(path)) {
+                JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
+                respond(socket, 200, laserClick(req.optBoolean("dry", false)));
+            } else if ("POST".equals(method) && "/laser/hide".equals(path)) {
+                LaserCursor.hide(appContext);
+                JSONObject o = new JSONObject();
+                o.put("ok", true);
+                o.put("laser_showing", false);
+                respond(socket, 200, o);
+            } else if ("GET".equals(method) && "/stream.mjpg".equals(path)) {
+                streamMjpeg(socket);
+            } else if ("GET".equals(method) && "/capture.jpg".equals(path)) {
+                byte[] jpeg = CaptureManager.lastJpeg();
+                if (!CaptureManager.isActive() || jpeg == null) {
+                    respond(socket, 409, error("capture_not_authorized_or_no_frame"));
+                } else {
+                    OutputStream os = socket.getOutputStream();
+                    os.write(("HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\n"
+                            + "Content-Length: " + jpeg.length
+                            + "\r\nConnection: close\r\n\r\n")
+                            .getBytes(StandardCharsets.UTF_8));
+                    os.write(jpeg);
+                    os.flush();
+                }
+            } else if ("GET".equals(method) && "/capture.png".equals(path)) {
+                byte[] png = CaptureManager.lastPng();
+                if (!CaptureManager.isActive() || png == null) {
+                    respond(socket, 409, error("capture_not_authorized_or_no_frame"));
+                } else {
+                    OutputStream os = socket.getOutputStream();
+                    os.write(("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n"
+                            + "Content-Length: " + png.length
+                            + "\r\nConnection: close\r\n\r\n")
+                            .getBytes(StandardCharsets.UTF_8));
+                    os.write(png);
+                    os.flush();
+                }
+            } else if ("GET".equals(method) && "/packages".equals(path)) {
+                respond(socket, 200, packages());
+            } else if ("GET".equals(method) && "/files".equals(path)) {
+                respond(socket, 200, files(query));
+            } else if ("GET".equals(method) && "/file".equals(path)) {
+                downloadFile(socket, query);
+            } else if ("GET".equals(method) && "/logs".equals(path)) {
+                JSONObject o = new JSONObject();
+                o.put("ok", true);
+                o.put("log", State.logTail(appContext, 200));
+                respond(socket, 200, o);
+            } else if ("POST".equals(method) && "/upload".equals(path)) {
+                respond(socket, 200, upload(in, query, lenHeader));
+            } else if ("POST".equals(method) && "/shell/open".equals(path)) {
+                ShellSession sh = ShellSession.open(appContext);
+                JSONObject o = new JSONObject();
+                o.put("ok", true); o.put("session", sh.id);
+                o.put("uid", android.os.Process.myUid());
+                respond(socket, 200, o);
+            } else if ("POST".equals(method) && "/shell/input".equals(path)) {
+                JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
+                ShellSession sh = ShellSession.get(req.optString("session", ""));
+                if (sh == null || !sh.alive()) {
+                    respond(socket, 404, error("session_not_found"));
+                } else {
+                    sh.write(req.optString("text", ""));
+                    JSONObject o = new JSONObject();
+                    o.put("ok", true); o.put("session", sh.id);
+                    respond(socket, 200, o);
+                }
+            } else if ("GET".equals(method) && "/shell/output".equals(path)) {
+                java.util.Map<String,String> qq = parseQuery(query);
+                ShellSession sh = ShellSession.get(qq.get("session"));
+                if (sh == null) {
+                    respond(socket, 404, error("session_not_found"));
+                } else {
+                    long off = 0;
+                    try { off = Long.parseLong(qq.getOrDefault("offset", "0")); }
+                    catch (Exception ignored) {}
+                    Object[] r = sh.readSince(off);
+                    JSONObject o = new JSONObject();
+                    o.put("ok", true); o.put("session", sh.id);
+                    o.put("alive", sh.alive());
+                    o.put("output", (String) r[0]);
+                    o.put("next_offset", (Long) r[1]);
+                    respond(socket, 200, o);
+                }
+            } else if ("POST".equals(method) && "/shell/close".equals(path)) {
+                JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
+                ShellSession sh = ShellSession.get(req.optString("session", ""));
+                if (sh != null) sh.close(appContext);
+                JSONObject o = new JSONObject();
+                o.put("ok", true);
+                respond(socket, 200, o);
+            } else if ("POST".equals(method) && "/exec".equals(path)) {
+                JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
+                String cmd = req.optString("cmd", "");
+                if (cmd.isEmpty() || cmd.length() > 8000) {
+                    respond(socket, 400, error("bad_cmd"));
+                } else {
+                    State.log(appContext, "exec len=" + cmd.length());
+                    ShellSession.JSONObjectExec r = ShellSession.exec(
+                            appContext, cmd, req.optInt("timeout", 30));
+                    JSONObject o = new JSONObject();
+                    o.put("ok", !r.timedOut);
+                    o.put("exit_code", r.exitCode);
+                    o.put("timed_out", r.timedOut);
+                    o.put("output", r.output);
+                    respond(socket, 200, o);
+                }
+            } else if ("POST".equals(method) && "/cmd".equals(path)) {
+                respond(socket, 200, command(body));
+            } else {
+                respond(socket, 404, error("not_found"));
+            }
+        } catch (Exception e) {
+            try {
+                keepAliveResponse.set(false);
+                respond(socket, 500, error("internal"));
+            } catch (Exception ignored) {
+            }
+            return false;
+        }
+        return keep;
+    }
+
+
+    private synchronized boolean acceptLaserPacket(JSONObject req) {
+        String session = req.optString("session", "");
+        long seq = req.optLong("seq", -1L);
+        if (seq < 0) return true;
+        if (!session.equals(lastLaserSession)) {
+            lastLaserSession = session;
+            lastLaserSeq = -1L;
+        }
+        if (seq <= lastLaserSeq) return false;
+        lastLaserSeq = seq;
+        return true;
+    }
+
+    /**
+     * Minimal RFC6455 server for the laser page (v4.24). The phone
+     * sends move packets as text frames and never waits for an ack:
+     * with one fetch in flight, even a keep-alive HTTPS round trip
+     * (measured 80-155 ms here) capped the packet rate and made the
+     * target stale. One TLS handshake, then fire-and-forget frames
+     * with a sequence guard; POST /laser/move stays as fallback.
+     */
+    private void laserWebSocket(Socket socket, InputStream in,
+            Map<String, String> headers) throws Exception {
+        String key = headers.get("sec-websocket-key");
+        if (key == null) {
+            respond(socket, 400, error("websocket_key_missing"));
+            return;
+        }
+        String accept = android.util.Base64.encodeToString(
+                MessageDigest.getInstance("SHA-1").digest(
+                        (key.trim() + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+                                .getBytes(StandardCharsets.UTF_8)),
+                android.util.Base64.NO_WRAP);
+        OutputStream os = socket.getOutputStream();
+        os.write(("HTTP/1.1 101 Switching Protocols\r\n"
+                + "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                + "Sec-WebSocket-Accept: " + accept + "\r\n\r\n")
+                .getBytes(StandardCharsets.UTF_8));
+        os.flush();
+        socket.setSoTimeout(30000);
+        byte[] header = new byte[2];
+        while (true) {
+            if (!readFully(in, header, 2)) return;
+            int opcode = header[0] & 0x0F;
+            boolean masked = (header[1] & 0x80) != 0;
+            long len = header[1] & 0x7F;
+            if (len == 126) {
+                byte[] ext = new byte[2];
+                if (!readFully(in, ext, 2)) return;
+                len = ((ext[0] & 0xFF) << 8) | (ext[1] & 0xFF);
+            } else if (len == 127) {
+                byte[] ext = new byte[8];
+                if (!readFully(in, ext, 8)) return;
+                len = 0;
+                for (byte b : ext) len = (len << 8) | (b & 0xFF);
+            }
+            if (len < 0 || len > 8192) return;
+            byte[] mask = new byte[4];
+            if (masked && !readFully(in, mask, 4)) return;
+            byte[] payload = new byte[(int) len];
+            if (len > 0 && !readFully(in, payload, (int) len)) return;
+            if (masked) {
+                for (int i = 0; i < payload.length; i++) {
+                    payload[i] ^= mask[i % 4];
+                }
+            }
+            if (opcode == 8) return; // close
+            if (opcode == 9) { // ping -> pong
+                writeWsFrame(os, 10, payload);
+                continue;
+            }
+            if (opcode != 1) continue;
+            try {
+                JSONObject req = new JSONObject(
+                        new String(payload, StandardCharsets.UTF_8));
+                if ("click".equals(req.optString("action", ""))) {
+                    JSONObject result =
+                            laserClick(req.optBoolean("dry", false));
+                    writeWsFrame(os, 1, result.toString()
+                            .getBytes(StandardCharsets.UTF_8));
+                } else if (acceptLaserPacket(req)) {
+                    LaserCursor.move(appContext,
+                            req.optDouble("x", 0.5),
+                            req.optDouble("y", 0.5),
+                            req.optDouble("smooth", 55.0));
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static boolean readFully(InputStream in, byte[] buf, int n)
+            throws Exception {
+        int read = 0;
+        while (read < n) {
+            int r = in.read(buf, read, n - read);
+            if (r < 0) return false;
+            read += r;
+        }
+        return true;
+    }
+
+    private static void writeWsFrame(OutputStream os, int opcode,
+            byte[] payload) throws Exception {
+        ByteArrayOutputStream frame = new ByteArrayOutputStream();
+        frame.write(0x80 | opcode);
+        if (payload.length < 126) {
+            frame.write(payload.length);
+        } else {
+            frame.write(126);
+            frame.write((payload.length >> 8) & 0xFF);
+            frame.write(payload.length & 0xFF);
+        }
+        frame.write(payload);
+        synchronized (os) {
+            os.write(frame.toByteArray());
+            os.flush();
+        }
+    }
+
+    /** Reads headers byte-by-byte so body bytes are never over-consumed. */
+    private static String readHead(InputStream in) throws Exception {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        int matched = 0;
+        int b;
+        while ((b = in.read()) >= 0) {
+            buf.write(b);
+            if (buf.size() > 16384) return null;
+            if ((matched == 0 || matched == 2) && b == '\r') matched++;
+            else if ((matched == 1 || matched == 3) && b == '\n') matched++;
+            else matched = (b == '\r') ? 1 : 0;
+            if (matched == 4) break;
+        }
+        if (buf.size() == 0) return null;
+        return new String(buf.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private JSONObject status(boolean lite) throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("ok", true);
+        o.put("time_ms", System.currentTimeMillis());
+        o.put("ip", localIp());
+        o.put("port", PORT);
+        o.put("launcher_foreground", MainActivity.isForeground());
+        o.put("message", State.message(appContext));
+        o.put("pending_request", State.pendingRequest(appContext));
+        o.put("approval_kind", State.approvalKind(appContext));
+        o.put("approval_package", State.approvalPackage(appContext));
+        o.put("approval_label", State.approvalLabel(appContext));
+        o.put("approval_status", State.approvalStatus(appContext));
+        o.put("approval_ts", State.approvalTs(appContext));
+        o.put("last_open_app", State.lastOpen(appContext));
+        o.put("last_open_app_ts", State.lastOpenTs(appContext));
+        o.put("remote_test_last", State.remoteTest(appContext));
+        o.put("remote_test_last_ts", State.remoteTestTs(appContext));
+        o.put("overlay_showing", OverlayHud.isShowing());
+        o.put("laser_showing", LaserCursor.isShowing());
+        o.put("udp_remote_port", UDP_PORT);
+        o.put("udp_remote_packets", udpPackets);
+        o.put("udp_remote_executed", udpExecuted);
+        o.put("input_helper_alive", helperAlive);
+        o.put("input_helper_last_ack_ts", helperLastAckTs);
+        o.put("input_helper_last_inject_ms", helperLastInjectMs);
+        o.put("input_helper_bootstrap", InputHelperBootstrap.lastResult());
+        o.put("input_helper_auth", true);
+        o.put("adb_bind", "loopback_only");
+        o.put("laser_auto_hide_ms", LaserCursor.AUTO_HIDE_MS);
+        o.put("laser_x", LaserCursor.x());
+        o.put("laser_y", LaserCursor.y());
+        o.put("laser_target_x", LaserCursor.targetX());
+        o.put("laser_target_y", LaserCursor.targetY());
+        o.put("overlay_permitted", Tools.canOverlay(appContext));
+        o.put("capture_active", CaptureManager.isActive());
+        o.put("transmit_active", CaptureManager.isActive());
+        o.put("transmit_shortcut", "home+box");
+        o.put("capture_frame_ts", CaptureManager.lastFrameTs());
+        JSONObject adSkip = AdSkipper.statusJson(appContext);
+        java.util.Iterator<String> adKeys = adSkip.keys();
+        while (adKeys.hasNext()) {
+            String k = adKeys.next();
+            o.put(k, adSkip.opt(k));
+        }
+        o.put("ime_active", JarvisIme.isActive());
+        o.put("can_install", Tools.canInstall(appContext));
+        o.put("version", versionCode());
+        o.put("version_name", versionName());
+        o.put("agent_embedded", true);
+        o.put("shell_sessions", ShellSession.count());
+        o.put("service_uptime_ms", System.currentTimeMillis() - STARTED_TS);
+        o.put("device_uptime_ms", SystemClock.elapsedRealtime());
+        o.put("model", Build.MODEL);
+        o.put("manufacturer", Build.MANUFACTURER);
+        o.put("android_release", Build.VERSION.RELEASE);
+        o.put("sdk", Build.VERSION.SDK_INT);
+        o.put("build_fingerprint", Build.FINGERPRINT);
+        o.put("uid", android.os.Process.myUid());
+        o.put("home_default", isHomeDefault());
+        o.put("usage_access", Tools.hasUsageAccess(appContext));
+        boolean deviceAdmin = Tools.isDeviceAdmin(appContext);
+        o.put("device_owner", Tools.isDeviceOwner(appContext));
+        o.put("device_admin", deviceAdmin);
+        o.put("interactive", Tools.isInteractive(appContext));
+        // Standby/wake: v4.21 blank overlay + brightness 0 (no
+        // lockNow, which desynchronised the ChipTrip lamp MCU);
+        // legacy wake fallback via screen wake lock + WakeActivity.
+        o.put("standby_supported", PowerControl.standbySupported(appContext));
+        o.put("standby_mode", State.standbyMode(appContext));
+        o.put("blank_overlay_showing", BlankOverlay.isShowing());
+        o.put("system_brightness", ProjectorTools.systemBrightness(appContext));
+        o.put("wake_supported", PowerControl.wakeSupported(appContext));
+        o.put("power_state", State.powerState(appContext));
+        o.put("power_state_ts", State.powerTs(appContext));
+        o.put("power_last_action", State.powerLastAction(appContext));
+        o.put("power_last_result", State.powerLastResult(appContext));
+        o.put("keyguard_locked", PowerControl.keyguardLocked(appContext));
+        o.put("keyguard_secure", PowerControl.keyguardSecure(appContext));
+        o.put("keyguard_no_unlock_desired",
+                State.keyguardNoUnlockDesired(appContext));
+        o.put("keyguard_disabled_policy_result",
+                State.keyguardPolicyResult(appContext));
+        o.put("keyguard_disabled_policy_ts",
+                State.keyguardPolicyTs(appContext));
+        o.put("wake_dismiss_result",
+                State.wakeDismissResult(appContext));
+        o.put("wake_dismiss_ts", State.wakeDismissTs(appContext));
+        o.put("wake_dismiss_verified",
+                PowerControl.dismissVerified(appContext));
+        o.put("wake_effective_brightness",
+                PowerControl.effectiveBrightness(appContext));
+        o.put("wake_brightness_verified",
+                PowerControl.brightnessVerified(appContext));
+        o.put("wake_verified", State.wakeVerified(appContext));
+        o.put("wake_verified_ts", State.wakeVerifiedTs(appContext));
+        o.put("partial_wake_lock_held", PowerControl.partialLockHeld());
+        o.put("wifi_lock_held", PowerControl.wifiLockHeld());
+        o.put("screen_wake_lock_held", PowerControl.screenLockHeld());
+        o.put("network_keepalive_armed",
+                PowerControl.partialLockHeld()
+                        && PowerControl.wifiLockHeld());
+        o.put("power_rollback",
+                "wake action or physical power button");
+        // Account total is unknown to an ordinary app: without the
+        // runtime GET_ACCOUNTS grant and authenticator visibility the
+        // list comes back empty even when accounts exist (v4.3 reported
+        // 0 with two accounts present). Never report 0 as absence.
+        o.put("account_count", org.json.JSONObject.NULL);
+        o.put("account_count_known", false);
+        o.put("account_visibility", Tools.accountVisibility(appContext));
+        o.put("visible_account_count", Tools.visibleAccountCount(appContext));
+        org.json.JSONArray accountTypes = new org.json.JSONArray();
+        for (String t : Tools.accountTypes(appContext)) accountTypes.put(t);
+        o.put("visible_account_types", accountTypes);
+        o.put("account_types", accountTypes);
+        try { o.put("bluetooth", BluetoothControl.status(appContext)); }
+        catch (Exception e) { o.put("bluetooth_error", e.getClass().getSimpleName()); }
+        if (lite) return o;
+        o.put("projector", ProjectorTools.statusJson(appContext));
+        java.util.List<AppCatalog.AppEntry> catalog =
+                AppCatalog.list(appContext, false);
+        o.put("apps_count", catalog.size());
+        org.json.JSONArray appLabels = new org.json.JSONArray();
+        org.json.JSONArray appPackages = new org.json.JSONArray();
+        for (AppCatalog.AppEntry app : catalog) {
+            appLabels.put(app.label);
+            appPackages.put(app.packageName);
+        }
+        o.put("app_labels", appLabels);
+        o.put("app_packages", appPackages);
+        try {
+            StatFs fs = new StatFs(Environment.getDataDirectory().getPath());
+            o.put("free_bytes", fs.getAvailableBytes());
+            o.put("total_bytes", fs.getTotalBytes());
+        } catch (Exception ignored) {
+        }
+        try {
+            ActivityManager am = (ActivityManager)
+                    appContext.getSystemService(Context.ACTIVITY_SERVICE);
+            ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+            am.getMemoryInfo(mi);
+            o.put("avail_ram_bytes", mi.availMem);
+            o.put("total_ram_bytes", mi.totalMem);
+        } catch (Exception ignored) {
+        }
+        return o;
+    }
+
+    private JSONObject apps() throws Exception {
+        JSONArray arr = new JSONArray();
+        for (AppCatalog.AppEntry app : AppCatalog.list(appContext, false)) {
+            JSONObject o = new JSONObject();
+            o.put("label", app.label);
+            o.put("package", app.packageName);
+            o.put("activity", app.activityName);
+            o.put("apk_bytes", Tools.apkBytes(appContext, app.packageName));
+            o.put("total_bytes", Tools.totalBytes(appContext, app.packageName));
+            arr.put(o);
+        }
+        JSONObject out = new JSONObject();
+        out.put("ok", true);
+        out.put("count", arr.length());
+        out.put("apps", arr);
+        return out;
+    }
+
+    private JSONObject command(String body) throws Exception {
+        JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
+        String action = req.optString("action", "");
+        State.log(appContext, "cmd " + action);
+        JSONObject out = new JSONObject();
+        out.put("action", action);
+
+        if ("ping".equals(action)) {
+            out.put("ok", true);
+            out.put("pong", true);
+        } else if ("open_app".equals(action)) {
+            String pkg = req.optString("package", "");
+            AppCatalog.AppEntry app = AppCatalog.findByPackage(appContext, pkg);
+            if (app == null) {
+                out.put("ok", false);
+                out.put("error", "package_not_launchable");
+            } else {
+                boolean wasForeground = MainActivity.isForeground();
+                String mode = MainActivity.dispatchOpenApp(appContext, app);
+                boolean launched = mode != null;
+                out.put("ok", launched);
+                out.put("dispatched", launched);
+                out.put("confirmed", false);
+                out.put("confirmation", launched
+                        ? "pending_foreground_transition" : "launch_failed");
+                out.put("dispatch_mode", mode == null ? "failed" : mode);
+                out.put("package", app.packageName);
+                out.put("label", app.label);
+                out.put("launcher_was_foreground", wasForeground);
+                out.put("last_open_app", State.lastOpen(appContext));
+                if (!launched) out.put("error", "launch_failed");
+            }
+        } else if ("home".equals(action)) {
+            boolean shown = MainActivity.bringToFront(appContext, "home");
+            out.put("ok", shown);
+            if (!shown) out.put("error", "home_failed");
+        } else if ("message".equals(action)) {
+            String text = sanitize(req.optString("text", ""));
+            State.setMessage(appContext, text);
+            out.put("ok", true);
+            out.put("shown_on_hud", MainActivity.isForeground());
+        } else if ("clear_message".equals(action)) {
+            State.setMessage(appContext, "");
+            out.put("ok", true);
+        } else if ("request".equals(action)) {
+            // Irreversible/privileged actions: register only and bring Jarvis
+            // to the front so the user sees the pending request on the
+            // projector itself. Nothing executes here.
+            String kind = sanitize(req.optString("kind", "unspecified"));
+            String detail = sanitize(req.optString("detail", ""));
+            String text = detail.isEmpty() ? kind : kind + ": " + detail;
+            State.setPendingRequest(appContext, text);
+            boolean shown = MainActivity.bringToFront(appContext, "home");
+            out.put("ok", true);
+            out.put("status", "pending_approval");
+            out.put("executed", false);
+            out.put("jarvis_brought_front", shown);
+        } else if ("clear_request".equals(action)) {
+            State.setPendingRequest(appContext, "");
+            State.clearApproval(appContext);
+            out.put("ok", true);
+        } else if ("hud_show".equals(action)) {
+            boolean shown = OverlayHud.show(appContext);
+            State.setOverlayEnabled(appContext, shown);
+            out.put("ok", shown);
+            if (!shown) out.put("error", "overlay_permission_missing");
+        } else if ("hud_hide".equals(action)) {
+            OverlayHud.hide(appContext);
+            State.setOverlayEnabled(appContext, false);
+            out.put("ok", true);
+        } else if ("laser_show".equals(action)) {
+            boolean shown = LaserCursor.show(appContext);
+            out.put("ok", shown);
+            out.put("laser_showing", LaserCursor.isShowing());
+            if (!shown) out.put("error", "overlay_permission_missing");
+        } else if ("laser_hide".equals(action)) {
+            LaserCursor.hide(appContext);
+            out.put("ok", true);
+            out.put("laser_showing", false);
+        } else if ("laser_move".equals(action)) {
+            boolean shown = LaserCursor.move(appContext,
+                    req.optDouble("x", 0.5), req.optDouble("y", 0.5),
+                    req.optDouble("smooth", 55.0));
+            out.put("ok", shown);
+            out.put("x", LaserCursor.x());
+            out.put("y", LaserCursor.y());
+            out.put("target_x", LaserCursor.targetX());
+            out.put("target_y", LaserCursor.targetY());
+            if (!shown) out.put("error", "overlay_permission_missing");
+        } else if ("laser_click".equals(action)) {
+            JSONObject click = laserClick(req.optBoolean("dry", false));
+            java.util.Iterator<String> keys = click.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                out.put(k, click.opt(k));
+            }
+        } else if ("keyguard_status".equals(action)
+                || "keyguard_disable".equals(action)
+                || "keyguard_enable".equals(action)) {
+            // No-unlock policy (v4.45): disable is the permanent
+            // default; enable is the explicit reversible rollback.
+            boolean applied = true;
+            if ("keyguard_disable".equals(action)) {
+                applied = PowerControl.setNoUnlock(
+                        appContext, true, "lan");
+            } else if ("keyguard_enable".equals(action)) {
+                applied = PowerControl.setNoUnlock(
+                        appContext, false, "lan-rollback");
+            }
+            out.put("ok", applied);
+            out.put("executed", !"keyguard_status".equals(action));
+            out.put("device_owner", Tools.isDeviceOwner(appContext));
+            out.put("keyguard_locked",
+                    PowerControl.keyguardLocked(appContext));
+            out.put("keyguard_secure",
+                    PowerControl.keyguardSecure(appContext));
+            out.put("keyguard_no_unlock_desired",
+                    State.keyguardNoUnlockDesired(appContext));
+            out.put("keyguard_disabled_policy_result",
+                    State.keyguardPolicyResult(appContext));
+            out.put("rollback",
+                    "keyguard_enable restores the unlock screen");
+            if (!applied) out.put("error", "setKeyguardDisabled_refused");
+        } else if ("standby".equals(action)) {
+            // v4.21: standby blank — overlay preto + brilho 0 +
+            // timeout máximo, Android/rede acordados, sem lockNow
+            // (dessincronizava a lâmpada ChipTrip). dry nunca
+            // apaga; execução real exige confirm=true explícito.
+            boolean dry = req.optBoolean("dry", false);
+            boolean confirm = req.optBoolean("confirm", false);
+            boolean admin = PowerControl.standbySupported(appContext);
+            out.put("dry", dry);
+            out.put("confirm_required", true);
+            out.put("device_admin", admin);
+            out.put("device_owner", Tools.isDeviceOwner(appContext));
+            out.put("interactive", Tools.isInteractive(appContext));
+            out.put("standby_supported", admin);
+            out.put("wake_supported",
+                    PowerControl.wakeSupported(appContext));
+            out.put("power_state", State.powerState(appContext));
+            out.put("partial_wake_lock_held",
+                    PowerControl.partialLockHeld());
+            out.put("wifi_lock_held", PowerControl.wifiLockHeld());
+            if (dry) {
+                out.put("ok", true);
+                out.put("executed", false);
+                out.put("would_lock", false);
+                out.put("would_blank", admin);
+                out.put("standby_mode", "blank");
+                out.put("would_acquire_partial_wake_lock", admin);
+                out.put("would_keep_network", admin);
+                out.put("rollback", "wake action");
+                State.log(appContext, "standby dry would_blank=" + admin);
+            } else if (!confirm) {
+                out.put("ok", false);
+                out.put("executed", false);
+                out.put("error", "confirmation_required");
+                State.log(appContext,
+                        "standby refused confirmation_required");
+            } else {
+                String result = PowerControl.standby(appContext, "lan");
+                boolean executed = "ok".equals(result);
+                out.put("ok", executed);
+                out.put("executed", executed);
+                out.put("power_state", State.powerState(appContext));
+                out.put("power_last_result",
+                        State.powerLastResult(appContext));
+                out.put("partial_wake_lock_held",
+                        PowerControl.partialLockHeld());
+                out.put("wifi_lock_held", PowerControl.wifiLockHeld());
+                out.put("network_keepalive_armed",
+                        PowerControl.partialLockHeld()
+                                && PowerControl.wifiLockHeld());
+                out.put("rollback", "wake action");
+                if (!executed) out.put("error", result);
+            }
+        } else if ("wake".equals(action)) {
+            // Rollback do standby: screen wake lock + WakeActivity
+            // transitória, sem trazer a Home do Jarvis para frente.
+            // Já acordado = no-op, nunca interrompe vídeo tocando.
+            boolean dry = req.optBoolean("dry", false);
+            out.put("dry", dry);
+            out.put("device_admin", Tools.isDeviceAdmin(appContext));
+            out.put("device_owner", Tools.isDeviceOwner(appContext));
+            out.put("interactive", Tools.isInteractive(appContext));
+            out.put("keyguard_locked",
+                    PowerControl.keyguardLocked(appContext));
+            out.put("wake_supported",
+                    PowerControl.wakeSupported(appContext));
+            out.put("power_state", State.powerState(appContext));
+            if (dry) {
+                out.put("ok", true);
+                out.put("executed", false);
+                out.put("would_wake",
+                        PowerControl.wakeSupported(appContext));
+                out.put("already_interactive",
+                        Tools.isInteractive(appContext)
+                                && !PowerControl.keyguardLocked(
+                                        appContext));
+                State.log(appContext, "wake dry");
+            } else {
+                String result = PowerControl.wake(appContext, "lan");
+                boolean executed = "ok".equals(result);
+                out.put("ok", executed);
+                out.put("executed", executed);
+                out.put("confirmed_interactive",
+                        Tools.isInteractive(appContext)
+                                && !PowerControl.keyguardLocked(
+                                        appContext));
+                out.put("wake_dismiss_result",
+                        State.wakeDismissResult(appContext));
+                out.put("confirmed_dismiss",
+                        PowerControl.dismissVerified(appContext));
+                out.put("wake_effective_brightness",
+                        PowerControl.effectiveBrightness(appContext));
+                out.put("confirmed_brightness",
+                        PowerControl.brightnessVerified(appContext));
+                out.put("wake_verified",
+                        State.wakeVerified(appContext));
+                out.put("power_state", State.powerState(appContext));
+                out.put("power_last_result",
+                        State.powerLastResult(appContext));
+                out.put("partial_wake_lock_held",
+                        PowerControl.partialLockHeld());
+                out.put("wifi_lock_held", PowerControl.wifiLockHeld());
+                if (!executed) out.put("error", result);
+            }
+        } else if ("key".equals(action)) {
+            int code = JarvisIme.keyCodeFor(req.optString("key", ""));
+            boolean sent = code > 0 && JarvisIme.sendKey(code);
+            out.put("ok", sent);
+            out.put("route", "ime");
+            if (!sent) out.put("error", "ime_not_active_or_no_editor");
+        } else if ("text".equals(action)) {
+            boolean sent = JarvisIme.sendText(sanitize(req.optString("text", "")));
+            out.put("ok", sent);
+            out.put("route", "ime");
+            if (!sent) out.put("error", "ime_not_active_or_no_editor");
+
+        } else if (action.startsWith("remote_")) {
+            // v4.35 Wi-Fi fallback do controle: Bluetooth HID e o
+            // principal; quando cai, o app manda remote_* por Wi-Fi.
+            // Injecao: helper shell loopback (UDP 18769, KEY/TAP/
+            // SCROLL/TEXT) se vivo; senao input via app uid (pode
+            // ser negado, resultado real reportado); volume/home/
+            // texto tem rotas Android legitimas de reserva.
+            JSONObject r = remoteAction(action, req);
+            java.util.Iterator<String> rk = r.keys();
+            while (rk.hasNext()) { String k = rk.next(); out.put(k, r.opt(k)); }
+        } else if ("ad_skip_status".equals(action)
+                || "ad_skip_enable".equals(action)
+                || "ad_skip_disable".equals(action)) {
+            if ("ad_skip_enable".equals(action)) {
+                AdSkipper.setEnabled(appContext, true);
+                AdSkipper.start(appContext);
+            } else if ("ad_skip_disable".equals(action)) {
+                AdSkipper.setEnabled(appContext, false);
+            }
+            out.put("ok", true);
+            JSONObject adSkip = AdSkipper.statusJson(appContext);
+            java.util.Iterator<String> adKeys = adSkip.keys();
+            while (adKeys.hasNext()) {
+                String k = adKeys.next();
+                out.put(k, adSkip.opt(k));
+            }
+        } else if ("capture_status".equals(action)) {
+            out.put("ok", true);
+            out.put("capture_active", CaptureManager.isActive());
+            out.put("transmit_active", CaptureManager.isActive());
+            out.put("transmit_shortcut", "home+box");
+            out.put("capture_frame_ts", CaptureManager.lastFrameTs());
+        } else if ("capture_stop".equals(action)) {
+            CaptureManager.stop();
+            out.put("ok", true);
+        } else if ("uninstall_request".equals(action)) {
+            // Never uninstalls by itself and never fires ACTION_DELETE from
+            // the LAN thread. On this firmware that dropped the user into
+            // the factory launcher with no confirmation. Register the
+            // approval and bring Jarvis to the front with its Aprovar/
+            // Recusar card; only the Aprovar tap on the visible Activity
+            // opens the official Android uninstaller, same task.
+            String pkg = req.optString("package", "");
+            AppCatalog.AppEntry app = AppCatalog.findByPackage(appContext, pkg);
+            if (app == null) {
+                out.put("ok", false);
+                out.put("error", "package_not_launchable");
+            } else {
+                State.setApproval(appContext, "uninstall", pkg, app.label,
+                        "awaiting_approval");
+                State.setPendingRequest(appContext,
+                        "desinstalar " + app.label + " (" + pkg + ")");
+                State.setMessage(appContext,
+                        "Aprovação no Jarvis: desinstalar " + app.label + "?");
+                boolean shown = MainActivity.showApproval(appContext);
+                State.log(appContext, "uninstall approval card " + pkg
+                        + " shown=" + shown);
+                out.put("ok", true);
+                out.put("status", "pending_approval_card");
+                out.put("executed", false);
+                out.put("approval_card_shown", shown);
+                out.put("jarvis_brought_front", shown);
+                out.put("official_uninstaller_opened", false);
+                out.put("package", pkg);
+                out.put("label", app.label);
+            }
+        } else if ("install_session".equals(action)) {
+            // Restore path (v4.5): base + splits in one PackageInstaller
+            // session. Hashes are mandatory per file; as Device Owner the
+            // commit is silent, otherwise Android asks confirmation.
+            JSONArray files = req.optJSONArray("files");
+            java.util.List<java.io.File> apks =
+                    new java.util.ArrayList<java.io.File>();
+            String error = null;
+            if (files == null || files.length() == 0 || files.length() > 16) {
+                error = "files_required";
+            } else {
+                for (int i = 0; i < files.length() && error == null; i++) {
+                    JSONObject entry = files.optJSONObject(i);
+                    if (entry == null) { error = "bad_file_entry"; break; }
+                    java.io.File apk = findFile(entry.optString("name", ""));
+                    String expected = entry.optString("sha256", "");
+                    if (apk == null || !Tools.isApk(apk)) {
+                        error = "apk_not_in_download";
+                    } else if (expected.isEmpty()
+                            || !expected.equalsIgnoreCase(Tools.sha256(apk))) {
+                        error = "hash_mismatch";
+                    } else {
+                        apks.add(apk);
+                    }
+                }
+            }
+            if (error != null) {
+                out.put("ok", false);
+                out.put("error", error);
+                out.put("executed", false);
+            } else if (!Tools.canInstall(appContext)) {
+                out.put("ok", false);
+                out.put("error", "install_permission_missing");
+            } else {
+                boolean owner = Tools.isDeviceOwner(appContext);
+                int session = Tools.sessionInstallFiles(appContext, apks,
+                        req.optString("package", ""));
+                State.log(appContext, "install_session files=" + apks.size()
+                        + " session=" + session + " device_owner=" + owner);
+                out.put("ok", session >= 0);
+                out.put("session", session);
+                out.put("files", apks.size());
+                out.put("device_owner", owner);
+                out.put("status", session < 0 ? "session_failed"
+                        : owner ? "silent_install_committed"
+                        : "pending_one_tap_confirmation");
+                out.put("executed", owner && session >= 0);
+                out.put("user_taps_required", owner ? 0 : 1);
+            }
+        } else if ("install_apk".equals(action)) {
+            String name = req.optString("name", "");
+            java.io.File apk = findFile(name);
+            String expectedSha = req.optString("sha256", "");
+            if (apk == null || !Tools.isApk(apk)) {
+                out.put("ok", false);
+                out.put("error", "apk_not_in_download");
+            } else if (!expectedSha.isEmpty()
+                    && !expectedSha.equalsIgnoreCase(Tools.sha256(apk))) {
+                out.put("ok", false);
+                out.put("error", "hash_mismatch");
+                out.put("executed", false);
+            } else if (!Tools.canInstall(appContext)) {
+                out.put("ok", false);
+                out.put("error", "install_permission_missing");
+            } else {
+                boolean opened = MainActivity.openOfficialFlow(appContext,
+                        Tools.installIntent(appContext, apk));
+                out.put("ok", opened);
+                out.put("status", "pending_user_confirmation");
+                out.put("executed", false);
+                if (!opened) out.put("error", "launcher_not_foreground");
+            }
+        } else if ("update_jarvis".equals(action)) {
+            File apk = findFile("jarvis-launcher.apk");
+            String expectedSha = req.optString("sha256", "");
+            if (apk == null || !Tools.isApk(apk)) {
+                out.put("ok", false);
+                out.put("error", "apk_not_in_download_or_inbox");
+            } else if (!expectedSha.isEmpty()
+                    && !expectedSha.equalsIgnoreCase(Tools.sha256(apk))) {
+                out.put("ok", false);
+                out.put("error", "hash_mismatch");
+            } else if (!Tools.canInstall(appContext)) {
+                out.put("ok", false);
+                out.put("error", "install_permission_missing");
+            } else {
+                // Decision B: accounts stay, no Device Owner retry.
+                // One-tap flow: PackageInstaller session; Android asks
+                // the single official confirmation and the receiver
+                // opens it from the visible Jarvis Activity. ACTION_VIEW
+                // installer is only the fallback if the session fails.
+                boolean owner = Tools.isDeviceOwner(appContext);
+                int session = Tools.sessionInstall(appContext, apk);
+                State.log(appContext, "update_jarvis session=" + session
+                        + " device_owner=" + owner);
+                out.put("sha256", Tools.sha256(apk));
+                out.put("device_owner", owner);
+                out.put("update_mode", "package_installer_session");
+                if (session >= 0) {
+                    out.put("ok", true);
+                    out.put("session", session);
+                    out.put("status", owner
+                            ? "silent_install_committed"
+                            : "pending_one_tap_confirmation");
+                    out.put("executed", owner);
+                    out.put("user_taps_required", owner ? 0 : 1);
+                } else {
+                    boolean opened = MainActivity.openOfficialFlow(appContext,
+                            Tools.installIntent(appContext, apk));
+                    State.log(appContext,
+                            "update_jarvis fallback opened=" + opened);
+                    out.put("ok", opened);
+                    out.put("status", "pending_user_confirmation");
+                    out.put("executed", false);
+                    out.put("update_mode", "installer_intent_fallback");
+                    out.put("user_taps_required", 1);
+                    if (!opened) out.put("error", "launcher_not_foreground");
+                }
+            }
+        } else if ("open_settings".equals(action)) {
+            String target = req.optString("target", "");
+            Intent intent = settingsIntent(target);
+            if (intent == null) {
+                out.put("ok", false);
+                out.put("error", "settings_target_not_allowlisted");
+            } else {
+                boolean opened = MainActivity.openOfficialFlow(appContext, intent);
+                State.log(appContext, "open_settings " + target);
+                out.put("ok", opened);
+                out.put("target", target);
+                if (!opened) out.put("error", "launcher_not_foreground");
+            }
+        } else if ("app_info".equals(action)) {
+            String pkg = req.optString("package", "");
+            boolean opened = MainActivity.openOfficialFlow(appContext,
+                    Tools.appInfoIntent(pkg));
+            State.log(appContext, "app_info " + pkg);
+            out.put("ok", opened);
+            if (!opened) out.put("error", "launcher_not_foreground");
+        } else if ("open_screen".equals(action)) {
+            String screen = req.optString("screen", "home");
+            java.util.Set<String> allowed = new java.util.HashSet<>(
+                    java.util.Arrays.asList("home", "settings", "apps", "files",
+                            "network", "display", "sound", "storage", "developer",
+                            "about", "access", "hud", "tools", "approval", "system", "remote",
+                            "projector", "pattern", "remote_test", "bluetooth"));
+            if (!allowed.contains(screen)) {
+                out.put("ok", false);
+                out.put("error", "screen_not_allowlisted");
+            } else {
+                boolean shown = MainActivity.bringToFront(appContext, screen);
+                out.put("ok", shown);
+                out.put("screen", screen);
+                if (!shown) out.put("error", "open_screen_failed");
+            }
+        } else if ("projector_pattern".equals(action)) {
+            boolean shown = MainActivity.bringToFront(appContext, "pattern");
+            out.put("ok", shown);
+            out.put("screen", "pattern");
+            if (!shown) out.put("error", "open_pattern_failed");
+        } else if ("projector_preset".equals(action)) {
+            String name = sanitize(req.optString("name", State.projectorPreset(appContext)));
+            double zoom = req.has("zoom") ? req.optDouble("zoom", State.projectorZoom(appContext))
+                    : State.projectorZoom(appContext);
+            int ox = req.has("offset_x") ? req.optInt("offset_x", State.projectorOffsetX(appContext))
+                    : State.projectorOffsetX(appContext);
+            int oy = req.has("offset_y") ? req.optInt("offset_y", State.projectorOffsetY(appContext))
+                    : State.projectorOffsetY(appContext);
+            int bright = req.has("brightness")
+                    ? req.optInt("brightness", State.projectorBrightness(appContext))
+                    : State.projectorBrightness(appContext);
+            State.setProjectorPreset(appContext, name, (float) zoom, ox, oy, bright);
+            boolean wrote = bright < 0
+                    || ProjectorTools.setSystemBrightness(appContext, bright);
+            boolean shown = MainActivity.bringToFront(appContext, "projector");
+            State.log(appContext, "projector_preset " + name);
+            out.put("ok", true);
+            out.put("preset", State.projectorPreset(appContext));
+            out.put("digital_zoom", State.projectorZoom(appContext));
+            out.put("offset_x", State.projectorOffsetX(appContext));
+            out.put("offset_y", State.projectorOffsetY(appContext));
+            out.put("brightness_preset", State.projectorBrightness(appContext));
+            out.put("system_brightness_written", wrote);
+            out.put("jarvis_brought_front", shown);
+            out.put("hardware_controls", "manufacturer_app_only_no_public_android_api");
+        } else if (action.startsWith("companion_")) {
+            // v4.27 dual channel: phone companion coordinates over
+            // Wi-Fi (re-pair at the right moment, diagnostics) while
+            // Bluetooth HID carries the pointer. Authenticated like
+            // every /cmd action; token never echoed back.
+            JSONObject result;
+            if ("companion_repair".equals(action)) {
+                result = BluetoothControl.companionRepair(appContext,
+                        req.optString("name", "Redmi 12"));
+            } else if ("companion_status".equals(action)) {
+                result = BluetoothControl.companionStatus(appContext);
+            } else if ("companion_diagnostic".equals(action)) {
+                result = BluetoothControl.companionDiagnostic(appContext, req);
+            } else {
+                result = new JSONObject();
+                result.put("ok", false);
+                result.put("error", "companion_action_not_allowlisted");
+            }
+            java.util.Iterator<String> ckeys = result.keys();
+            while (ckeys.hasNext()) {
+                String k = ckeys.next();
+                out.put(k, result.opt(k));
+            }
+            if (!out.has("ok")) out.put("ok", true);
+        } else if (action.startsWith("bluetooth_")) {
+            // v4.26: Bluetooth interno do Jarvis, sem depender de
+            // Configurações do Android.
+            String bt = action.substring("bluetooth_".length());
+            JSONObject result;
+            if ("status".equals(bt)) result = BluetoothControl.status(appContext);
+            else if ("enable".equals(bt)) result = BluetoothControl.setEnabled(appContext, true);
+            else if ("disable".equals(bt)) result = BluetoothControl.setEnabled(appContext, false);
+            else if ("discover".equals(bt)) result = BluetoothControl.discover(appContext, true);
+            else if ("discoverable".equals(bt)) result = BluetoothControl.discoverable(appContext, req.optInt("seconds", 300));
+            else if ("cancel_discovery".equals(bt)) result = BluetoothControl.discover(appContext, false);
+            else if ("pair".equals(bt)) result = BluetoothControl.pair(appContext,
+                    req.optString("address", ""), req.optString("name", ""));
+            else if ("connect".equals(bt)) result = BluetoothControl.connect(appContext,
+                    req.optString("address", ""), req.optString("name", ""), true);
+            else if ("disconnect".equals(bt)) result = BluetoothControl.connect(appContext,
+                    req.optString("address", ""), req.optString("name", ""), false);
+            else if ("forget".equals(bt)) result = BluetoothControl.forget(appContext,
+                    req.optString("address", ""), req.optString("name", ""));
+            else {
+                result = new JSONObject();
+                result.put("ok", false);
+                result.put("error", "bluetooth_action_not_allowlisted");
+            }
+            java.util.Iterator<String> keys = result.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                out.put(k, result.opt(k));
+            }
+            if (!out.has("ok")) out.put("ok", true);
+            out.put("bluetooth_action", bt);
+        } else if ("cleanup_approved".equals(action)) {
+            // Only named installer/temp files in Download/inbox + own cache.
+            JSONArray names = req.optJSONArray("names");
+            long freed = 0;
+            JSONArray removed = new JSONArray();
+            if (names != null) {
+                for (int i = 0; i < Math.min(names.length(), 20); i++) {
+                    String name = safeName(names.optString(i, ""));
+                    if (name == null) continue;
+                    String lower = name.toLowerCase(java.util.Locale.ROOT);
+                    if (!(lower.endsWith(".apk") || lower.endsWith(".tmp")
+                            || lower.endsWith(".part") || lower.endsWith(".log")
+                            || lower.endsWith(".err.old"))) continue;
+                    File f = findFile(name);
+                    if (f != null) {
+                        long len = f.length();
+                        if (f.delete()) {
+                            freed += len;
+                            removed.put(name);
+                        }
+                    }
+                }
+            }
+            try {
+                File cache = appContext.getCacheDir();
+                File[] cs = cache == null ? null : cache.listFiles();
+                if (cs != null) {
+                    for (File c : cs) {
+                        long len = c.length();
+                        if (c.isFile() && c.delete()) freed += len;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            State.log(appContext, "cleanup_approved freed=" + freed);
+            out.put("ok", true);
+            out.put("freed_bytes", freed);
+            out.put("removed", removed);
+        } else if ("logs".equals(action)) {
+            out.put("ok", true);
+            out.put("log", State.logTail(appContext, 200));
+        } else if ("restart_service".equals(action)) {
+            State.log(appContext, "restart_service");
+            out.put("ok", true);
+            out.put("status", "restarting");
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try { Thread.sleep(300L); } catch (Exception ignored) {}
+                    stop();
+                    try { Thread.sleep(500L); } catch (Exception ignored) {}
+                    start();
+                    LauncherService.start(appContext);
+                }
+            }).start();
+        } else if ("capture_request".equals(action)) {
+            State.setPendingRequest(appContext,
+                    "captura de tela Jarvis (consentimento na tela)");
+            boolean shown = MainActivity.bringToFront(appContext, "tools");
+            out.put("ok", shown);
+            if (!shown) out.put("error", "open_tools_failed");
+            out.put("status", "pending_user_consent");
+            out.put("executed", false);
+        } else {
+            out.put("ok", false);
+            out.put("error", "action_not_allowlisted");
+            out.put("allowlist", new JSONArray(new String[]{
+                    "ping", "open_app", "home", "message", "clear_message",
+                    "request", "clear_request", "hud_show", "hud_hide",
+                    "laser_show", "laser_hide", "laser_move", "laser_click",
+                    "keyguard_status", "keyguard_disable",
+                    "keyguard_enable", "standby", "wake",
+                    "key", "text", "remote_key", "remote_tap", "remote_move",
+                    "remote_scroll", "remote_text",
+                    "capture_status", "capture_stop",
+                    "ad_skip_status", "ad_skip_enable", "ad_skip_disable",
+                    "uninstall_request", "install_apk", "install_session",
+                    "update_jarvis", "open_settings",
+                    "app_info", "open_screen", "cleanup_approved", "logs",
+                    "restart_service", "capture_request", "projector_pattern",
+                    "projector_preset", "bluetooth_status", "bluetooth_enable",
+                    "bluetooth_disable", "bluetooth_discover",
+                    "bluetooth_cancel_discovery", "bluetooth_discoverable", "bluetooth_pair",
+                    "bluetooth_connect", "bluetooth_disconnect",
+                    "bluetooth_forget", "companion_repair",
+                    "companion_status", "companion_diagnostic"}));
+        }
+        return out;
+    }
+
+
+
+    // v4.50: direct injection helper (JarvisInputHelper, shell
+    // app_process, InputManager inject, no `input` process per key).
+    // No PING round-trip per command and no slow ShellSession reserve:
+    // send on a persistent loopback socket and wait only for the
+    // post-injection ACK (milliseconds). Timeout = helper down,
+    // reported honestly; volume/home/IME keep legitimate reserves.
+    private synchronized boolean helperSend(String msg) {
+        try {
+            if (helperSocket == null || helperSocket.isClosed()) {
+                helperSocket = new java.net.DatagramSocket();
+                helperSocket.setSoTimeout(300);
+            }
+            java.net.InetAddress loop =
+                    java.net.InetAddress.getByName("127.0.0.1");
+            byte[] b = (InputHelperBootstrap.authPrefix(appContext)
+                    + msg).getBytes(StandardCharsets.UTF_8);
+            helperSocket.send(new java.net.DatagramPacket(
+                    b, b.length, loop, 18769));
+            byte[] buf = new byte[128];
+            java.net.DatagramPacket reply =
+                    new java.net.DatagramPacket(buf, buf.length);
+            helperSocket.receive(reply);
+            String r = new String(reply.getData(), 0, reply.getLength(),
+                    StandardCharsets.UTF_8).trim();
+            helperAlive = r.startsWith("OK") || r.startsWith("PONG");
+            helperLastAckTs = System.currentTimeMillis();
+            String[] parts = r.split(" ");
+            if (parts.length > 1) {
+                try { helperLastInjectMs = Long.parseLong(parts[1]); }
+                catch (Exception ignored) {}
+            }
+            return r.startsWith("OK");
+        } catch (Exception e) {
+            helperAlive = false;
+            return false;
+        }
+    }
+
+    /** Mouse lane: fire-and-forget hover so the real system pointer
+     *  follows the overlay; never waits for an ACK. */
+    private void helperHover(int px, int py) {
+        try {
+            synchronized (this) {
+                if (helperHoverSocket == null || helperHoverSocket.isClosed()) {
+                    helperHoverSocket = new java.net.DatagramSocket();
+                }
+            }
+            byte[] b = (InputHelperBootstrap.authPrefix(appContext)
+                    + "HOVER " + px + " " + py)
+                    .getBytes(StandardCharsets.UTF_8);
+            helperHoverSocket.send(new java.net.DatagramPacket(b, b.length,
+                    java.net.InetAddress.getByName("127.0.0.1"), 18769));
+        } catch (Exception ignored) {}
+    }
+
+    private JSONObject remoteAction(String action, JSONObject req)
+            throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("route", "wifi");
+        if ("remote_move".equals(action)) {
+            double nx = LaserCursor.x() + req.optInt("dx", 0) / 1024.0;
+            double ny = LaserCursor.y() + req.optInt("dy", 0) / 600.0;
+            boolean shown = LaserCursor.move(appContext, nx, ny, 20.0);
+            if (shown) helperHover(LaserCursor.pixelX(), LaserCursor.pixelY());
+            o.put("ok", shown); o.put("x", LaserCursor.x());
+            o.put("y", LaserCursor.y());
+            if (!shown) o.put("error", "overlay_permission_missing");
+            return o;
+        }
+        if ("remote_tap".equals(action)) {
+            // v4.46: click exactly where the pointer is displayed.
+            // Any x/y in the packet is ignored on purpose: applying
+            // it moved the cursor before clicking (the v3.8 bug).
+            int px = LaserCursor.pixelX(), py = LaserCursor.pixelY();
+            int button = req.optInt("button", 1);
+            LaserCursor.flash(appContext);
+            boolean ok = helperSend("TAP " + px + " " + py + " " + button);
+            o.put("inject_ms", helperLastInjectMs);
+            o.put("ok", ok); o.put("executed", true);
+            o.put("button", button);
+            o.put("pixel_x", px); o.put("pixel_y", py);
+            o.put("x", LaserCursor.x()); o.put("y", LaserCursor.y());
+            State.log(appContext, "remote_tap button=" + button
+                    + " at=" + px + "," + py + " ok=" + ok);
+            if (!ok) o.put("error", "tap_injection_failed");
+            return o;
+        }
+        if ("remote_scroll".equals(action)) {
+            LaserCursor.touch(appContext);
+            int ticks = req.optInt("ticks", 0);
+            int px = LaserCursor.pixelX(), py = LaserCursor.pixelY();
+            boolean ok = helperSend("SCROLL " + px + " " + py + " " + ticks);
+            o.put("inject_ms", helperLastInjectMs);
+            o.put("ok", ok);
+            if (!ok) o.put("error", "scroll_injection_failed");
+            return o;
+        }
+        if ("remote_text".equals(action)) {
+            String text = sanitize(req.optString("text", ""));
+            boolean ok = JarvisIme.sendText(text);
+            if (!ok) ok = helperSend("TEXT " + android.util.Base64.encodeToString(
+                    text.getBytes(StandardCharsets.UTF_8),
+                    android.util.Base64.NO_WRAP));
+            o.put("ok", ok);
+            if (!ok) o.put("error", "ime_not_active_or_helper_down");
+            return o;
+        }
+        // remote_key
+        String key = req.optString("key", "");
+        int code;
+        if ("up".equals(key)) code = 19;
+        else if ("down".equals(key)) code = 20;
+        else if ("left".equals(key)) code = 21;
+        else if ("right".equals(key)) code = 22;
+        else if ("ok".equals(key)) code = 23;
+        else if ("back".equals(key)) code = 4;
+        else if ("home".equals(key)) code = 3;
+        else if ("vol_up".equals(key)) code = 24;
+        else if ("vol_down".equals(key)) code = 25;
+        else if ("play_pause".equals(key)) code = 85;
+        else if ("backspace".equals(key)) code = 67;
+        else code = 0;
+        if (code == 0) { o.put("ok", false); o.put("error", "unknown_key"); return o; }
+        boolean ok = helperSend("KEY " + code);
+        if (!ok && (code == 24 || code == 25)) {
+            android.media.AudioManager am = (android.media.AudioManager)
+                    appContext.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC,
+                        code == 24 ? android.media.AudioManager.ADJUST_RAISE
+                                   : android.media.AudioManager.ADJUST_LOWER, 0);
+                ok = true;
+            }
+        }
+        if (!ok && code == 3) {
+            Intent home = new Intent(Intent.ACTION_MAIN);
+            home.addCategory(Intent.CATEGORY_HOME);
+            home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try { appContext.startActivity(home); ok = true; }
+            catch (Exception ignored) {}
+        }
+        o.put("ok", ok); o.put("key", key); o.put("keycode", code);
+        o.put("inject_ms", helperLastInjectMs);
+        if (!ok) o.put("error", "key_injection_failed");
+        return o;
+    }
+
+    private int versionCode() {
+        try {
+            return (int) appContext.getPackageManager()
+                    .getPackageInfo(appContext.getPackageName(), 0)
+                    .getLongVersionCode();
+        } catch (Exception e) { return 0; }
+    }
+
+    private String versionName() {
+        try {
+            String v = appContext.getPackageManager()
+                    .getPackageInfo(appContext.getPackageName(), 0).versionName;
+            return v == null ? "" : v;
+        } catch (Exception e) { return ""; }
+    }
+
+    private boolean isHomeDefault() {
+        try {
+            Intent home = new Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_HOME);
+            android.content.pm.ResolveInfo ri = appContext.getPackageManager()
+                    .resolveActivity(home, 0);
+            return ri != null && ri.activityInfo != null
+                    && appContext.getPackageName().equals(ri.activityInfo.packageName);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static java.util.Map<String, String> parseQuery(String query) {
+        java.util.Map<String, String> out = new HashMap<>();
+        if (query == null || query.isEmpty()) return out;
+        for (String pair : query.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0) {
+                try {
+                    out.put(URLDecoder.decode(pair.substring(0, eq), "UTF-8"),
+                            URLDecoder.decode(pair.substring(eq + 1), "UTF-8"));
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return out;
+    }
+
+    private File inboxDir() {
+        File dir = new File(appContext.getExternalFilesDir(null), "Download");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    private File publicDownload() {
+        return Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOWNLOADS);
+    }
+
+    private static String safeName(String name) {
+        if (name == null) return null;
+        String n = name.trim();
+        if (n.isEmpty() || n.contains("/") || n.contains("\\")
+                || n.contains("..") || n.length() > 180) return null;
+        return n;
+    }
+
+    private File findFile(String name) {
+        String n = safeName(name);
+        if (n == null) return null;
+        File f = new File(inboxDir(), n);
+        if (f.isFile()) return f;
+        File pub = new File(publicDownload(), n);
+        return pub.isFile() ? pub : null;
+    }
+
+    private JSONObject packages() throws Exception {
+        JSONArray arr = new JSONArray();
+        java.util.List<PackageInfo> pkgs = appContext.getPackageManager()
+                .getInstalledPackages(0);
+        for (PackageInfo pi : pkgs) {
+            ApplicationInfo ai = pi.applicationInfo;
+            JSONObject o = new JSONObject();
+            o.put("package", pi.packageName);
+            o.put("label", ai == null ? pi.packageName
+                    : String.valueOf(appContext.getPackageManager()
+                            .getApplicationLabel(ai)));
+            o.put("version_name", pi.versionName == null ? "" : pi.versionName);
+            o.put("system", ai != null
+                    && (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0);
+            o.put("enabled", ai == null || ai.enabled);
+            o.put("apk_bytes", Tools.apkBytes(appContext, pi.packageName));
+            o.put("total_bytes", Tools.totalBytes(appContext, pi.packageName));
+            arr.put(o);
+        }
+        JSONObject out = new JSONObject();
+        out.put("ok", true);
+        out.put("count", arr.length());
+        out.put("packages", arr);
+        return out;
+    }
+
+    private JSONObject files(String query) throws Exception {
+        java.util.Map<String, String> q = parseQuery(query);
+        boolean hash = "1".equals(q.get("hash"));
+        JSONArray arr = new JSONArray();
+        File[] dirs = new File[]{inboxDir(), publicDownload()};
+        String[] names = new String[]{"jarvis_inbox", "download"};
+        for (int d = 0; d < dirs.length; d++) {
+            File[] list = dirs[d] == null ? null : dirs[d].listFiles();
+            if (list == null) continue;
+            for (File f : list) {
+                if (!f.isFile()) continue;
+                JSONObject o = new JSONObject();
+                o.put("dir", names[d]);
+                o.put("name", f.getName());
+                o.put("bytes", f.length());
+                o.put("mtime_ms", f.lastModified());
+                if (hash) {
+                    try { o.put("sha256", Tools.sha256(f)); }
+                    catch (Exception ignored) {}
+                }
+                arr.put(o);
+            }
+        }
+        JSONObject out = new JSONObject();
+        out.put("ok", true);
+        out.put("files", arr);
+        return out;
+    }
+
+    private void downloadFile(Socket socket, String query) throws Exception {
+        java.util.Map<String, String> q = parseQuery(query);
+        File f = findFile(q.get("name"));
+        if (f == null) {
+            respond(socket, 404, error("file_not_found"));
+            return;
+        }
+        State.log(appContext, "file_download " + f.getName());
+        OutputStream os = socket.getOutputStream();
+        os.write(("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                + "Content-Length: " + f.length()
+                + "\r\nX-Jarvis-Sha256: " + Tools.sha256(f)
+                + "\r\nConnection: close\r\n\r\n")
+                .getBytes(StandardCharsets.UTF_8));
+        FileInputStream in = new FileInputStream(f);
+        try {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+        } finally {
+            in.close();
+        }
+        os.flush();
+    }
+
+    private JSONObject upload(InputStream in, String query, String lenHeader)
+            throws Exception {
+        java.util.Map<String, String> q = parseQuery(query);
+        String name = safeName(q.get("name"));
+        String expected = q.get("sha256");
+        long len;
+        try {
+            len = Long.parseLong(lenHeader == null ? "-1" : lenHeader);
+        } catch (Exception e) {
+            len = -1;
+        }
+        JSONObject out = new JSONObject();
+        if (name == null || len < 0 || len > MAX_UPLOAD) {
+            out.put("ok", false);
+            out.put("error", "bad_upload");
+            return out;
+        }
+        File tmp = new File(inboxDir(), name + ".part");
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        FileOutputStream fos = new FileOutputStream(tmp);
+        long read = 0;
+        try {
+            byte[] buf = new byte[16384];
+            while (read < len) {
+                int n = in.read(buf, 0, (int) Math.min(buf.length, len - read));
+                if (n < 0) break;
+                fos.write(buf, 0, n);
+                digest.update(buf, 0, n);
+                read += n;
+            }
+        } finally {
+            fos.close();
+        }
+        StringBuilder sb = new StringBuilder();
+        for (byte b : digest.digest()) sb.append(String.format("%02x", b));
+        String sha = sb.toString();
+        if (read != len || (expected != null && !expected.equalsIgnoreCase(sha))) {
+            tmp.delete();
+            out.put("ok", false);
+            out.put("error", "hash_or_size_mismatch");
+            out.put("sha256", sha);
+            return out;
+        }
+        File dest = new File(inboxDir(), name);
+        if (dest.exists()) dest.delete();
+        boolean renamed = tmp.renameTo(dest);
+        State.log(appContext, "file_upload " + name + " bytes=" + read);
+        out.put("ok", renamed);
+        out.put("name", name);
+        out.put("bytes", read);
+        out.put("sha256", sha);
+        out.put("dir", "jarvis_inbox");
+        return out;
+    }
+
+    private Intent settingsIntent(String target) {
+        String action;
+        if ("wifi".equals(target)) action = Settings.ACTION_WIFI_SETTINGS;
+        else if ("bluetooth".equals(target)) action = Settings.ACTION_BLUETOOTH_SETTINGS;
+        else if ("display".equals(target)) action = Settings.ACTION_DISPLAY_SETTINGS;
+        else if ("sound".equals(target)) action = Settings.ACTION_SOUND_SETTINGS;
+        else if ("apps".equals(target)) action = Settings.ACTION_MANAGE_ALL_APPLICATIONS_SETTINGS;
+        else if ("storage".equals(target)) action = Settings.ACTION_INTERNAL_STORAGE_SETTINGS;
+        else if ("developer".equals(target)) action = Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS;
+        else if ("about".equals(target)) action = Settings.ACTION_DEVICE_INFO_SETTINGS;
+        else if ("home".equals(target)) action = Settings.ACTION_HOME_SETTINGS;
+        else if ("default_apps".equals(target)) action = Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS;
+        else if ("date".equals(target)) action = Settings.ACTION_DATE_SETTINGS;
+        else if ("locale".equals(target)) action = Settings.ACTION_LOCALE_SETTINGS;
+        else if ("security".equals(target)) action = Settings.ACTION_SECURITY_SETTINGS;
+        else if ("cast".equals(target)) action = Settings.ACTION_CAST_SETTINGS;
+        else if ("input_method".equals(target)) action = Settings.ACTION_INPUT_METHOD_SETTINGS;
+        else if ("usage_access".equals(target)) action = Settings.ACTION_USAGE_ACCESS_SETTINGS;
+        else if ("settings".equals(target)) action = Settings.ACTION_SETTINGS;
+        else return null;
+        return new Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
+
+    /**
+     * Adaptive MJPEG mirror: sends a JPEG frame only when the captured
+     * image actually changed (hash diff), capped near 8 fps, so a static
+     * projector screen costs almost nothing on the LAN. Requires the
+     * user's MediaProjection consent session to be active.
+     */
+    private void streamMjpeg(Socket socket) throws Exception {
+        if (!CaptureManager.isActive()) {
+            respond(socket, 409, error("capture_not_authorized"));
+            return;
+        }
+        socket.setSoTimeout(0);
+        OutputStream os = socket.getOutputStream();
+        os.write(("HTTP/1.1 200 OK\r\n"
+                + "Content-Type: multipart/x-mixed-replace; boundary=jarvisframe\r\n"
+                + "Cache-Control: no-cache\r\nConnection: close\r\n\r\n")
+                .getBytes(StandardCharsets.UTF_8));
+        os.flush();
+        int sentHash = 0;
+        long deadline = System.currentTimeMillis() + 10 * 60 * 1000L;
+        while (CaptureManager.isActive()
+                && System.currentTimeMillis() < deadline) {
+            byte[] jpeg = CaptureManager.lastJpeg();
+            int hash = CaptureManager.lastHash();
+            if (jpeg != null && hash != sentHash) {
+                os.write(("--jarvisframe\r\nContent-Type: image/jpeg\r\n"
+                        + "Content-Length: " + jpeg.length + "\r\n\r\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                os.write(jpeg);
+                os.write("\r\n".getBytes(StandardCharsets.UTF_8));
+                os.flush();
+                sentHash = hash;
+            }
+            Thread.sleep(60L);
+        }
+    }
+
+    private void respondHtml(Socket socket, String html) throws Exception {
+        byte[] payload = html.getBytes(StandardCharsets.UTF_8);
+        OutputStream os = socket.getOutputStream();
+        os.write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+                + "Content-Length: " + payload.length
+                + "\r\nConnection: close\r\n\r\n")
+                .getBytes(StandardCharsets.UTF_8));
+        os.write(payload);
+        os.flush();
+    }
+
+
+    /**
+     * Laser click at the current cursor position. Injection route is
+     * `input tap` from the app uid; on stock Android that is denied
+     * (INJECT_EVENTS is signature/shell), so the result reports the
+     * real exit code instead of pretending. dry=true only reports the
+     * target coordinates (used to verify without touching the video).
+     */
+    private JSONObject laserClick(boolean dry) throws Exception {
+        JSONObject o = new JSONObject();
+        int px = LaserCursor.pixelX();
+        int py = LaserCursor.pixelY();
+        o.put("x", LaserCursor.x());
+        o.put("y", LaserCursor.y());
+        o.put("target_x", LaserCursor.targetX());
+        o.put("target_y", LaserCursor.targetY());
+        o.put("pixel_x", px);
+        o.put("pixel_y", py);
+        o.put("laser_showing", LaserCursor.isShowing());
+        LaserCursor.flash(appContext);
+        if (dry) {
+            o.put("ok", true);
+            o.put("dry", true);
+            o.put("executed", false);
+            return o;
+        }
+        ShellSession.JSONObjectExec r = ShellSession.exec(appContext,
+                "input tap " + px + " " + py, 5);
+        o.put("executed", true);
+        o.put("exit_code", r.exitCode);
+        o.put("ok", r.exitCode == 0 && !r.timedOut);
+        if (r.exitCode != 0) {
+            o.put("error", "click_injection_failed");
+            o.put("hint", "sem acessibilidade, clique dentro de app exige "
+                    + "shell autorizado (ADB temporario) ou HID Bluetooth");
+            String outText = r.output == null ? "" : r.output.trim();
+            if (outText.length() > 300) outText = outText.substring(0, 300);
+            o.put("output", outText);
+        }
+        State.log(appContext, "laser_click " + px + "," + py
+                + " exit=" + r.exitCode);
+        return o;
+    }
+
+    /**
+     * Phone laser page (v4.14): gyroscope pointer with center
+     * calibration, sensitivity and smoothing sliders, click button and
+     * a touchpad fallback. Motion sensors need a secure context, so
+     * this page is meant to be opened on the HTTPS port; over plain
+     * HTTP the touchpad still works and the page says why.
+     */
+    private String laserHtml(String token) {
+        String safeToken = token == null ? "" : token.replaceAll("[^A-Za-z0-9]", "");
+        return "<!doctype html><html lang=pt-BR><head><meta charset=utf-8>"
+            + "<meta name=viewport content='width=device-width,initial-scale=1'>"
+            + "<title>Jarvis — mouse laser</title>"
+            + "<style>body{background:#07101e;color:#fff;font-family:sans-serif;"
+            + "margin:14px}button{background:#12223c;color:#fff;border:1px solid #2d507d;"
+            + "border-radius:12px;padding:16px;margin:4px;font-size:17px;flex:1}"
+            + ".row{display:flex;flex-wrap:wrap}input[type=range]{width:100%;height:36px}"
+            + "#pad{background:#0b1a30;border:2px dashed #2d507d;border-radius:14px;"
+            + "height:180px;display:flex;align-items:center;justify-content:center;"
+            + "color:#9fc6e8;touch-action:none;margin:8px 0}"
+            + "#click{background:#5c1010;border-color:#a33;font-size:22px;padding:22px}"
+            + "#status{color:#9fc6e8;min-height:44px}</style></head><body>"
+            + "<h2>Mouse laser do projetor</h2>"
+            + "<p id=status>1) Toque em Ativar giroscópio. 2) Aponte o celular "
+            + "para o centro da tela e toque em Calibrar centro. 3) Mova como "
+            + "um laser e ajuste a sensibilidade.</p>"
+            + "<div class=row><button id=gyro>Ativar giroscópio</button>"
+            + "<button id=cal>Calibrar centro</button></div>"
+            + "<div class=row><button id=click>CLIQUE</button></div>"
+            + "<label>Sensibilidade (graus para atravessar a tela): "
+            + "<b id=sensVal>28</b></label>"
+            + "<input id=sens type=range min=10 max=60 value=28>"
+            + "<label>Suavização: <b id=smoothVal>55</b>%</label>"
+            + "<input id=smooth type=range min=0 max=90 value=55>"
+            + "<div class=row><button id=invx>Inverter X</button>"
+            + "<button id=invy>Inverter Y</button>"
+            + "<button id=off>Desligar laser</button></div>"
+            + "<div class=row><button id=standby>Standby (apagar tela)</button>"
+            + "<button id=wake>Acordar projetor</button></div>"
+            + "<div id=pad>Reserva sem giroscópio: arraste o dedo aqui</div>"
+            + "<script>const T='" + safeToken + "';"
+            + "let cx=0.5,cy=0.5,tx=0.5,ty=0.5,a0=null,b0=null,lastA=null,lastB=null,lastG=null;"
+            + "let q0=null,rightX=1,rightY=0;"
+            + "let invX=1,invY=1,sensor=false,lastSend=0,sentX=-1,sentY=-1;"
+            + "let accepted=null,pending=null,calSamples=null,calStart=0;"
+            + "let rafId=0,lastFrame=0,rejected=0,lastScreenAngle=null;"
+            + "let fx=null,fy=null,fdx=0,fdy=0,filterT=0,vx=0,vy=0,ax=0,ay=0;"
+            + "let moveInFlight=false,moveQueued=null,moveSeq=0,moveWaiters=[];let ws=null,wsReady=false;const laserSession=Math.random().toString(36).slice(2);"
+            + "const st=document.getElementById('status');"
+            + "function post(url,body){return fetch(url,{method:'POST',"
+            + "headers:{'X-Jarvis-Token':T,'Content-Type':'application/json'},"
+            + "body:JSON.stringify(body||{})}).catch(()=>null)}"
+            + "function clamp(v){return Math.max(0,Math.min(1,v))}"
+            + "function wrap(d){while(d>180)d-=360;while(d<-180)d+=360;return d}"
+            + "function median(a){const s=a.slice().sort((x,y)=>x-y);"
+            + "const m=s.length>>1;return s.length%2?s[m]:(s[m-1]+s[m])/2}"
+            + "function dead(v){const dz=0.45;return v-dz*Math.tanh(v/dz)}"
+            + "function lowAlpha(cutoff,dt){const tau=1/(2*Math.PI*cutoff);"
+            + "return 1/(1+tau/Math.max(dt,0.001))}"
+            + "function resetFilter(){fx=fy=prx=pry=null;fdx=fdy=0;filterT=0;"
+            + "vx=vy=ax=ay=0}"
+            + "function oneEuro(x,y,now){const sm=+document.getElementById('smooth').value;"
+            + "if(fx===null||!filterT){fx=prx=x;fy=pry=y;fdx=fdy=0;filterT=now;return{x:fx,y:fy}}"
+            + "let dt=(now-filterT)/1000;filterT=now;"
+            + "if(!(dt>0)||dt>0.25){fx=prx=x;fy=pry=y;fdx=fdy=0;return{x:fx,y:fy}}"
+            + "dt=Math.max(dt,0.004);const da=lowAlpha(4,dt);"
+            + "fdx+=da*((x-prx)/dt-fdx);fdy+=da*((y-pry)/dt-fdy);prx=x;pry=y;"
+            + "const minCutoff=9.5-sm*0.055,beta=0.35;"
+            + "const cxCut=minCutoff+beta*Math.abs(fdx);"
+            + "const cyCut=minCutoff+beta*Math.abs(fdy);"
+            + "fx+=lowAlpha(cxCut,dt)*(x-fx);"
+            + "fy+=lowAlpha(cyCut,dt)*(y-fy);return{x:fx,y:fy}}"
+            + "function curve(v,sens){const n=Math.max(-1,Math.min(1,v/sens));"
+            + "return Math.sign(n)*Math.pow(Math.abs(n),1.35)*0.5}"
+            + "function screenAngle(){let a=0;if(screen.orientation&&"
+            + "typeof screen.orientation.angle==='number')a=screen.orientation.angle;"
+            + "else if(typeof window.orientation==='number')a=window.orientation;"
+            + "return ((a%360)+360)%360}"
+            + "function orientDelta(dx,dy){const a=screenAngle();"
+            + "if(a===90)return{x:dy,y:-dx};if(a===180)return{x:-dx,y:-dy};"
+            + "if(a===270)return{x:-dy,y:dx};return{x:dx,y:dy}}"
+            // v4.25: decoupled axes. Euler alpha/beta deltas couple when
+            // the hand is rolled/pitched (yaw leaks into beta, worse near
+            // beta=90), so the left side sank. Instead keep the full
+            // calibration orientation as a quaternion and read the
+            // world-frame relative rotation vector: its z component is
+            // pure yaw, its component along the calibration right axis
+            // is pure pitch. Roll about the pointing axis moves neither.
+            + "function quat(a,b,g){const d=Math.PI/360;"
+            + "const qa=[Math.cos(a*d),0,0,Math.sin(a*d)];"
+            + "const qb=[Math.cos(b*d),Math.sin(b*d),0,0];"
+            + "const qg=[Math.cos(g*d),0,Math.sin(g*d),0];"
+            + "return qmul(qmul(qa,qb),qg)}"
+            + "function qmul(p,q){return[p[0]*q[0]-p[1]*q[1]-p[2]*q[2]-p[3]*q[3],"
+            + "p[0]*q[1]+p[1]*q[0]+p[2]*q[3]-p[3]*q[2],"
+            + "p[0]*q[2]-p[1]*q[3]+p[2]*q[0]+p[3]*q[1],"
+            + "p[0]*q[3]+p[1]*q[2]-p[2]*q[1]+p[3]*q[0]]}"
+            + "function setCalQuat(q){q0=q;"
+            + "let rx=1-2*(q[2]*q[2]+q[3]*q[3]),ry=2*(q[1]*q[2]+q[3]*q[0]);"
+            + "const n=Math.hypot(rx,ry);"
+            + "if(n>1e-6){rightX=rx/n;rightY=ry/n}else{rightX=1;rightY=0}}"
+            + "function rotDelta(a,b,g){const q=quat(a,b,g);"
+            + "let r=qmul(q,[q0[0],-q0[1],-q0[2],-q0[3]]);"
+            + "if(r[0]<0)r=r.map(v=>-v);"
+            + "const s=Math.hypot(r[1],r[2],r[3]);"
+            + "if(s<1e-9)return{x:0,y:0};"
+            + "const ang=2*Math.atan2(s,r[0])*180/Math.PI;"
+            + "const wx=r[1]/s*ang,wy=r[2]/s*ang,wz=r[3]/s*ang;"
+            + "return{x:-wz,y:-(wx*rightX+wy*rightY)}}"
+            + "function queueMove(x,y){moveQueued={x:x,y:y,"
+            + "smooth:+document.getElementById('smooth').value,seq:++moveSeq,"
+            + "session:laserSession,t:performance.now()};"
+            + "if(wsReady&&ws&&ws.bufferedAmount<8192){"
+            + "try{ws.send(JSON.stringify(moveQueued));moveQueued=null;"
+            + "lastSend=performance.now();sentX=x;sentY=y;return}catch(e){}}"
+            + "pumpMove()}"
+            + "function connectWs(){try{ws=new WebSocket('wss://'+location.host"
+            + "+'/laser/ws?token='+T);ws.onopen=()=>{wsReady=true};"
+            + "ws.onclose=()=>{wsReady=false;setTimeout(connectWs,2000)};"
+            + "ws.onerror=()=>{try{ws.close()}catch(e){}}}catch(e){}}"
+            + "connectWs();"
+            + "function pumpMove(){if(moveInFlight||!moveQueued)return;"
+            + "const packet=moveQueued;moveQueued=null;moveInFlight=true;"
+            + "lastSend=performance.now();sentX=packet.x;sentY=packet.y;"
+            + "post('/laser/move',packet).then(()=>{moveInFlight=false;"
+            + "if(moveQueued)pumpMove();else{const w=moveWaiters;moveWaiters=[];"
+            + "w.forEach(fn=>fn())}})}"
+            + "function send(force){const now=performance.now();"
+            + "if(!force&&now-lastSend<8)return;"
+            + "if(!force&&Math.abs(cx-sentX)<0.00015&&Math.abs(cy-sentY)<0.00015)return;"
+            + "if(force){queueMove(cx,cy);return}"
+            + "const lead=0.008,cap=0.008;"
+            + "queueMove(clamp(cx+Math.max(-cap,Math.min(cap,vx*lead))),"
+            + "clamp(cy+Math.max(-cap,Math.min(cap,vy*lead))))}"
+            + "function flushMove(){send(true);"
+            + "if(wsReady)return new Promise(r=>setTimeout(r,30));"
+            + "if(!moveInFlight&&!moveQueued)return Promise.resolve();"
+            + "return new Promise(r=>moveWaiters.push(r))}"
+            + "function ensureLoop(){if(!rafId)rafId=requestAnimationFrame(frame)}"
+            + "function frame(now){rafId=0;const dtMs=lastFrame?"
+            + "Math.max(4,Math.min(50,now-lastFrame)):16;lastFrame=now;"
+            + "const dt=dtMs/1000,dx=tx-cx,dy=ty-cy,err=Math.hypot(dx,dy);"
+            + "const speed=Math.hypot(vx,vy);"
+            + "if(err<0.00025&&speed<0.002){cx=tx;cy=ty;vx=vy=ax=ay=0;"
+            + "send(true);lastFrame=0;return}"
+            + "const sm=+document.getElementById('smooth').value;"
+            + "const response=0.008+sm*0.00025;"
+            + "let dvx=dx/response,dvy=dy/response;"
+            + "const dv=Math.hypot(dvx,dvy),maxSpeed=3;"
+            + "if(dv>maxSpeed){dvx*=maxSpeed/dv;dvy*=maxSpeed/dv}"
+            + "let nax=(dvx-vx)/dt,nay=(dvy-vy)/dt;"
+            + "const maxAccel=120,accel=Math.hypot(nax,nay);"
+            + "if(accel>maxAccel){nax*=maxAccel/accel;nay*=maxAccel/accel}"
+            + "const maxJerk=3000,jx=nax-ax,jy=nay-ay,jerk=Math.hypot(jx,jy);"
+            + "const maxDelta=maxJerk*dt;"
+            + "if(jerk>maxDelta){nax=ax+jx*maxDelta/jerk;nay=ay+jy*maxDelta/jerk}"
+            + "ax=nax;ay=nay;vx+=ax*dt;vy+=ay*dt;"
+            + "let stepX=vx*dt,stepY=vy*dt;"
+            + "if((dx>0&&stepX>dx)||(dx<0&&stepX<dx)){stepX=dx;vx=dx/dt}"
+            + "if((dy>0&&stepY>dy)||(dy<0&&stepY<dy)){stepY=dy;vy=dy/dt}"
+            + "cx=clamp(cx+stepX);cy=clamp(cy+stepY);"
+            + "if(cx===0||cx===1)vx=0;if(cy===0||cy===1)vy=0;"
+            + "send(false);ensureLoop()}"
+            + "function finishCalibration(){const first=calSamples[0].a;"
+            + "a0=(first+median(calSamples.map(s=>wrap(s.a-first)))+360)%360;"
+            + "b0=median(calSamples.map(s=>s.b));"
+            + "const qs=calSamples.filter(s=>Number.isFinite(s.g))"
+            + ".map(s=>quat(s.a,s.b,s.g));"
+            + "if(qs.length){let best=qs[0],bestCost=Infinity;"
+            + "for(const cand of qs){let cost=0;"
+            + "for(const other of qs){const dot=Math.abs(cand[0]*other[0]"
+            + "+cand[1]*other[1]+cand[2]*other[2]+cand[3]*other[3]);"
+            + "cost+=1-Math.min(1,dot)}"
+            + "if(cost<bestCost){bestCost=cost;best=cand}}"
+            + "setCalQuat(best)}else q0=null;"
+            + "calSamples=null;"
+            + "accepted=null;pending=null;resetFilter();tx=ty=cx=cy=0.5;send(true);"
+            + "st.textContent='Centro calibrado por amostras. Filtro anti-salto '"
+            + "+'ativo; regule a sensibilidade.'}"
+            + "function onOrient(e){if(!Number.isFinite(e.alpha)||"
+            + "!Number.isFinite(e.beta))return;const now=e.timeStamp||performance.now();"
+            + "lastA=e.alpha;lastB=e.beta;lastG=e.gamma;"
+            + "if(!sensor){sensor=true;st.textContent='Giroscópio ativo. '"
+            + "+'Aponte para o centro e calibre.'}"
+            + "const angle=screenAngle();if(lastScreenAngle!==null&&"
+            + "angle!==lastScreenAngle){accepted=null;pending=null;resetFilter();"
+            + "st.textContent='Orientação do celular mudou. Calibre o centro de novo.'}"
+            + "lastScreenAngle=angle;"
+            + "if(calSamples){calSamples.push({a:e.alpha,b:e.beta,g:e.gamma});"
+            + "if(calSamples.length>=18||now-calStart>=700)finishCalibration();return}"
+            + "if(a0===null){a0=e.alpha;b0=e.beta;"
+            + "if(Number.isFinite(e.gamma))setCalQuat(quat(e.alpha,e.beta,e.gamma))}"
+            + "const raw=(q0&&Number.isFinite(e.gamma))"
+            + "?rotDelta(e.alpha,e.beta,e.gamma)"
+            + ":{x:wrap(a0-e.alpha),y:wrap(b0-e.beta)};"
+            + "const d=orientDelta(raw.x,raw.y);"
+            + "if(accepted){const dt=now-accepted.t;"
+            + "if(dt>=0&&dt<250){const jump=Math.hypot(d.x-accepted.x,d.y-accepted.y);"
+            + "const allowed=3+0.22*dt;"
+            + "if(jump>allowed){rejected++;"
+            + "if(pending&&now-pending.t<250&&"
+            + "Math.hypot(d.x-pending.x,d.y-pending.y)<3)pending.count++;"
+            + "else pending={x:d.x,y:d.y,t:now,count:1};"
+            + "if(pending.count<3)return;resetFilter()}"
+            + "else pending=null}}"
+            + "accepted={x:d.x,y:d.y,t:now};"
+            + "const filtered=oneEuro(d.x,d.y,now);"
+            + "const sens=+document.getElementById('sens').value;"
+            + "tx=clamp(0.5+invX*curve(dead(filtered.x),sens));"
+            + "ty=clamp(0.5+invY*curve(dead(filtered.y),sens));ensureLoop()}"
+            + "document.getElementById('gyro').onclick=async()=>{"
+            + "if(!window.isSecureContext){st.textContent='Sem HTTPS o navegador '"
+            + "+'não entrega o giroscópio. Abra o endereço https da porta 18767 '"
+            + "+'e aceite o aviso uma vez. O touchpad abaixo funciona assim mesmo.';return}"
+            + "try{if(typeof DeviceOrientationEvent!=='undefined'"
+            + "&&DeviceOrientationEvent.requestPermission){"
+            + "const r=await DeviceOrientationEvent.requestPermission();"
+            + "if(r!=='granted'){st.textContent='Permissão de movimento negada.';return}}"
+            + "}catch(err){}"
+            + "window.removeEventListener('deviceorientation',onOrient);"
+            + "window.addEventListener('deviceorientation',onOrient);"
+            + "resetFilter();cx=cy=tx=ty=0.5;send(true);"
+            + "st.textContent='Esperando o giroscópio… mexa o celular.';"
+            + "setTimeout(()=>{if(!sensor)st.textContent='Nenhum evento de sensor. '"
+            + "+'Confira a permissão de sensores de movimento do site no navegador.'},2500)};"
+            + "document.getElementById('cal').onclick=()=>{"
+            + "if(lastA===null){st.textContent='Ative o giroscópio primeiro.';return}"
+            + "calSamples=[];calStart=performance.now();"
+            + "st.textContent='Calibrando: segure apontando para o centro…';"
+            + "setTimeout(()=>{if(calSamples&&calSamples.length>=3)"
+            + "finishCalibration();else if(calSamples){calSamples=null;"
+            + "st.textContent='Poucas amostras. Mexa um pouco e calibre de novo.'}},900)};"
+            + "document.getElementById('click').onclick=async()=>{"
+            + "await flushMove();const r=await post('/laser/click',{});"
+            + "if(r){const j=await r.json().catch(()=>null);"
+            + "st.textContent=j&&j.ok?'Clique enviado.':"
+            + "'Clique não injetou neste firmware ('+((j&&j.error)||'erro')+'). '"
+            + "+'O cursor é visual; clique dentro de app segue pela rota autorizada.'}};"
+            + "document.getElementById('off').onclick=()=>{moveQueued=null;"
+            + "post('/laser/hide',{});"
+            + "st.textContent='Laser desligado.'};"
+            + "document.getElementById('standby').onclick=async()=>{"
+            + "if(!confirm('Apagar a tela do projetor (standby)? "
+            + "A rede fica acordada para acordar pelo Jarvis.'))return;"
+            + "st.textContent='Enviando standby…';"
+            + "const r=await post('/cmd',{action:'standby',confirm:true});"
+            + "if(!r){st.textContent='Sem resposta do projetor — confira "
+            + "o aparelho; o botão físico continua sendo a volta.';return}"
+            + "const j=await r.json().catch(()=>null);"
+            + "st.textContent=j&&j.executed?'Standby executado: a tela deve "
+            + "apagar. Acorde pelo botão Acordar projetor.':"
+            + "'Standby não executou ('+((j&&j.error)||'erro')+').'};"
+            + "document.getElementById('wake').onclick=async()=>{"
+            + "st.textContent='Acordando o projetor…';"
+            + "const r=await post('/cmd',{action:'wake'});"
+            + "if(!r){st.textContent='Sem resposta do projetor — ele pode "
+            + "ter dormido fundo; confira o aparelho.';return}"
+            + "const j=await r.json().catch(()=>null);"
+            + "st.textContent=j&&j.executed?'Projetor acordado.':"
+            + "'Não confirmou acordar ('+((j&&j.error)||'erro')+').'};"
+            + "document.getElementById('invx').onclick=e=>{invX*=-1;"
+            + "e.target.textContent='Inverter X ('+(invX<0?'ligado':'desligado')+')'};"
+            + "document.getElementById('invy').onclick=e=>{invY*=-1;"
+            + "e.target.textContent='Inverter Y ('+(invY<0?'ligado':'desligado')+')'};"
+            + "document.getElementById('sens').oninput=e=>"
+            + "document.getElementById('sensVal').textContent=e.target.value;"
+            + "document.getElementById('smooth').oninput=e=>{"
+            + "document.getElementById('smoothVal').textContent=e.target.value;"
+            + "send(true)};"
+            + "const pad=document.getElementById('pad');let px=null,py=null;"
+            + "pad.addEventListener('touchstart',e=>{const t=e.touches[0];"
+            + "px=t.clientX;py=t.clientY},{passive:true});"
+            + "pad.addEventListener('touchmove',e=>{const t=e.touches[0];"
+            + "if(px===null)return;tx=clamp(tx+(t.clientX-px)/300);"
+            + "ty=clamp(ty+(t.clientY-py)/300);px=t.clientX;py=t.clientY;ensureLoop();"
+            + "e.preventDefault()},{passive:false});"
+            + "</script></body></html>";
+    }
+
+    /**
+     * Phone viewer: live mirror plus remote keys. Touch-back honesty:
+     * Android blocks touch injection without accessibility/root, so taps
+     * here send D-pad/OK/Home through the Jarvis IME route and, when the
+     * HID companion runs on this same phone, mouse/key reports through
+     * Bluetooth HID — the only route that clicks inside any app.
+     */
+    private String viewerHtml(String token) {
+        String safeToken = token == null ? "" : token.replaceAll("[^A-Za-z0-9]", "");
+        return "<!doctype html><html lang=pt-BR><head><meta charset=utf-8>"
+                + "<meta name=viewport content='width=device-width,initial-scale=1'>"
+                + "<title>Jarvis — tela do projetor</title>"
+                + "<style>body{background:#07101e;color:#fff;font-family:sans-serif;"
+                + "margin:12px}img{width:100%;border:2px solid #00c8ff;border-radius:10px}"
+                + "button{background:#12223c;color:#fff;border:1px solid #2d507d;"
+                + "border-radius:10px;padding:14px;margin:4px;font-size:16px}"
+                + ".row{display:flex;flex-wrap:wrap}button{flex:1}</style></head><body>"
+                + "<h2>Jarvis — tela do projetor</h2>"
+                + "<img src='/stream.mjpg?token=" + safeToken + "' alt='tela do projetor'>"
+                + "<p>Se a imagem não aparecer, autorize a captura no projetor: "
+                + "Ferramentas Jarvis &gt; Captura de tela.</p>"
+                + "<div class=row>"
+                + "<button onclick=key('left')>←</button>"
+                + "<button onclick=key('up')>↑</button>"
+                + "<button onclick=key('down')>↓</button>"
+                + "<button onclick=key('right')>→</button>"
+                + "<button onclick=key('ok')>OK</button></div>"
+                + "<div class=row>"
+                + "<button onclick=key('back')>Voltar</button>"
+                + "<button onclick=cmd('home')>Home</button>"
+                + "<button onclick=key('menu')>Menu</button>"
+                + "<button onclick=key('play_pause')>Play/Pause</button></div>"
+                + "<div class=row>"
+                + "<button onclick=hid('click')>Clique HID</button>"
+                + "<button onclick=hidMove(-60,0)>Mouse ←</button>"
+                + "<button onclick=hidMove(60,0)>Mouse →</button>"
+                + "<button onclick=hidMove(0,-60)>Mouse ↑</button>"
+                + "<button onclick=hidMove(0,60)>Mouse ↓</button></div>"
+                + "<div class=row>"
+                + "<button onclick=powerStandby()>Standby (apagar tela)</button>"
+                + "<button onclick=cmd('wake')>Acordar projetor</button></div>"
+                + "<p>Clique dentro de qualquer app exige o Jarvis Remote HID "
+                + "aberto neste celular e pareado com o projetor. Sem ele, "
+                + "as teclas vão pelo teclado Jarvis quando houver campo em foco.</p>"
+                + "<script>const T='" + safeToken + "';"
+                + "async function post(url,body,token){await fetch(url,{method:'POST',"
+                + "headers:{'X-Jarvis-Token':token||T,'Content-Type':'application/json'},"
+                + "body:JSON.stringify(body)}).catch(()=>{})}"
+                + "function cmd(a){post('/cmd',{action:a})}"
+                + "function powerStandby(){if(confirm('Apagar a tela "
+                + "do projetor (standby)?'))post('/cmd',"
+                + "{action:'standby',confirm:true})}"
+                + "function key(k){post('/cmd',{action:'key',key:k});"
+                + "post('http://127.0.0.1:18766/',{action:'key',key:k})}"
+                + "function hid(a){post('http://127.0.0.1:18766/',{action:a,button:1})}"
+                + "function hidMove(dx,dy){post('http://127.0.0.1:18766/',"
+                + "{action:'mouse_move',dx:dx,dy:dy})}"
+                + "</script></body></html>";
+    }
+
+    private static String sanitize(String s) {
+        if (s == null) return "";
+        String clean = s.replaceAll("[\\p{Cntrl}]", " ").trim();
+        if (clean.length() > MAX_MESSAGE) clean = clean.substring(0, MAX_MESSAGE);
+        return clean;
+    }
+
+    private static JSONObject error(String code) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("ok", false);
+            o.put("error", code);
+        } catch (Exception ignored) {
+        }
+        return o;
+    }
+
+    private void respond(Socket socket, int status, JSONObject json) throws Exception {
+        byte[] payload = json.toString().getBytes(StandardCharsets.UTF_8);
+        String reason = status == 200 ? "OK" : status == 400 ? "Bad Request"
+                : status == 401 ? "Unauthorized" : status == 404 ? "Not Found"
+                : status == 413 ? "Payload Too Large" : status == 429 ? "Too Many Requests"
+                : status == 431 ? "Request Header Fields Too Large" : "Error";
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(("HTTP/1.1 " + status + " " + reason + "\r\n"
+                + "Content-Type: application/json; charset=utf-8\r\n"
+                + "Content-Length: " + payload.length + "\r\n"
+                + (Boolean.TRUE.equals(keepAliveResponse.get())
+                        ? "Connection: keep-alive\r\nKeep-Alive: timeout=20\r\n\r\n"
+                        : "Connection: close\r\n\r\n"))
+                .getBytes(StandardCharsets.UTF_8));
+        out.write(payload);
+        OutputStream os = socket.getOutputStream();
+        os.write(out.toByteArray());
+        os.flush();
+    }
+
+    static String localIp() {
+        String fallback = null;
+        try {
+            for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                for (InetAddress addr : Collections.list(ni.getInetAddresses())) {
+                    String host = addr.getHostAddress();
+                    if (addr.isLoopbackAddress() || host == null || host.indexOf(':') >= 0) {
+                        continue;
+                    }
+                    String name = ni.getName() == null ? "" : ni.getName();
+                    if (name.startsWith("wlan") || name.startsWith("eth")) return host;
+                    if (fallback == null) fallback = host;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return fallback == null ? "?" : fallback;
+    }
+}

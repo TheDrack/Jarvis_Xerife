@@ -1,0 +1,192 @@
+"""Contratos do Jarvis do projetor HY320 (Launcher + Remote).
+
+O código Android vive em ``mobile/projector/``. Estes testes rodam no
+pytest do repositório para a lógica do controle não regredir fora do
+CI: compilam e executam os testes JVM puros do Remote e conferem os
+contratos de segurança/comportamento do Launcher direto na fonte.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+PROJECTOR = REPO / "mobile" / "projector"
+LAUNCHER = PROJECTOR / "launcher"
+REMOTE = PROJECTOR / "remote"
+REMOTE_PKG = REMOTE / "src/com/thedrackjesus/jarvisremotehid"
+LAUNCHER_PKG = LAUNCHER / "src/com/thedrackjesus/jarvislauncher"
+
+PURE_JVM_SOURCES = [
+    "LaserMath.java",
+    "Diag.java",
+    "UsageLog.java",
+    "HybridPad.java",
+    "HidCommandQueue.java",
+    "FallbackRouter.java",
+]
+PURE_JVM_TESTS = [
+    "LaserMathTest",
+    "DiagTest",
+    "UsageLogTest",
+    "HybridPadTest",
+    "HidCommandQueueTest",
+    "FallbackRouterTest",
+]
+
+FORBIDDEN_SUFFIXES = {
+    ".apk", ".idsig", ".jar", ".class", ".dex",
+    ".p12", ".jks", ".keystore", ".pass", ".pem", ".key",
+}
+SECRET_PATTERNS = [
+    re.compile(r"-----BEGIN (?:RSA |EC )?PRIVATE KEY-----"),
+    # senha literal; "-storepass:file $PASS_FILE" (arquivo fora do repo) é ok
+    re.compile(r"(?i)(?:storepass|keypass)\s*[:=]\s*(?!file\b|\$)[A-Za-z0-9]"),
+    re.compile(r"ghp_[A-Za-z0-9]{20,}"),
+    re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
+]
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def test_source_tree_is_present_and_organized():
+    for expected in (
+        LAUNCHER / "AndroidManifest.xml",
+        LAUNCHER / "build.sh",
+        LAUNCHER_PKG / "MainActivity.java",
+        LAUNCHER_PKG / "LanServer.java",
+        REMOTE / "AndroidManifest.xml",
+        REMOTE / "build.sh",
+        REMOTE_PKG / "MainActivity.java",
+        REMOTE_PKG / "FallbackRouter.java",
+        PROJECTOR / "helpers/pairhelper/JarvisInputHelper.java",
+        PROJECTOR / "helpers/uhid/JarvisUhidMouse.java",
+        PROJECTOR / "tools/projector_agent.py",
+        PROJECTOR / "README.md",
+    ):
+        assert expected.is_file(), f"faltando na árvore: {expected}"
+
+
+def test_manifest_packages_are_stable():
+    # Mesmo pacote + mesma assinatura = instala por cima preservando
+    # dados e pareamento. Trocar o pacote quebra a atualização.
+    assert 'package="com.thedrackjesus.jarvislauncher"' in _read(
+        LAUNCHER / "AndroidManifest.xml"
+    )
+    assert 'package="com.thedrackjesus.jarvisremotehid"' in _read(
+        REMOTE / "AndroidManifest.xml"
+    )
+
+
+def test_no_binaries_or_secrets_in_tree():
+    offenders = []
+    for path in PROJECTOR.rglob("*"):
+        if not path.is_file():
+            continue
+        if path.suffix.lower() in FORBIDDEN_SUFFIXES:
+            offenders.append(f"binário/segredo: {path.relative_to(REPO)}")
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for pattern in SECRET_PATTERNS:
+            if pattern.search(text):
+                offenders.append(
+                    f"padrão de segredo {pattern.pattern!r} em "
+                    f"{path.relative_to(REPO)}"
+                )
+    assert offenders == []
+
+
+def test_signing_material_stays_outside_repo():
+    for build in (LAUNCHER / "build.sh", REMOTE / "build.sh"):
+        text = _read(build)
+        assert "SIGNING_DIR" in text
+        assert ".signing" in text  # padrão fora da árvore do projeto
+
+
+@pytest.mark.skipif(
+    shutil.which("javac") is None or shutil.which("java") is None,
+    reason="JDK ausente neste ambiente; CI ubuntu-latest tem javac",
+)
+def test_remote_pure_jvm_logic(tmp_path):
+    """Fallback Wi-Fi, fila HID, touchpad, laser: lógica real, não mock."""
+    sources = [str(REMOTE_PKG / name) for name in PURE_JVM_SOURCES]
+    sources += [str(REMOTE / "tests" / f"{name}.java")
+                for name in PURE_JVM_TESTS]
+    compile_run = subprocess.run(
+        ["javac", "-encoding", "UTF-8", "-d", str(tmp_path), *sources],
+        capture_output=True, text=True, timeout=180,
+    )
+    assert compile_run.returncode == 0, compile_run.stderr
+    for name in PURE_JVM_TESTS:
+        run = subprocess.run(
+            ["java", "-cp", str(tmp_path),
+             f"com.thedrackjesus.jarvisremotehid.{name}"],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert run.returncode == 0, f"{name}:\n{run.stdout}\n{run.stderr}"
+        assert run.stdout.strip(), f"{name} sem saída (checks não rodaram?)"
+
+
+def test_fallback_window_is_250ms():
+    # Janela maior = botão preso esperando Bluetooth morto;
+    # menor = duplicar comando que o HID ainda entregaria.
+    assert "FALLBACK_AFTER_MS = 250" in _read(REMOTE_PKG / "FallbackRouter.java")
+
+
+def test_launcher_udp_dedupes_and_allowlists():
+    server = _read(LAUNCHER_PKG / "LanServer.java")
+    assert "sid" in server and "seq" in server  # dedupe exactly-once
+    for action in ("remote_key", "remote_tap", "remote_scroll", "remote_text"):
+        assert action in server
+    # UDP é canal de controle, não shell: nada de ação arbitrária.
+    udp_section = server.split("startUdp", 1)[1].split("private", 1)[0]
+    assert "ShellSession" not in udp_section
+
+
+def test_token_comparison_is_constant_time():
+    state = _read(LAUNCHER_PKG / "State.java")
+    body = state.split("tokenMatches", 1)[1].split("}", 1)[0]
+    assert "diff |=" in body  # acumula diferença, sem early-exit por char
+    assert "SecureRandom" in state  # token/segredo gerados no aparelho
+
+
+def test_standby_never_uses_locknow_or_injected_power():
+    # lockNow/POWER dessincronizam a lâmpada do HY320 (wake não
+    # reacende). Standby é blank reversível.
+    for java in LAUNCHER_PKG.glob("*.java"):
+        text = _read(java)
+        code = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+        code = re.sub(r"//[^\n]*", "", code)
+        assert ".lockNow(" not in code, f"lockNow em {java.name}"
+
+
+def test_capture_consent_is_never_injected():
+    capture = _read(LAUNCHER_PKG / "CaptureManager.java")
+    assert "createScreenCaptureIntent" in capture  # diálogo oficial
+
+
+def test_projector_tools_take_token_from_env_only(monkeypatch):
+    monkeypatch.setenv("JARVIS_PROJECTOR_TOKEN", "token-de-teste")
+    spec = importlib.util.spec_from_file_location(
+        "projector_agent", PROJECTOR / "tools/projector_agent.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["projector_agent"] = module
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.modules.pop("projector_agent", None)
+    agent = module.Agent("127.0.0.1", os.environ["JARVIS_PROJECTOR_TOKEN"])
+    assert agent.token == "token-de-teste"
+    source = _read(PROJECTOR / "tools/projector_agent.py")
+    assert "JARVIS_PROJECTOR_TOKEN" in source
