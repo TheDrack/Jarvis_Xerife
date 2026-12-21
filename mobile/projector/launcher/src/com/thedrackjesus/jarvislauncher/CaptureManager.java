@@ -1,0 +1,221 @@
+package com.thedrackjesus.jarvislauncher;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.PixelFormat;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.util.DisplayMetrics;
+import android.view.WindowManager;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+
+/**
+ * Screen capture by MediaProjection, only after the user's explicit
+ * consent dialog on the projector. No hidden capture: the session ends
+ * when the user stops it, when Android revokes it, or when the process
+ * dies. Frames are served on the LAN only, behind the Jarvis token, for
+ * perception diff/crop. The consent result is never persisted.
+ */
+final class CaptureManager {
+    static final int REQUEST_CODE = 731;
+    private static MediaProjection projection;
+    private static VirtualDisplay display;
+    private static ImageReader reader;
+    private static HandlerThread thread;
+    private static volatile Bitmap lastBitmap;
+    private static volatile byte[] lastJpeg;
+    private static volatile long lastEncodedTs;
+    private static volatile int lastHash;
+    private static volatile long lastFrameTs;
+    private static volatile String lastError = "";
+
+    private CaptureManager() {}
+
+    static Intent consentIntent(Context ctx) {
+        MediaProjectionManager manager = (MediaProjectionManager)
+                ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        return manager.createScreenCaptureIntent();
+    }
+
+    static synchronized boolean isActive() {
+        return projection != null;
+    }
+
+    static synchronized long lastFrameTs() {
+        return lastFrameTs;
+    }
+
+    static synchronized String lastError() {
+        return lastError;
+    }
+
+    /** PNG is encoded on demand only; per-frame PNG was the main
+     *  capture bottleneck on this low-RAM projector (measured
+     *  2026-12-18: ~0.4 fps MJPEG while playing video). */
+    static byte[] lastPng() {
+        Bitmap b = lastBitmap;
+        if (b == null) return null;
+        ByteArrayOutputStream png = new ByteArrayOutputStream();
+        synchronized (CaptureManager.class) {
+            if (lastBitmap == null) return null;
+            lastBitmap.compress(Bitmap.CompressFormat.PNG, 90, png);
+        }
+        return png.toByteArray();
+    }
+
+    static synchronized byte[] lastJpeg() {
+        return lastJpeg;
+    }
+
+    /** Copia reduzida do ultimo frame para percepcao leve no proprio
+     *  aparelho (ex.: detector de anuncio). Quem chama recicla. */
+    static Bitmap latestBitmapCopy() {
+        synchronized (CaptureManager.class) {
+            if (lastBitmap == null) return null;
+            return Bitmap.createScaledBitmap(lastBitmap, 512, 300, true);
+        }
+    }
+
+    static synchronized int lastHash() {
+        return lastHash;
+    }
+
+    static synchronized boolean start(Activity activity, int resultCode, Intent data) {
+        stopLocked();
+        try {
+            MediaProjectionManager manager = (MediaProjectionManager)
+                    activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            projection = manager.getMediaProjection(resultCode, data);
+            if (projection == null) {
+                lastError = "projection_null";
+                return false;
+            }
+            projection.registerCallback(new MediaProjection.Callback() {
+                @Override
+                public void onStop() {
+                    synchronized (CaptureManager.class) {
+                        stopLocked();
+                    }
+                }
+            }, null);
+
+            DisplayMetrics metrics = new DisplayMetrics();
+            WindowManager wm = (WindowManager)
+                    activity.getSystemService(Context.WINDOW_SERVICE);
+            wm.getDefaultDisplay().getRealMetrics(metrics);
+            int width = Math.max(320, Math.min(1024, metrics.widthPixels));
+            int height = Math.max(240, Math.min(600, metrics.heightPixels));
+            int density = metrics.densityDpi;
+
+            thread = new HandlerThread("jarvis-capture");
+            thread.start();
+            Handler handler = new Handler(thread.getLooper());
+            reader = ImageReader.newInstance(width, height,
+                    PixelFormat.RGBA_8888, 2);
+            reader.setOnImageAvailableListener(
+                    new ImageReader.OnImageAvailableListener() {
+                        @Override
+                        public void onImageAvailable(ImageReader r) {
+                            Image image = null;
+                            try {
+                                image = r.acquireLatestImage();
+                                if (image == null) return;
+                                long now = System.currentTimeMillis();
+                                if (now - lastEncodedTs < 100L) return;
+                                lastEncodedTs = now;
+                                Bitmap frame = toBitmap(image);
+                                if (frame != null) {
+                                    Bitmap scaled = Bitmap.createScaledBitmap(
+                                            frame, 640, 375, true);
+                                    ByteArrayOutputStream jpeg =
+                                            new ByteArrayOutputStream();
+                                    scaled.compress(
+                                            Bitmap.CompressFormat.JPEG, 62, jpeg);
+                                    if (scaled != frame) scaled.recycle();
+                                    byte[] bytes = jpeg.toByteArray();
+                                    synchronized (CaptureManager.class) {
+                                        Bitmap old = lastBitmap;
+                                        lastBitmap = frame;
+                                        lastJpeg = bytes;
+                                        lastHash = java.util.Arrays.hashCode(bytes);
+                                        lastFrameTs = now;
+                                        if (old != null && old != frame) old.recycle();
+                                    }
+                                }
+                            } catch (Exception e) {
+                                lastError = e.getClass().getSimpleName();
+                            } finally {
+                                if (image != null) image.close();
+                            }
+                        }
+                    }, handler);
+            display = projection.createVirtualDisplay(
+                    "jarvis-capture", width, height, density,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    reader.getSurface(), null, handler);
+            lastError = "";
+            return display != null;
+        } catch (Exception e) {
+            lastError = e.getClass().getSimpleName();
+            stopLocked();
+            return false;
+        }
+    }
+
+    static synchronized void stop() {
+        stopLocked();
+    }
+
+    private static void stopLocked() {
+        try {
+            if (display != null) display.release();
+        } catch (Exception ignored) {
+        }
+        display = null;
+        try {
+            if (reader != null) reader.close();
+        } catch (Exception ignored) {
+        }
+        reader = null;
+        try {
+            if (projection != null) projection.stop();
+        } catch (Exception ignored) {
+        }
+        projection = null;
+        if (thread != null) {
+            thread.quitSafely();
+            thread = null;
+        }
+        if (lastBitmap != null) lastBitmap.recycle();
+        lastBitmap = null;
+        lastJpeg = null;
+        lastHash = 0;
+        lastFrameTs = 0L;
+    }
+
+    private static Bitmap toBitmap(Image image) {
+        Image.Plane plane = image.getPlanes()[0];
+        ByteBuffer buffer = plane.getBuffer();
+        int pixelStride = plane.getPixelStride();
+        int rowStride = plane.getRowStride();
+        int width = image.getWidth();
+        int height = image.getHeight();
+        int rowPadding = rowStride - pixelStride * width;
+        Bitmap bitmap = Bitmap.createBitmap(
+                width + rowPadding / pixelStride, height, Bitmap.Config.ARGB_8888);
+        bitmap.copyPixelsFromBuffer(buffer);
+        Bitmap cropped = Bitmap.createBitmap(bitmap, 0, 0, width, height);
+        if (cropped != bitmap) bitmap.recycle();
+        return cropped;
+    }
+}
