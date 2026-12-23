@@ -18,6 +18,15 @@ Rules enforced here (and again by the database checks):
 - Payload that looks like it contains a credential is rejected before
   any database call. This is a safety net, not a secret detector: never
   publish tokens, API keys or passwords in a message.
+- Assessor explícito: a RESULT is a completion claim by its sender.
+  publish_message stamps evidence["assessment"] computed by
+  assess_completion (executor = sender; assessor from
+  evidence["assessor"]; refs from evidence["evidence_refs"] plus the
+  known keys pr/commit/ci/health/read_back/receipt/test_run). A
+  sender-supplied "assessment" is overwritten, never trusted: the
+  executor does not sign its own success. Without a distinct assessor
+  or independent-path evidence the RESULT is still published, marked
+  unverified/rejected, instead of blocking the flow.
 - Fase 2 (ADR-010): list_messages_page returns an opaque
   (created_at, message_id) cursor for incremental polling, and
   visible_to_agent restricts a listing to messages addressed to, broadcast
@@ -36,7 +45,24 @@ from uuid import UUID
 
 from sqlalchemy import text
 
+from app.domain.orchestration.action_controls import (
+    CompletionClaim,
+    assess_completion,
+)
+
 logger = logging.getLogger(__name__)
+
+# Evidence keys that name a verifiable artifact on another path; each
+# becomes an evidence ref "<prefix>:<value>" for the assessor check.
+_EVIDENCE_REF_KEYS = {
+    "pr": "pr",
+    "commit": "commit",
+    "ci": "ci",
+    "health": "health",
+    "read_back": "read-back",
+    "receipt": "receipt",
+    "test_run": "test-run",
+}
 
 MESSAGE_TYPES = frozenset(
     {
@@ -169,6 +195,40 @@ class AgentMessageService:
                 )
 
     @staticmethod
+    def _assess_result_evidence(
+        sender: str, content: str, evidence: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Stamp the explicit-assessor verdict onto a RESULT's evidence.
+
+        Convention: evidence["assessor"] names who assessed the work
+        (must differ from the sender to count), evidence["evidence_refs"]
+        lists refs, and known artifact keys (pr/commit/ci/health/
+        read_back/receipt/test_run) each contribute one ref. Any
+        sender-supplied "assessment" is replaced by the computed one.
+        """
+        refs: list[str] = []
+        raw_refs = evidence.get("evidence_refs")
+        if isinstance(raw_refs, (list, tuple)):
+            refs.extend(r for r in raw_refs if isinstance(r, str) and r.strip())
+        for key, prefix in _EVIDENCE_REF_KEYS.items():
+            value = evidence.get(key)
+            if (
+                isinstance(value, (str, int))
+                and not isinstance(value, bool)
+                and str(value).strip()
+            ):
+                refs.append(f"{prefix}:{value}")
+        assessor = evidence.get("assessor")
+        assessment = assess_completion(
+            sender,
+            CompletionClaim(summary=content, evidence_refs=refs),
+            assessor_id=assessor if isinstance(assessor, str) else None,
+        )
+        stamped = dict(evidence)
+        stamped["assessment"] = assessment.to_dict()
+        return stamped
+
+    @staticmethod
     def _validate_message_type(message_type: str) -> str:
         normalized = str(message_type or "").strip().upper()
         if normalized not in MESSAGE_TYPES:
@@ -209,6 +269,13 @@ class AgentMessageService:
         normalized_creator = self._optional_identity(created_by, "created_by")
         normalized_owner = self._optional_identity(owner_id, "owner_id")
         self._reject_apparent_secret(content, evidence or {})
+        stored_evidence = evidence or {}
+        if normalized_type == "RESULT":
+            # Executor != assessor: stamp the verdict; never block the
+            # publish, an unverified RESULT is marked, not dropped.
+            stored_evidence = self._assess_result_evidence(
+                sender, content, stored_evidence
+            )
         with self.engine.begin() as conn:
             row = conn.execute(
                 text(f"""
@@ -231,7 +298,7 @@ class AgentMessageService:
                     "project": project_name,
                     "message_type": normalized_type,
                     "content": content,
-                    "evidence": self._json(evidence or {}),
+                    "evidence": self._json(stored_evidence),
                     "correlation_id": normalized_correlation,
                     "idempotency_key": normalized_idempotency,
                     "created_by": normalized_creator,
