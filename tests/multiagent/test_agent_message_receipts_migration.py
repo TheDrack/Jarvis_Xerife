@@ -52,6 +52,24 @@ def test_receipts_least_privilege():
     assert "create policy" not in sql
 
 
+def test_receipts_mutation_revoked_from_service_role():
+    # Production verification showed Supabase default privileges grant
+    # UPDATE/DELETE/TRUNCATE to service_role on new tables; the follow-up
+    # migration must revoke them explicitly.
+    fix = (
+        Path(__file__).resolve().parents[2]
+        / "supabase"
+        / "migrations"
+        / "20261223143401_agent_message_receipts_revoke_mutation.sql"
+    )
+    sql = " ".join(fix.read_text(encoding="utf-8").lower().split())
+
+    assert (
+        "revoke update, delete, truncate "
+        "on table public.jarvis_agent_message_receipts from service_role"
+    ) in sql
+
+
 def test_receipts_monitor_index_and_comment():
     sql = _normalized()
 
