@@ -117,7 +117,7 @@ graph LR
     app_domain_models["<b>models</b><br/><hr/>📄 adapter_registry.py: class, to_dict, AdapterRegistry<br/>📄 agent.py: ActionType, TaskSource, TaskPriority<br/>📄 capability.py: JarvisCapability, execute<br/>📄 capability_alias_registry.py: class, DuplicateAliasError, UnknownAliasError<br/>📄 command.py: CommandType, Intent<br/>📄 device.py: Device, execute, Capability<br/>📄 evolution_reward.py: EvolutionReward, execute<br/>📄 mission.py: class, execute, to_dict<br/>📄 soldier.py: SoldierStatus, SoldierRegistration, soldier_id_not_empty<br/>📄 system_state.py: SystemStatus, execute, Config<br/>📄 thought_log.py: InteractionStatus, ThoughtLog, Config<br/>📄 viability.py: RiskLevel, ImpactLevel, class"]
     class app_domain_models support
     app_domain --> app_domain_models
-    app_domain_orchestration["<b>orchestration</b><br/><hr/>📄 action_controls.py: from, canonical_hash, ObservationRef<br/>📄 central_orchestrator.py: CentralOrchestrator, execute"]
+    app_domain_orchestration["<b>orchestration</b><br/><hr/>📄 action_controls.py: from, canonical_hash, arguments_digest<br/>📄 central_orchestrator.py: CentralOrchestrator, execute"]
     class app_domain_orchestration support
     app_domain --> app_domain_orchestration
     app_domain_ports["<b>ports</b><br/><hr/>📄 device_control_port.py: from, class, DeviceControlPort<br/>📄 host_port.py: from, HostIdentity, DiskUsage"]

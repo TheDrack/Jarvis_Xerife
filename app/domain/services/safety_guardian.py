@@ -12,6 +12,13 @@ de execução. Implementa:
 Método principal::
 
     guardian.validate_action(action_context) → (True, "allowed") | (False, reason)
+
+Ação de alto risco (produção) exige aprovação ligada ao digest exato de
+``(action_type, arguments)``, com expiração — ver
+``app.domain.orchestration.action_controls.DigestApproval``. Um booleano
+``explicit_approval`` solto não aprova mais nada: quem propõe a ação
+poderia ligá-lo e depois trocar os argumentos. Mudou argumento, a
+aprovação não vale e é preciso aprovar de novo.
 """
 
 import hashlib
@@ -24,6 +31,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.nexus import NexusComponent, nexus
+from app.domain.orchestration.action_controls import verify_digest_approval
+
+# Chaves do contexto que descrevem a aprovação, não os argumentos da ação.
+_APPROVAL_CONTEXT_KEYS = frozenset({"digest_approval", "explicit_approval"})
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +153,10 @@ class SafetyGuardian(NexusComponent):
 
         Args:
             action_type: Tipo da ação a ser validada.
-            action_context: Contexto adicional da ação.
+            action_context: Contexto adicional da ação. Para ação de alto
+                risco, ``arguments`` (dict; na ausência, o próprio contexto
+                sem as chaves de aprovação) e ``digest_approval`` (dict de
+                ``DigestApproval.to_dict()``) são obrigatórios.
 
         Returns:
             (True, "allowed") se permitido, (False, reason) caso contrário.
@@ -153,12 +167,31 @@ class SafetyGuardian(NexusComponent):
         if self._emergency_stop_active:
             return False, "emergency_stop_active: todas as ações bloqueadas"
 
-        # Verifica ações de alto risco
+        # Ação de alto risco: aprovação ligada ao digest exato dos
+        # argumentos aprovados, com expiração. Booleano solto não basta.
         if action_type in _HIGH_RISK_ACTIONS:
-            if not ctx.get("explicit_approval"):
+            arguments = ctx.get("arguments")
+            if arguments is None:
+                arguments = {
+                    key: value
+                    for key, value in ctx.items()
+                    if key not in _APPROVAL_CONTEXT_KEYS
+                }
+            if not isinstance(arguments, dict):
                 return (
                     False,
-                    f"high_risk_action_requires_approval: '{action_type}' requer aprovação explícita",
+                    "high_risk_action_requires_approval: "
+                    f"'{action_type}' arguments must be a mapping",
+                )
+            ok, reason = verify_digest_approval(
+                ctx.get("digest_approval"), action_type, arguments
+            )
+            if not ok:
+                return (
+                    False,
+                    "high_risk_action_requires_approval: "
+                    f"'{action_type}' {reason} "
+                    "(aprovação por digest dos argumentos exatos, não expirada)",
                 )
 
         # Verifica políticas customizadas
