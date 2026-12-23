@@ -17,10 +17,24 @@ Skydive-like fluidity without sending raw video to a model.
 Token: JARVIS_PROJECTOR_TOKEN env only, never written to disk.
 ADB is opened by the Jarvis terminal beforehand and closed afterwards
 by the operator; this tool never changes adb props itself.
+
+ObservationRef (anti-TOCTOU, mirror of
+app/domain/orchestration/action_controls.py — this tool also runs
+standalone on Termux, so it cannot import the app package): every
+action step captures a frame before and after with a content hash.
+A coordinate tap planned from a frame only fires if a fresh frame
+still matches the planned observation (id + hash); if the screen
+changed, it reobserves instead of tapping the old place, and aborts
+the recipe if the screen never stabilizes. Deterministic key/open
+steps reobserve too, but degrade with a record instead of aborting
+(no coordinate to get wrong; the verify step catches a bad outcome).
+Without consented capture the recipe degrades with a record and
+keeps going — capture absence never blocks buttons or navigation.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -118,6 +132,96 @@ def jarvis_cmd(action: str, **kw) -> dict:
         return json.loads(resp.read().decode())
 
 
+class ObservationRef:
+    """Identity of one observation (frame): id + content hash.
+
+    Mirror of app.domain.orchestration.action_controls.ObservationRef;
+    keep the semantics identical (canonical JSON, SHA-256).
+    """
+
+    __slots__ = ("observation_id", "content_hash")
+
+    def __init__(self, observation_id: str, content_hash: str):
+        self.observation_id = observation_id
+        self.content_hash = content_hash
+
+    @classmethod
+    def of(cls, observation_id: str, content: dict) -> "ObservationRef":
+        raw = json.dumps(content, sort_keys=True, separators=(",", ":"),
+                         ensure_ascii=False)
+        return cls(observation_id,
+                   hashlib.sha256(raw.encode("utf-8")).hexdigest())
+
+    def as_dict(self) -> dict:
+        return {"observation_id": self.observation_id,
+                "content_hash": self.content_hash}
+
+
+def observation_still_valid(planned: ObservationRef,
+                            current: ObservationRef) -> bool:
+    """Anti-TOCTOU: the action only holds on the exact observation
+    that planned it (same id and same hash)."""
+    return (planned.observation_id == current.observation_id
+            and planned.content_hash == current.content_hash)
+
+
+def frame_fingerprint(jpeg: bytes, region_center=None) -> str:
+    """Noise-tolerant frame hash: downscaled grayscale, quantized.
+
+    With region_center (display coords, 1024x600), only the area
+    around the planned tap is fingerprinted, so video elsewhere on
+    screen does not invalidate a tap on a static button.
+    """
+    try:
+        from PIL import Image
+        img = Image.open(io.BytesIO(jpeg)).convert("L")
+        if region_center is not None:
+            w, h = img.size
+            cx = int(region_center[0] / 1024 * w)
+            cy = int(region_center[1] / 600 * h)
+            half_w, half_h = max(16, w // 8), max(12, h // 8)
+            img = img.crop((max(0, cx - half_w), max(0, cy - half_h),
+                            min(w, cx + half_w), min(h, cy + half_h)))
+        small = img.resize((48, 27))
+        quantized = bytes(v // 16 for v in small.tobytes())
+        return hashlib.sha256(quantized).hexdigest()
+    except Exception:
+        return hashlib.sha256(jpeg).hexdigest()
+
+
+def fetch_frame_jpeg(timeout: float = 3.0):
+    """Latest consented-capture frame, or None when unavailable.
+
+    None covers: no token, projector off/LAN unreachable, capture not
+    consented (HTTP 409). Callers degrade with a record; they never
+    block navigation on capture. Token goes in the header, never in
+    the URL (URLs end up in logs).
+    """
+    if not TOKEN:
+        return None
+    req = urllib.request.Request(
+        f"http://{HOST}:{PORT}/capture.jpg",
+        headers={"X-Jarvis-Token": TOKEN})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = resp.read()
+        return data if data[:2] == b"\xff\xd8" else None
+    except Exception:
+        return None
+
+
+def _observe(frame_source, observation_id: str, kind: str, value):
+    jpeg = frame_source()
+    if not jpeg:
+        return None
+    region = value if kind == "tap" else None
+    return ObservationRef.of(observation_id, {
+        "frame_fingerprint": frame_fingerprint(jpeg, region),
+        "kind": kind,
+        "value": str(value),
+    })
+
+
 def diff_bbox(prev, cur, thresh: int = 18):
     """Changed-region bbox on downscaled grayscale PIL images.
 
@@ -188,31 +292,101 @@ def stream_metrics(seconds: float = 8.0) -> dict:
     }
 
 
-def run_recipe(name: str) -> dict:
+def run_recipe(name: str, adb=None, frame_source=None,
+               sleep=time.sleep, reobserve_attempts: int = 2,
+               reobserve_interval: float = 0.3) -> dict:
+    """Run a recipe with ObservationRef frame-before/after per step.
+
+    frame_source() returns JPEG bytes or None (no consented capture).
+    A tap whose planned observation changed is reobserved, never
+    fired at the old place; if the screen never stabilizes the
+    recipe aborts before the tap. Key/open steps degrade with a
+    record instead of aborting. No capture at all degrades every
+    step with a record and navigation proceeds — buttons never wait
+    on capture.
+    """
     steps = RECIPES[name]
-    adb = AdbShell(f"{HOST}:5555")
+    own_adb = adb is None
+    if own_adb:
+        adb = AdbShell(f"{HOST}:5555")
+    if frame_source is None:
+        frame_source = fetch_frame_jpeg
     log = []
+    status = "completed"
     try:
-        for kind, value, settle in steps:
+        for index, (kind, value, settle) in enumerate(steps):
             t0 = time.time()
+            if kind == "verify_audio":
+                state = adb.audio_state()
+                log.append({"step": kind, "audio": state,
+                            "ok": value in ("any", state),
+                            "ms": round((time.time() - t0) * 1000)})
+                continue
+
+            observation_id = f"{name}-step{index}-{kind}"
+            before = _observe(frame_source, observation_id, kind, value)
+            degraded = None
+            reobserved = 0
+            stable = True
+            if before is None:
+                degraded = "capture_unavailable"
+            else:
+                planned = before
+                while True:
+                    sleep(reobserve_interval)
+                    current = _observe(frame_source, observation_id,
+                                       kind, value)
+                    if current is None:
+                        degraded = "capture_lost"
+                        break
+                    if observation_still_valid(planned, current):
+                        before = planned
+                        break
+                    reobserved += 1
+                    planned = current
+                    before = planned
+                    if reobserved > reobserve_attempts:
+                        stable = False
+                        break
+            observation = {
+                "before": before.as_dict() if before else None,
+                "after": None,
+                "reobserved": reobserved,
+                "degraded": degraded,
+            }
+            if not stable and kind == "tap":
+                # Coordinate planned from a frame that kept changing:
+                # reobserving did not settle it, so do not tap.
+                observation["degraded"] = "observation_unstable"
+                log.append({"step": kind, "value": str(value),
+                            "acted": False, "observation": observation,
+                            "ms": round((time.time() - t0) * 1000)})
+                status = "observation_unstable"
+                break
+            if not stable:
+                observation["degraded"] = "observation_unstable_degraded"
+
+            entry = {"step": kind, "value": str(value), "acted": True}
             if kind == "open_app":
-                log.append({"step": kind, "result": jarvis_cmd(
-                    "open_app", package=value)})
+                entry["result"] = jarvis_cmd("open_app", package=value)
             elif kind == "key":
                 adb.key(value)
             elif kind == "tap":
                 adb.tap(*value)
-            elif kind == "verify_audio":
-                state = adb.audio_state()
-                log.append({"step": kind, "audio": state,
-                            "ok": value in ("any", state)})
             if settle:
-                time.sleep(settle)
-            log.append({"step": kind, "value": str(value),
-                        "ms": round((time.time() - t0) * 1000)})
+                sleep(settle)
+            after = _observe(frame_source, observation_id + "-after",
+                             kind, value)
+            observation["after"] = after.as_dict() if after else None
+            if after is None and observation["degraded"] is None:
+                observation["degraded"] = "capture_unavailable_after"
+            entry["observation"] = observation
+            entry["ms"] = round((time.time() - t0) * 1000)
+            log.append(entry)
     finally:
-        adb.close()
-    return {"recipe": name, "log": log}
+        if own_adb:
+            adb.close()
+    return {"recipe": name, "status": status, "log": log}
 
 
 def self_test() -> dict:
@@ -224,6 +398,11 @@ def self_test() -> dict:
     bbox0, ratio0 = diff_bbox(a, a.copy())
     assert bbox is not None and bbox[0] <= 40 and bbox[2] >= 71
     assert bbox0 is None and ratio0 == 0.0
+    ref_a = ObservationRef.of("step", {"frame_fingerprint": "x"})
+    ref_b = ObservationRef.of("step", {"frame_fingerprint": "x"})
+    ref_c = ObservationRef.of("step", {"frame_fingerprint": "y"})
+    assert observation_still_valid(ref_a, ref_b)
+    assert not observation_still_valid(ref_a, ref_c)
     return {"self_test": "ok", "bbox": bbox, "ratio": round(ratio, 4)}
 
 

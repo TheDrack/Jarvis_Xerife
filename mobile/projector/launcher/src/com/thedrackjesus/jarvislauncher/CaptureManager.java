@@ -90,6 +90,39 @@ final class CaptureManager {
         return lastHash;
     }
 
+    /**
+     * ObservationRef do frame atual (id + hash anti-TOCTOU), ou null
+     * sem captura consentida/sem frame. Null = degradar com registro
+     * e seguir sem travar botao nem navegacao.
+     *
+     * Sem checagem de idade do frame: em tela parada o ImageReader nao
+     * gera frame novo, e o ultimo frame continua sendo a tela atual.
+     * Fingerprint tolerante a ruido (amostra 48x27 em cinza quantizado,
+     * mesmo desenho do PC): hash exato do JPEG mudaria com qualquer
+     * pixel de preview e o gate nunca estabilizaria.
+     */
+    static synchronized ObservationRef observationRef(String observationId,
+                                                      String kind) {
+        if (projection == null || lastBitmap == null) return null;
+        Bitmap small = Bitmap.createScaledBitmap(lastBitmap, 48, 27, true);
+        try {
+            byte[] quantized = new byte[48 * 27];
+            int i = 0;
+            for (int y = 0; y < 27; y++) {
+                for (int x = 0; x < 48; x++) {
+                    int p = small.getPixel(x, y);
+                    int gray = (((p >> 16) & 0xff) * 3
+                            + ((p >> 8) & 0xff) * 6 + (p & 0xff)) / 10;
+                    quantized[i++] = (byte) (gray / 16);
+                }
+            }
+            return ObservationRef.of(observationId,
+                    ObservationRef.sha256Hex(quantized), kind);
+        } finally {
+            if (small != lastBitmap) small.recycle();
+        }
+    }
+
     static synchronized boolean start(Activity activity, int resultCode, Intent data) {
         stopLocked();
         try {
