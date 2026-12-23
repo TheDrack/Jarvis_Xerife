@@ -11,6 +11,10 @@ reutilizável no Jarvis:
    após possível efeito) nunca autoriza retry cego; exige reconciliar.
 4. Conclusão por evidência: tarefa só fecha com evidência verificável
    registrada, não com a palavra do modelo.
+5. Assessor explícito: quem executa não declara o próprio sucesso.
+   Conclusão só é verificada com assessor distinto do executor ou com
+   evidência de outro caminho (CI, health, read-back, recibo de outro
+   agente); sem isso fica registrada como não verificada.
 """
 
 from __future__ import annotations
@@ -84,3 +88,126 @@ class CompletionClaim:
     def is_proven(self) -> bool:
         refs = [r for r in self.evidence_refs if isinstance(r, str) and r.strip()]
         return bool(self.summary.strip()) and len(refs) >= 1
+
+
+# ---------------------------------------------------------------------------
+# 5. Assessor explícito: quem executa não declara o próprio sucesso.
+# ---------------------------------------------------------------------------
+
+#: Prefixos de evidência de outro caminho: referências que um terceiro
+#: consegue conferir fora da palavra do executor (CI, health, read-back,
+#: recibo de outro agente, PR/commit/test-run públicos no repo).
+#: A classificação é determinística; conferir se a referência existe e
+#: diz o que o executor afirma continua sendo trabalho do assessor ou
+#: do consumidor — esta primitiva não faz I/O.
+INDEPENDENT_EVIDENCE_PREFIXES = (
+    "ci:",
+    "health:",
+    "read-back:",
+    "receipt:",
+    "pr:",
+    "commit:",
+    "test-run:",
+)
+
+
+def _normalize_identity(value: Optional[str]) -> str:
+    return value.strip().casefold() if isinstance(value, str) else ""
+
+
+def _is_independent_ref(ref: str, executor_id: str) -> bool:
+    normalized = ref.strip().casefold()
+    if not normalized.startswith(INDEPENDENT_EVIDENCE_PREFIXES):
+        return False
+    # Um recibo só é evidência de outro caminho se for de outro agente:
+    # "receipt:<agente>:<id>" assinado pelo próprio executor é
+    # auto-declaração com outro nome.
+    if normalized.startswith("receipt:"):
+        parts = normalized.split(":", 2)
+        return len(parts) == 3 and bool(parts[1]) and parts[1] != executor_id
+    # Prefixo sem conteúdo ("ci:") não referencia nada verificável.
+    return bool(normalized.split(":", 1)[1].strip())
+
+
+class AssessmentStatus(Enum):
+    VERIFIED = "verified"  # assessor distinto ou evidência de outro caminho
+    UNVERIFIED = "unverified"  # registrado, mas só a palavra do executor
+    REJECTED = "rejected"  # sem evidência: conclusão não se sustenta
+
+
+@dataclass(frozen=True)
+class Assessment:
+    """Veredito do assessor sobre uma CompletionClaim.
+
+    ``basis`` diz em que o veredito se apoia: ``distinct_assessor``,
+    ``independent_evidence``, ``self_declaration`` ou ``no_evidence``.
+    """
+
+    status: AssessmentStatus
+    executor_id: str
+    assessor_id: Optional[str]
+    basis: str
+    reasons: Sequence[str] = ()
+
+    @property
+    def is_verified(self) -> bool:
+        return self.status is AssessmentStatus.VERIFIED
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status.value,
+            "executor": self.executor_id,
+            "assessor": self.assessor_id,
+            "basis": self.basis,
+            "reasons": list(self.reasons),
+        }
+
+
+def assess_completion(
+    executor_id: str,
+    claim: CompletionClaim,
+    *,
+    assessor_id: Optional[str] = None,
+) -> Assessment:
+    """Quem executa não assina o próprio sucesso.
+
+    - Sem evidência (claim não provada): ``REJECTED``, mesmo com
+      assessor — assessor não abençoa conclusão vazia.
+    - Assessor distinto do executor: ``VERIFIED``.
+    - Sem assessor (ou assessor == executor): só ``VERIFIED`` com
+      evidência de outro caminho (CI/health/read-back/recibo de outro
+      agente/PR/commit/test-run); caso contrário ``UNVERIFIED`` —
+      registrado como não verificado, sem travar o fluxo.
+    """
+    executor = _normalize_identity(executor_id)
+    assessor = _normalize_identity(assessor_id) or None
+    if not executor:
+        return Assessment(
+            AssessmentStatus.REJECTED, executor, assessor,
+            "no_evidence", ("executor_id vazio",),
+        )
+    if not claim.is_proven():
+        return Assessment(
+            AssessmentStatus.REJECTED, executor, assessor,
+            "no_evidence", ("conclusão sem evidência verificável",),
+        )
+    if assessor is not None and assessor != executor:
+        return Assessment(
+            AssessmentStatus.VERIFIED, executor, assessor,
+            "distinct_assessor", (),
+        )
+    refs = [r for r in claim.evidence_refs if isinstance(r, str) and r.strip()]
+    if any(_is_independent_ref(r, executor) for r in refs):
+        return Assessment(
+            AssessmentStatus.VERIFIED, executor, assessor,
+            "independent_evidence", (),
+        )
+    reason = (
+        "assessor é o próprio executor e a evidência não é de outro caminho"
+        if assessor is not None
+        else "sem assessor e sem evidência de outro caminho"
+    )
+    return Assessment(
+        AssessmentStatus.UNVERIFIED, executor, assessor,
+        "self_declaration", (reason,),
+    )
