@@ -96,7 +96,14 @@ def run_pipeline(
         "artifacts": {},
     }
     runtime_inputs = dict(inputs or {})
-    reserved_keys = {"pipeline", "strict", "results", "artifacts", "component_config"}
+    reserved_keys = {
+        "pipeline",
+        "strict",
+        "results",
+        "artifacts",
+        "component_config",
+        "assessment",
+    }
     if reserved_keys.intersection(runtime_inputs):
         raise ValueError(
             f"pipeline inputs cannot override reserved keys: "
@@ -123,6 +130,7 @@ def run_pipeline(
                 f"💀 [STRICT] Falha crítica em '{step_name}'. Abortando."
             )
             context["status"] = "failed"
+            _attach_assessment(context, pipeline_name)
             return context
 
     if failed_count > 0:
@@ -132,7 +140,39 @@ def run_pipeline(
 
     logger.info(f"🏁 PIPELINE '{pipeline_name}' FINALIZADO.")
     context["status"] = "success" if failed_count == 0 else "partial"
+    _attach_assessment(context, pipeline_name)
     return context
+
+
+def _attach_assessment(context: Dict[str, Any], pipeline_name: str) -> None:
+    """Assessor explícito: o runner não assina o próprio sucesso.
+
+    O status continua sendo o que os passos reportaram (fluxo atual
+    intacto), mas a conclusão ganha o veredito de assess_completion:
+    sem assessor distinto e sem evidência de outro caminho, um pipeline
+    "success" fica registrado como unverified, não como fato provado.
+    Um componente não pode forjar o veredito: "assessment" é chave
+    protegida e este carimbo roda por último, sobrescrevendo qualquer
+    valor vindo de passo ou input.
+    """
+    from app.domain.orchestration.action_controls import (
+        CompletionClaim,
+        assess_completion,
+    )
+
+    refs = [
+        f"step:{entry.get('step')}:{entry.get('status')}"
+        for entry in context.get("results", [])
+        if isinstance(entry, dict)
+    ]
+    assessment = assess_completion(
+        _pipeline_agent_id(),
+        CompletionClaim(
+            summary=f"pipeline {pipeline_name}: {context.get('status')}",
+            evidence_refs=refs,
+        ),
+    )
+    context["assessment"] = assessment.to_dict()
 
 
 def _pipeline_agent_id() -> str:
@@ -368,7 +408,7 @@ def _execute_step(
         if isinstance(result, dict):
             # Evita sobrepor chaves estruturais do runner
             for k, v in result.items():
-                if k not in ["results", "pipeline", "status"]:
+                if k not in ["results", "pipeline", "status", "assessment"]:
                     context[k] = v
 
         context["results"].append(
