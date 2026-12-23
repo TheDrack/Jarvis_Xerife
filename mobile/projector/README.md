@@ -58,6 +58,13 @@ cd remote   && ./build.sh   # roda os testes JVM e gera jarvis-laser-hid.apk
   `lockNow()` nem POWER injetado (dessincroniza a lâmpada do HY320).
 - Captura de tela pede consentimento oficial uma vez por sessão;
   atalho "Transmitir tela" abre o diálogo direto, sem injetar aceite.
+- Receitas/automação com captura consentida usam `ObservationRef`
+  (id + hash do frame, anti-TOCTOU): frame antes/depois por passo;
+  observação mudou = reobservar, não agir sobre a tela antiga (tap
+  por coordenada aborta se a tela não estabilizar). Sem captura,
+  degrada com registro e segue — botão do Remote nunca espera frame
+  (`LanServer` não referencia `observationRef`; contrato em
+  `tests/projector/`).
 - Projetor é nó não confiável: só LAN, sem credenciais de conta.
 
 ## Testes

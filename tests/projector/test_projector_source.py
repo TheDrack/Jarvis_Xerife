@@ -175,6 +175,36 @@ def test_capture_consent_is_never_injected():
     assert "createScreenCaptureIntent" in capture  # diálogo oficial
 
 
+def test_observation_ref_pure_jvm_logic(tmp_path):
+    """ObservationRef anti-TOCTOU: lógica real compilada e executada."""
+    sources = [
+        str(LAUNCHER_PKG / "ObservationRef.java"),
+        str(LAUNCHER / "tests" / "ObservationRefTest.java"),
+    ]
+    compile_run = subprocess.run(
+        ["javac", "-encoding", "UTF-8", "-d", str(tmp_path), *sources],
+        capture_output=True, text=True, timeout=180,
+    )
+    assert compile_run.returncode == 0, compile_run.stderr
+    run = subprocess.run(
+        ["java", "-cp", str(tmp_path),
+         "com.thedrackjesus.jarvislauncher.ObservationRefTest"],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert run.returncode == 0, f"{run.stdout}\n{run.stderr}"
+    assert "ObservationRefTest OK" in run.stdout
+
+
+def test_observation_ref_degrades_without_capture_and_never_gates_buttons():
+    capture = _read(LAUNCHER_PKG / "CaptureManager.java")
+    # Sem captura consentida/sem frame: null = degradar com registro.
+    assert "if (projection == null || lastBitmap == null) return null" in capture
+    # O gate é das receitas/automação; o caminho de botão do Remote
+    # (LanServer) não pode esperar frame — botão nunca trava.
+    server = _read(LAUNCHER_PKG / "LanServer.java")
+    assert "observationRef" not in server
+
+
 def test_projector_tools_take_token_from_env_only(monkeypatch):
     monkeypatch.setenv("JARVIS_PROJECTOR_TOKEN", "token-de-teste")
     spec = importlib.util.spec_from_file_location(

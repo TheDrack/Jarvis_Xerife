@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import logging
@@ -20,6 +21,10 @@ from app.adapters.edge.background_window_input import click_window_background
 from app.adapters.edge.jarvis_agent_status import agent_activity, tracked_action
 from app.adapters.edge.screen_coordinates import enable_windows_per_monitor_dpi_awareness
 from app.core.nexus import NexusComponent
+from app.domain.orchestration.action_controls import (
+    ObservationRef,
+    observation_still_valid,
+)
 
 logger = logging.getLogger(__name__)
 _TEMPLATE_ID = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
@@ -31,6 +36,58 @@ _MAX_WATCH_FPS = 2
 def _postcondition_transitioned(baseline_count: int, observed_count: int) -> bool:
     """A visible label only confirms an action when its matching count increases."""
     return observed_count > baseline_count
+
+
+def _frame_fingerprint(image: Any, region: Optional[Any] = None) -> str:
+    """Hash tolerante a ruído de um frame: cinza reduzido e quantizado.
+
+    O hash exato dos pixels mudaria com cursor/compressão; reduzir para
+    48x27 e quantizar em faixas de 16 níveis mantém a identidade visual
+    sem fingir igualdade bit a bit. Com ``region`` (caixa do alvo), só
+    a área do clique é fingerprintada: relógio/cursor piscando longe
+    do alvo não invalida um plano que continua certo.
+    """
+    if region is not None:
+        width, height = image.size
+        left = max(0, min(int(region[0]), width - 1))
+        top = max(0, min(int(region[1]), height - 1))
+        right = max(left + 1, min(int(region[2]), width))
+        bottom = max(top + 1, min(int(region[3]), height))
+        image = image.crop((left, top, right, bottom))
+    small = image.convert("L").resize((48, 27))
+    quantized = bytes(value // 16 for value in small.tobytes())
+    return hashlib.sha256(quantized).hexdigest()
+
+
+def _target_region(match: Any, center: Any):
+    """Caixa expandida ao redor do alvo, ou None sem geometria."""
+    width = getattr(match, "width", None)
+    height = getattr(match, "height", None)
+    if not width or not height:
+        return None
+    half_w = max(int(width), 80)
+    half_h = max(int(height), 60)
+    return (center.x - half_w, center.y - half_h,
+            center.x + half_w, center.y + half_h)
+
+
+def _observation_ref(
+    image: Any, observation_id: str, extra: Optional[Dict[str, Any]] = None,
+    region: Optional[Any] = None,
+) -> ObservationRef:
+    """ObservationRef (id + hash anti-TOCTOU) de um frame capturado."""
+    content: Dict[str, Any] = {
+        "frame_fingerprint": _frame_fingerprint(image, region)
+    }
+    if extra:
+        content.update(extra)
+    return ObservationRef.of(observation_id, content)
+
+
+def _ref_dict(ref: Optional[ObservationRef]) -> Optional[Dict[str, str]]:
+    if ref is None:
+        return None
+    return {"observation_id": ref.observation_id, "content_hash": ref.content_hash}
 
 
 _GUI_ACTIVITY = {
@@ -146,6 +203,21 @@ class VisualNavigationAdapter(NexusComponent, VisualNavigationPort):
 
     def _capture(self):
         return self._gui().screenshot()
+
+    def _try_frame_ref(
+        self, observation_id: str, extra: Optional[Dict[str, Any]] = None
+    ):
+        """Captura um frame e devolve (ObservationRef, None) ou degrada.
+
+        Sem captura (sessão bloqueada, headless, erro do SO) devolve
+        (None, motivo): quem chama registra a degradação e segue sem
+        travar a receita — ausência de frame nunca vira clique cego
+        silencioso nem bloqueio total.
+        """
+        try:
+            return _observation_ref(self._capture(), observation_id, extra), None
+        except Exception as exc:
+            return None, f"capture_unavailable:{type(exc).__name__}"
 
     def _encode_image(self, image: Any, max_width: int = 1600) -> str:
         from PIL import Image
@@ -342,6 +414,14 @@ class VisualNavigationAdapter(NexusComponent, VisualNavigationPort):
             # Adaptive first choice: semantic UI Automation invokes without moving
             # the physical pointer. Only a semantic not_found may fall back to vision.
             if target_name and expected_name:
+                # Frame antes/depois como evidência (ObservationRef). A
+                # ação semântica é planejada sobre a identidade do
+                # controle UIA, não sobre coordenadas do frame, então o
+                # hash registra sem bloquear; sem captura, degrada com
+                # registro e a receita segue.
+                obs_before, obs_degraded = self._try_frame_ref(
+                    f"recipe-step-{index}-before", {"target_name": target_name}
+                )
                 semantic = self.click_accessibility(
                     target_name,
                     str(step.get("window_title_contains", "")),
@@ -350,10 +430,19 @@ class VisualNavigationAdapter(NexusComponent, VisualNavigationPort):
                     step.get("verify_timeout_seconds", 2),
                 )
                 if semantic.get("success"):
+                    obs_after, after_degraded = self._try_frame_ref(
+                        f"recipe-step-{index}-after", {"target_name": target_name}
+                    )
                     completed.append({
                         "step": index, "strategy": "accessibility_invoke",
                         "target_name": target_name,
                         "verified_by": expected_name if expected_name else None,
+                        "observation": {
+                            "before": _ref_dict(obs_before),
+                            "after": _ref_dict(obs_after),
+                            "reobserved": 0,
+                            "degraded": obs_degraded or after_degraded,
+                        },
                     })
                     continue
                 if semantic.get("status") not in {"not_found"}:
@@ -381,6 +470,103 @@ class VisualNavigationAdapter(NexusComponent, VisualNavigationPort):
 
             if step.get("action", "click") != "click":
                 return {"success": False, "status": "invalid_recipe", "step": index, "message": "Somente ação click é aceita."}
+
+            # Anti-TOCTOU (ObservationRef): o clique por coordenada foi
+            # planejado sobre ESTE frame. Antes de agir, recaptura e
+            # confere id+hash; se a observação mudou, reobserva (novo
+            # plano sobre o frame novo) em vez de clicar no lugar
+            # antigo. Sem recaptura, degrada com registro e segue com o
+            # plano original — nunca trava a receita por falta de frame.
+            try:
+                max_reobserve = min(
+                    max(int(step.get("observation_reobserve_attempts", 2)), 0), 5
+                )
+            except (TypeError, ValueError):
+                max_reobserve = 2
+            center = self._gui().center(match)
+            observation_id = f"recipe-step-{index}-{template_id}"
+            try:
+                planned_ref: Optional[ObservationRef] = _observation_ref(
+                    image, observation_id,
+                    {"template_id": template_id, "center": [center.x, center.y]},
+                    region=_target_region(match, center),
+                )
+            except Exception as exc:
+                planned_ref = None
+                observation_degraded = f"fingerprint_unavailable:{type(exc).__name__}"
+            else:
+                observation_degraded = None
+            reobserved = 0
+            while planned_ref is not None:
+                try:
+                    fresh = self._capture()
+                except Exception as exc:
+                    observation_degraded = (
+                        f"recapture_unavailable:{type(exc).__name__}"
+                    )
+                    break
+                fresh_state, fresh_match = self._find_unique(
+                    fresh, template_id, confidence
+                )
+                if fresh_state != "found":
+                    return {
+                        "success": False,
+                        "status": "observation_changed",
+                        "step": index,
+                        "message": (
+                            "A tela mudou entre o plano e a ação e o alvo "
+                            f"'{template_id}' não está mais unicamente "
+                            "visível; reobservei e não cliquei."
+                        ),
+                        "completed_steps": completed,
+                        "observation": {
+                            "before": _ref_dict(planned_ref),
+                            "after": None,
+                            "reobserved": reobserved,
+                            "degraded": None,
+                        },
+                        **self._save_observation(fresh),
+                    }
+                fresh_center = self._gui().center(fresh_match)
+                try:
+                    current_ref = _observation_ref(
+                        fresh, observation_id,
+                        {"template_id": template_id,
+                         "center": [fresh_center.x, fresh_center.y]},
+                        region=_target_region(fresh_match, fresh_center),
+                    )
+                except Exception as exc:
+                    observation_degraded = (
+                        f"fingerprint_unavailable:{type(exc).__name__}"
+                    )
+                    break
+                if observation_still_valid(planned_ref, current_ref):
+                    image, match, center = fresh, fresh_match, fresh_center
+                    break
+                reobserved += 1
+                planned_ref = current_ref
+                image, match, center = fresh, fresh_match, fresh_center
+                if reobserved > max_reobserve:
+                    return {
+                        "success": False,
+                        "status": "observation_unstable",
+                        "step": index,
+                        "message": (
+                            "A tela não estabilizou entre observações "
+                            f"({reobserved} mudanças); não cliquei sobre "
+                            "uma observação que já mudou."
+                        ),
+                        "completed_steps": completed,
+                        "observation": {
+                            "before": _ref_dict(planned_ref),
+                            "after": None,
+                            "reobserved": reobserved,
+                            "degraded": None,
+                        },
+                        **self._save_observation(image),
+                    }
+            observation_before = planned_ref
+
             # Snapshot the semantic postcondition before sending input. A label that
             # already exists must not count as proof that this click caused a transition.
             baseline_count = None
@@ -400,7 +586,7 @@ class VisualNavigationAdapter(NexusComponent, VisualNavigationPort):
                         }
                     logger.debug("UIA baseline unavailable; using visual postcondition: %s", exc)
 
-            center = self._gui().center(match)
+            # center já vem do frame validado pelo gate de observação.
             # Publish the detected target so the click-through Jarvis reticle glides there.
             # This is visual feedback only; the actual input path remains separate.
             try:
@@ -498,9 +684,34 @@ class VisualNavigationAdapter(NexusComponent, VisualNavigationPort):
                         else f"A pós-condição '{expected_name or verify_id}' não foi confirmada após a ação."
                     ) + " Receita interrompida.",
                     "completed_steps": completed,
+                    "observation": {
+                        "before": _ref_dict(observation_before),
+                        "after": _ref_dict(self._try_frame_ref(
+                            f"recipe-step-{index}-after",
+                            {"template_id": template_id})[0]),
+                        "reobserved": reobserved,
+                        "degraded": observation_degraded,
+                    },
                     **self._save_observation(self._capture()),
                 }
-            completed.append({"step": index, "template_id": template_id, "verified_by": expected_name or verify_id, "strategy": action_strategy, "physical_fallback_used": physical_fallback_used})
+            # Frame depois com hash: evidência do estado pós-ação. Se a
+            # captura falhar agora, registra a degradação sem invalidar
+            # a pós-condição já verificada.
+            observation_after, after_degraded = self._try_frame_ref(
+                f"recipe-step-{index}-after", {"template_id": template_id}
+            )
+            completed.append({
+                "step": index, "template_id": template_id,
+                "verified_by": expected_name or verify_id,
+                "strategy": action_strategy,
+                "physical_fallback_used": physical_fallback_used,
+                "observation": {
+                    "before": _ref_dict(observation_before),
+                    "after": _ref_dict(observation_after),
+                    "reobserved": reobserved,
+                    "degraded": observation_degraded or after_degraded,
+                },
+            })
 
         return {
             "success": True,
