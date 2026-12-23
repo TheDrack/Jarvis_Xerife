@@ -330,3 +330,24 @@ def test_pipeline_passes_runtime_inputs_and_component_config(pipeline_dir):
     assert execution_context["osint"]["seed_ip"] == "203.0.113.8"
     assert execution_context["component_config"]["layers"] == ["L1", "L2", "L3"]
     assert result["findings"] == []
+
+
+def test_pipeline_success_is_marked_unverified_without_assessor(pipeline_dir):
+    """Executor != assessor: status segue success, veredito é unverified."""
+    component = MagicMock()
+    component.__is_cloud_mock__ = False
+    # Componente tentando forjar o próprio veredito é sobrescrito.
+    component.execute.return_value = {
+        "assessment": {"status": "verified", "basis": "distinct_assessor"}
+    }
+    with patch("app.runtime.pipeline_runner.nexus") as mock_nexus:
+        mock_nexus.resolve.return_value = component
+        original_dir = os.getcwd()
+        try:
+            os.chdir(pipeline_dir)
+            result = run_pipeline("test_pipeline")
+        finally:
+            os.chdir(original_dir)
+    assert result["status"] == "success"
+    assert result["assessment"]["status"] == "unverified"
+    assert result["assessment"]["basis"] == "self_declaration"
