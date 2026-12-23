@@ -220,3 +220,55 @@ def test_projector_tools_take_token_from_env_only(monkeypatch):
     assert agent.token == "token-de-teste"
     source = _read(PROJECTOR / "tools/projector_agent.py")
     assert "JARVIS_PROJECTOR_TOKEN" in source
+
+
+@pytest.mark.skipif(
+    shutil.which("javac") is None or shutil.which("java") is None,
+    reason="JDK ausente neste ambiente; CI ubuntu-latest tem javac",
+)
+def test_launcher_digest_approval_pure_jvm_logic(tmp_path):
+    """Aprovação por digest do pareamento: lógica real, não mock.
+
+    Digest igual aceita, digest diferente/expirado/consumido recusa, e
+    o vetor canônico confere com a primitiva Python do repositório.
+    """
+    sources = [
+        str(LAUNCHER_PKG / "DigestApproval.java"),
+        str(LAUNCHER / "tests" / "DigestApprovalTest.java"),
+    ]
+    compile_run = subprocess.run(
+        ["javac", "-encoding", "UTF-8", "-d", str(tmp_path), *sources],
+        capture_output=True, text=True, timeout=180,
+    )
+    assert compile_run.returncode == 0, compile_run.stderr
+    run = subprocess.run(
+        ["java", "-cp", str(tmp_path),
+         "com.thedrackjesus.jarvislauncher.DigestApprovalTest"],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert run.returncode == 0, f"{run.stdout}\n{run.stderr}"
+    assert "DigestApprovalTest OK" in run.stdout
+
+
+def test_paired_ai_sensitive_scopes_require_digest_approval():
+    """Escopo sensível de IA pareada exige aprovação por digest.
+
+    capture/power só são concedidos no pareamento (nunca default),
+    shell/admin nunca entram, e a verificação consome a aprovação uma
+    única vez ligada ao digest exato dos argumentos.
+    """
+    access = _read(LAUNCHER_PKG / "AgentAccess.java")
+    assert 'Arrays.asList("status","navigate","open","message")' in access
+    assert '"capture","power"' in access  # concedidos, fora do default
+    assert '"shell"' not in access and '"admin"' not in access.split(
+        "sanitize", 1
+    )[1].split("}", 1)[0]
+    assert "issueDigestApproval" in access
+    assert "verifyAndConsumeDigestApproval" in access
+    assert "token_hash" in access  # token da IA só como hash
+    digest = _read(LAUNCHER_PKG / "DigestApproval.java")
+    assert 'isSensitiveScope' in digest
+    assert '"capture".equals(scope)' in digest
+    assert '"power".equals(scope)' in digest
+    assert "approval_digest_mismatch" in digest
+    assert "approval_expired" in digest

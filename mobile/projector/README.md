@@ -66,6 +66,27 @@ cd remote   && ./build.sh   # roda os testes JVM e gera jarvis-laser-hid.apk
   (`LanServer` não referencia `observationRef`; contrato em
   `tests/projector/`).
 - Projetor é nó não confiável: só LAN, sem credenciais de conta.
+- Pareamento de outras IAs (`AgentAccess.java`): código de 6 dígitos
+  por 5 min, token por IA guardado só como hash, escopos default
+  `status/navigate/open/message`; `capture/power` só quando concedidos
+  no pareamento; `shell/admin` nunca. Chamada de IA pareada com escopo
+  sensível (`capture/power`) exige aprovação de uso único ligada ao
+  digest exato de ação+argumentos (`DigestApproval.java`, mesmo JSON
+  canônico de `app/domain/orchestration/action_controls.py`): o dono
+  emite via `POST /pair/approve` (só token do dono) com
+  `{client_id, action, arguments, ttl_seconds<=300}` e a IA apresenta
+  `approval_id` (corpo do `/cmd` ou header `X-Jarvis-Approval`) com os
+  argumentos idênticos. Mudou argumento, expirou ou reusou: 403
+  `digest_approval_required:<motivo>`. Para rotas de captura a ação é
+  `"GET /capture.jpg"` (método+path) e os argumentos são
+  `{method, path}`. Token do dono e Remote do celular
+  (navigate/open/status/message) não precisam de aprovação.
+- Snapshot defasado: este `launcher/` é a base 4.53; o pareamento
+  (4.68+) e o gate por digest (4.73) vivem na fonte atual fora do
+  snapshot, e `AgentAccess/PendingPairSession/DigestApproval` foram
+  trazidos para cá para o CI guardar a lógica. A sincronização completa
+  do Launcher atual para o snapshot é trabalho separado — até lá, o
+  `LanServer` deste snapshot ainda não chama `AgentAccess`.
 
 ## Testes
 
