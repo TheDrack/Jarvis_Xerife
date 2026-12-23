@@ -110,6 +110,25 @@ recipient inclui mensagens broadcast (`recipient_agent IS NULL`).
   visíveis só ao owner que as criou.
 - **`evidence` é referência, não verificação:** o ledger guarda os
   links informados; não confere se o arquivo, commit ou teste existe.
+- **Assessor explícito (quem executa não declara o próprio sucesso):**
+  um `RESULT` é uma conclusão do remetente. Ao publicar,
+  `AgentMessageService` carimba `evidence.assessment` calculado por
+  `assess_completion` (`app/domain/orchestration/action_controls.py`),
+  sobrescrevendo qualquer `assessment` enviado pelo remetente.
+  Convenção: `evidence.assessor` nomeia quem avaliou (precisa ser
+  diferente do remetente), `evidence.evidence_refs` lista referências
+  e as chaves `pr`/`commit`/`ci`/`health`/`read_back`/`receipt`/
+  `test_run` contam como evidência de outro caminho (`receipt` no
+  formato `<agente>:<id>`, e recibo do próprio remetente não conta).
+  O assessor é declarado no payload, não autenticado nesta camada —
+  identidade continua sendo papel do router/auth (ADR-010); o carimbo
+  impede a auto-assinatura, não prova que o assessor nomeado avaliou.
+  Sem assessor
+  distinto nem evidência de outro caminho, o `RESULT` é publicado
+  marcado `unverified` (sem evidência alguma, `rejected`) em vez de
+  travar o fluxo; consumidor não deve tratar `unverified` como fato
+  provado. O carimbo classifica a referência; conferir se ela existe
+  e sustenta a conclusão continua sendo trabalho do assessor.
 
 ## 6. Alternativas consideradas
 

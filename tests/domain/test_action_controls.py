@@ -146,3 +146,70 @@ def test_arguments_digest_matches_projector_canonical_vector():
     assert arguments_digest("standby", {"action": "standby", "delay_s": 0}) == (
         "5f5b56867cb8b929fb805d4ec2faf74e1258aff3749951b1614baa6ff8331cdc"
     )
+from app.domain.orchestration.action_controls import (
+    AssessmentStatus,
+    assess_completion,
+)
+
+
+def test_self_declaration_without_evidence_is_rejected():
+    verdict = assess_completion("muse", CompletionClaim("feito", []))
+    assert verdict.status is AssessmentStatus.REJECTED
+    assert not verdict.is_verified
+
+
+def test_self_declaration_with_own_word_only_is_unverified_not_blocked():
+    verdict = assess_completion(
+        "muse", CompletionClaim("feito", ["nota do proprio executor"])
+    )
+    assert verdict.status is AssessmentStatus.UNVERIFIED
+    assert verdict.basis == "self_declaration"
+
+
+def test_self_with_independent_evidence_is_verified():
+    for ref in ("ci:pytest-3-checks", "health:render-ok", "read-back:ledger-1",
+                "pr:952", "commit:abc123", "receipt:chatgpt:msg-1"):
+        verdict = assess_completion("muse", CompletionClaim("feito", [ref]))
+        assert verdict.status is AssessmentStatus.VERIFIED, ref
+        assert verdict.basis == "independent_evidence"
+
+
+def test_own_receipt_is_not_independent_evidence():
+    verdict = assess_completion(
+        "muse", CompletionClaim("feito", ["receipt:muse:msg-1"])
+    )
+    assert verdict.status is AssessmentStatus.UNVERIFIED
+
+
+def test_distinct_assessor_is_verified():
+    verdict = assess_completion(
+        "muse", CompletionClaim("feito", ["relatorio"]),
+        assessor_id="chatgpt",
+    )
+    assert verdict.status is AssessmentStatus.VERIFIED
+    assert verdict.basis == "distinct_assessor"
+
+
+def test_assessor_equal_to_executor_does_not_count():
+    verdict = assess_completion(
+        "muse", CompletionClaim("feito", ["relatorio"]),
+        assessor_id=" Muse ",
+    )
+    assert verdict.status is AssessmentStatus.UNVERIFIED
+
+
+def test_distinct_assessor_cannot_bless_empty_claim():
+    verdict = assess_completion(
+        "muse", CompletionClaim("feito", []), assessor_id="chatgpt"
+    )
+    assert verdict.status is AssessmentStatus.REJECTED
+
+
+def test_empty_executor_is_rejected_and_verdict_serializes():
+    verdict = assess_completion("  ", CompletionClaim("feito", ["ci:x"]))
+    assert verdict.status is AssessmentStatus.REJECTED
+    payload = assess_completion(
+        "muse", CompletionClaim("feito", ["ci:x"])
+    ).to_dict()
+    assert payload["status"] == "verified"
+    assert payload["executor"] == "muse"

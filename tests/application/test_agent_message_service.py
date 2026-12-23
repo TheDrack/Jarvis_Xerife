@@ -264,3 +264,72 @@ def test_list_with_since_returns_oldest_page_in_chronological_order():
     assert [message["message_id"] for message in messages] == [older["message_id"]]
     statement = str(connection.execute.call_args.args[0]).lower()
     assert "order by created_at asc, message_id asc" in statement
+
+
+def _published_evidence(service, connection, *args, **kwargs):
+    import json
+
+    service.publish_message(*args, **kwargs)
+    return json.loads(connection.execute.call_args.args[1]["evidence"])
+
+
+def test_result_without_evidence_is_marked_rejected_not_blocked():
+    service = _pg_service()
+    connection = _mocked_connection(service, first=MESSAGE_ROW)
+    evidence = _published_evidence(
+        service, connection, "muse", "RESULT", "Fiz tudo, confia.",
+        owner_id="owner-1",
+    )
+    assert evidence["assessment"]["status"] == "rejected"
+    assert evidence["assessment"]["executor"] == "muse"
+
+
+def test_result_with_independent_evidence_is_verified():
+    service = _pg_service()
+    connection = _mocked_connection(service, first=MESSAGE_ROW)
+    evidence = _published_evidence(
+        service, connection, "muse", "RESULT", "PR mesclada.",
+        evidence={"pr": 952, "ci": "3 checks verdes"},
+        owner_id="owner-1",
+    )
+    assert evidence["assessment"]["status"] == "verified"
+    assert evidence["assessment"]["basis"] == "independent_evidence"
+
+
+def test_result_with_distinct_assessor_is_verified():
+    service = _pg_service()
+    connection = _mocked_connection(service, first=MESSAGE_ROW)
+    evidence = _published_evidence(
+        service, connection, "muse", "RESULT", "Trabalho entregue.",
+        evidence={"assessor": "chatgpt", "evidence_refs": ["relatorio"]},
+        owner_id="owner-1",
+    )
+    assert evidence["assessment"]["status"] == "verified"
+    assert evidence["assessment"]["assessor"] == "chatgpt"
+
+
+def test_result_self_assessment_is_overwritten_never_trusted():
+    service = _pg_service()
+    connection = _mocked_connection(service, first=MESSAGE_ROW)
+    evidence = _published_evidence(
+        service, connection, "muse", "RESULT", "Sucesso garantido.",
+        evidence={
+            "assessor": "muse",
+            "evidence_refs": ["minha palavra"],
+            "assessment": {"status": "verified", "basis": "distinct_assessor"},
+        },
+        owner_id="owner-1",
+    )
+    assert evidence["assessment"]["status"] == "unverified"
+    assert evidence["assessment"]["basis"] == "self_declaration"
+
+
+def test_non_result_evidence_is_not_stamped():
+    service = _pg_service()
+    connection = _mocked_connection(service, first=MESSAGE_ROW)
+    evidence = _published_evidence(
+        service, connection, "muse", "PROPOSAL", "Proposta.",
+        evidence={"pr": 952},
+        owner_id="owner-1",
+    )
+    assert evidence == {"pr": 952}
