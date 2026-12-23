@@ -383,11 +383,25 @@ class TestSafetyGuardian:
         assert "high_risk_action_requires_approval" in reason
 
     def test_validate_action_allows_high_risk_with_approval(self, tmp_path):
-        """Ação de alto risco com aprovação explícita deve ser permitida."""
+        """Alto risco exige aprovação por digest dos argumentos exatos.
+
+        Booleano solto não aprova mais (ver
+        test_safety_guardian_digest_approval.py).
+        """
+        from app.domain.orchestration.action_controls import DigestApproval
+
         guardian = self._make_guardian(tmp_path)
+        arguments = {"path": "/tmp/x"}
+        approval = DigestApproval.issue(
+            "delete_file", arguments, ttl_seconds=300
+        ).to_dict()
         with patch("app.domain.services.safety_guardian._AUDIT_LOG_FILE", tmp_path / "audit.jsonl"):
             allowed, reason = guardian.validate_action(
-                "delete_file", action_context={"explicit_approval": True}
+                "delete_file",
+                action_context={
+                    "arguments": arguments,
+                    "digest_approval": approval,
+                },
             )
         assert allowed is True
 
