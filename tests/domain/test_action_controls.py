@@ -2,7 +2,6 @@
 """Testes dos controles determinísticos fora do modelo (NOCA-inspired)."""
 
 from app.domain.orchestration.action_controls import (
-    CallApproval,
     CompletionClaim,
     NextStep,
     ObservationRef,
@@ -26,13 +25,6 @@ def test_observation_binding_rejects_stale_frame():
     assert observation_still_valid(planned, same)
     assert not observation_still_valid(planned, changed)
     assert not observation_still_valid(planned, newer)
-
-
-def test_approval_covers_only_exact_call():
-    approval = CallApproval.for_call("open_app", {"package": "com.x"}, approved_by="comandante")
-    assert approval.covers("open_app", {"package": "com.x"})
-    assert not approval.covers("open_app", {"package": "com.y"})
-    assert not approval.covers("shell", {"package": "com.x"})
 
 
 def test_unknown_outcome_reconciles_never_retries():

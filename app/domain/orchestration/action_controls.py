@@ -2,13 +2,11 @@
 """Controles determinísticos fora do modelo (inspirado no NVIDIA NOCA).
 
 Funções puras, sem I/O: o modelo propõe, este código decide. Implementa de
-forma leve três dos cinco controles do NOCA que faltavam como primitiva
+forma leve controles do NOCA que faltavam como primitiva
 reutilizável no Jarvis:
 
 1. Ação ligada à observação (anti-TOCTOU): uma ação planejada sobre uma
    observação só é válida se a observação atual for a mesma (id + hash).
-2. Aprovação ligada à chamada exata: aprovação vale para o hash canônico
-   de (ferramenta, argumentos); qualquer mudança invalida.
 3. Reconciliação em vez de re-execução: resultado desconhecido (timeout
    após possível efeito) nunca autoriza retry cego; exige reconciliar.
 4. Conclusão por evidência: tarefa só fecha com evidência verificável
@@ -47,28 +45,6 @@ def observation_still_valid(planned: ObservationRef, current: ObservationRef) ->
     return planned.observation_id == current.observation_id and (
         planned.content_hash == current.content_hash
     )
-
-
-@dataclass(frozen=True)
-class CallApproval:
-    """Aprovação humana ligada à chamada exata (ferramenta + argumentos)."""
-
-    tool: str
-    call_hash: str
-    approved_by: str
-
-    @classmethod
-    def for_call(cls, tool: str, arguments: Mapping[str, Any], approved_by: str) -> "CallApproval":
-        return cls(
-            tool=tool,
-            call_hash=canonical_hash({"tool": tool, "arguments": dict(arguments)}),
-            approved_by=approved_by,
-        )
-
-    def covers(self, tool: str, arguments: Mapping[str, Any]) -> bool:
-        return self.tool == tool and self.call_hash == canonical_hash(
-            {"tool": tool, "arguments": dict(arguments)}
-        )
 
 
 class Outcome(Enum):
