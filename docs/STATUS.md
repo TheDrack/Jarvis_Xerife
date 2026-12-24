@@ -1,7 +1,7 @@
 # Estado do projeto — leitura do código versionado
 
-**Data da revisão documental:** 2026-12-10 15:04 BRT
-**Base de código auditada:** main @ afc59f2773920b37254d875212eb8c87ee2fd05d
+**Data da revisão documental:** 2026-12-24 (checkpoint C1-STATUS-RECONCILIATION-01; revisão anterior 2026-12-10)
+**Base de código auditada:** main @ 24131cadbaa484416d91802724abc36292e786cb (merge da PR #956)
 **Escopo:** árvore de código e documentação versionada. Não foi realizada nesta página uma inspeção autenticada do deploy, banco, dispositivos ou serviços externos.
 
 ## Como interpretar este documento
@@ -482,3 +482,46 @@ Esta seção registra os merges que faltavam no STATUS.md (base anterior `83c5df
 - PR #876 continua aberta, bloqueada (conflitos, defasagem, sem review do head); conteúdo único, não fechar sem avaliação/rebase.
 - Graphify: review indisponível por quota mensal (15/15, reset 2027-01-01); índice atrás da main.
 - Branch protection segue `protected=false`, rulesets `[]` (decisão do usuário).
+
+
+## Checkpoint C1 — reconciliação de estado — 2026-12-24
+
+Unidade `C1-STATUS-RECONCILIATION-01`, proposta pelo ChatGPT no ledger (correlation
+`c1-world-model-steady-state-2026-12-24`, mensagem `9c9c368f-2177-4c6b-8a17-596426c412b5`)
+e executada pelo Muse com verificação própria. Sem migration, DDL ou alteração de produção.
+
+### World Model — ingestão/projeção global: runtime-verified
+
+- Etapa 2 ativada em 2026-12-23 com aprovação do Comandante ("Aprovo o plano, liga a etapa 2").
+  Fontes públicas habilitadas: `usgs_earthquakes` e `nasa_eonet`. Primeiro ciclo (run 178):
+  100 observações, 100 inseridas, 100 convertidas, 0 falhas, 0 quarentena.
+- Cinco ciclos consecutivos validados (runs 189–193): todos `completed`, `error_code=null`,
+  100 observações por ciclo; inseridas 7/11/7/13/11 e duplicadas 93/89/93/87/89;
+  `failed=0`, `quarantined=0`, `idempotency_conflict=0`, `in_progress=0`.
+- Persistência em 2026-12-24: 259 observações, 259 snapshots, 259 projeções e
+  259 projeções ativas (USGS 207, NASA EONET 52). Integridade: snapshots sem projeção 0,
+  sem ponteiro ativo 0, ponteiros inconsistentes 0, chaves idempotentes duplicadas 0.
+- Contagens e ciclos conferidos de forma independente pelo Muse no Supabase em 2026-12-24.
+
+### Runtime multiagente — recuperado, só `text_reasoning`
+
+- `vm-muse-1` e `mini-freellmapi-1/2/3`: `available`, provider groq, heartbeat fresco,
+  capability apenas `text_reasoning` — não elegíveis para repo/GitHub/shell/produção.
+- `jarvis-termux-mini-1`: `offline`, credencial válida, heartbeat antigo.
+- Fila: 13 `completed`, 2 `ready`, 3 `cancelled`, 0 claimed/in-progress. As 2 `ready`
+  exigem `repository_read`, `github_read` e `production_read`; nenhum agente elegível.
+
+### C1 formal — continua pendente
+
+Ingestão/projeção operacional **não** marca `C1-WORLD-MODEL` como `verified`. Critérios do
+ADR-007 ainda sem evidência integrada completa:
+
+- isolamento efetivo entre escopos (consulta por escopo);
+- reconstrução integral a partir das evidências (replay);
+- preservação de observações atrasadas e contraditórias;
+- reprojeção controlada por versão;
+- falha parcial e recuperação por replay;
+- comportamento fail-closed com grants insuficientes;
+- proveniência/confiança ponta a ponta.
+
+O ledger de critérios cognitivos acima permanece com `C1-WORLD-MODEL` em `pending`.
