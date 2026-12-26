@@ -39,6 +39,7 @@ from app.adapters.infrastructure.routers.mobile_push import create_mobile_push_r
 from app.adapters.infrastructure.routers.admin_recovery import create_admin_recovery_router
 from app.adapters.infrastructure.routers.thoughts import create_thoughts_router
 from app.adapters.infrastructure.routers.utility import create_utility_router
+from app.adapters.infrastructure.routers.voice_chat import create_voice_chat_router
 from app.application.services import AssistantService, ExtensionManager
 from app.application.services.device_service import DeviceService
 from app.core.config import settings
@@ -250,6 +251,9 @@ def create_api_server(
     app.include_router(create_evolution_router(db_adapter, get_current_user))
     app.include_router(create_bridge_router())
     app.include_router(create_mobile_sessions_router())
+    # Conversa de voz do agente: auth da sessão mobile, nasce desligado
+    # (JARVIS_VOICE_CHAT_ENABLED) — ver routers/voice_chat.py.
+    app.include_router(create_voice_chat_router())
     app.include_router(create_google_identity_router())
     app.include_router(create_mobile_push_router())
     app.include_router(create_admin_recovery_router())
