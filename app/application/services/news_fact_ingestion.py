@@ -11,8 +11,8 @@ Pipeline, deterministic only (the LLM extractor/proposer is slice 6):
 1. Each briefing item becomes an immutable raw observation with a
    content hash. Replaying the same item is a duplicate, not a new fact.
 2. A publisher seen for the first time registers itself dynamically.
-   Its class is inferred from deterministic domain signals only, and
-   its reliability comes from the B1 class policy of slice 1: an
+   Class inference uses deterministic domain signals only, and
+   its reliability comes from the B1 policy of slice 1: an
    unknown source is born at 0.20 in confidence quarantine -- it enters
    as evidence and sustains nothing.
 3. Deterministic extraction: a small versioned gazetteer (countries,
