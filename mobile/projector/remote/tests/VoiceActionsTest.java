@@ -33,11 +33,8 @@ public final class VoiceActionsTest {
                         + "\"state\":\"listening\","
                         + "\"source\":\"remote\",\"ttl_ms\":20000}"),
                 "voice_state payload");
-        check(VoiceActions.voiceSpeakPayload("boa noite").equals(
-                "{\"action\":\"voice_speak\",\"text\":\"boa noite\","
-                        + "\"source\":\"remote\"}"),
-                "voice_speak payload");
-        check(VoiceActions.voiceSpeakPayload("diga \"oi\"\n")
+        check(VoiceActions.voiceCommandPayload(
+                "diga \"oi\"\n")
                 .contains("diga \\\"oi\\\"\\n"),
                 "payload escapes quotes/newline");
 
@@ -80,7 +77,7 @@ public final class VoiceActionsTest {
                 "mute only via voice_command");
         check(VoiceActions.existingActionPayload(p("diga oi"),
                 null, null) == null,
-                "speak uses voice_speak, not a LAN key");
+                "speak is spoken by VoiceService, not a LAN key");
         check(VoiceActions.existingActionPayload(p("volume"),
                 null, null) == null,
                 "ambiguous has no action");

@@ -52,9 +52,15 @@ final class LanServer {
     private static final long STARTED_TS = System.currentTimeMillis();
     private static final int MAX_MESSAGE = 280;
     private static final int RATE_LIMIT_PER_MIN = 60;
-    // Voz (v4.74): teto proprio alem do rate limit HTTP geral, para
-    // uma IA pareada nao transformar o projetor num alto-falante em loop.
+    // Voz (v4.74/v4.75): teto proprio alem do rate limit HTTP geral,
+    // para uma IA pareada nao transformar o projetor num
+    // alto-falante em loop. Audio postado direto tem teto proprio
+    // (mesma taxa, contador separado: voice_speak + o WAV da mesma
+    // utterance nao contam dobrado um contra o outro).
     private static final VoiceGuard.RateLimiter VOICE_SPEAK_LIMITER =
+            new VoiceGuard.RateLimiter(VoiceGuard.SPEAK_PER_MIN,
+                    VoiceGuard.RATE_WINDOW_MS);
+    private static final VoiceGuard.RateLimiter VOICE_AUDIO_LIMITER =
             new VoiceGuard.RateLimiter(VoiceGuard.SPEAK_PER_MIN,
                     VoiceGuard.RATE_WINDOW_MS);
     private static final VoiceGuard.RateLimiter VOICE_COMMAND_LIMITER =
@@ -521,7 +527,17 @@ final class LanServer {
             String path = parts[1];
             boolean laserMove = "POST".equals(method)
                     && "/laser/move".equals(path.split("\\?")[0]);
-            if (!laserMove && rateLimited(hits, ip, RATE_LIMIT_PER_MIN)) {
+            // Voz v4.75: presenca e poll da fila sao o heartbeat do
+            // Remote (baratos, autenticados, escopo message); o teto
+            // HTTP geral de 60/min mataria o polling. Fala/audio
+            // seguem com teto proprio + o geral.
+            String barePath = path.split("\\?")[0];
+            boolean voicePoll = ("POST".equals(method)
+                    && "/voice/presence".equals(barePath))
+                    || ("GET".equals(method)
+                            && "/voice/queue".equals(barePath));
+            if (!laserMove && !voicePoll
+                    && rateLimited(hits, ip, RATE_LIMIT_PER_MIN)) {
                 respond(socket, 429, error("rate_limited"));
                 return keep;
             }
@@ -548,7 +564,11 @@ final class LanServer {
             String body = "";
             String lenHeader = headers.get("content-length");
             boolean isUpload = "POST".equals(method) && "/upload".equals(path);
-            if (lenHeader != null && !isUpload) {
+            // WAV binario (ate 4 MiB) nao passa pelo corpo JSON de
+            // 8 KiB: lido depois da auth/escopo, como o /upload.
+            boolean isVoiceAudio = "POST".equals(method)
+                    && "/voice/audio".equals(path);
+            if (lenHeader != null && !isUpload && !isVoiceAudio) {
                 int len;
                 try {
                     len = Integer.parseInt(lenHeader);
@@ -891,6 +911,23 @@ final class LanServer {
                     o.put("output", r.output);
                     respond(socket, 200, o);
                 }
+            } else if ("POST".equals(method)
+                    && "/voice/presence".equals(path)) {
+                respond(socket, 200, voicePresence(body));
+            } else if ("GET".equals(method)
+                    && "/voice/queue".equals(path)) {
+                JSONObject queued = voiceQueuePoll();
+                if (queued == null) {
+                    respondNoContent(socket, VoiceSpeaker.stopSeq());
+                } else {
+                    respond(socket, 200, queued);
+                }
+            } else if ("POST".equals(method)
+                    && "/voice/done".equals(path)) {
+                respond(socket, 200, voiceDone(body));
+            } else if ("POST".equals(method)
+                    && "/voice/audio".equals(path)) {
+                voiceAudio(socket, in, headers, lenHeader);
             } else if ("POST".equals(method) && "/cmd".equals(path)) {
                 respond(socket, 200, command(body, owner, scopes));
             } else {
@@ -1106,14 +1143,16 @@ final class LanServer {
             String k = ytKeys.next();
             o.put(k, ytAuto.opt(k));
         }
-        // Voz (v4.74): estado compartilhado do agente + TTS.
-        // Nao inicializa o motor: so reporta.
+        // Voz (v4.75): estado do agente + presenca/rota/fila da
+        // fala sintetizada no Remote (sem TTS local no HY320).
         long voiceNow = System.currentTimeMillis();
         o.put("agent_state",
                 VoiceSpeaker.STATES.current(voiceNow).wire);
         o.put("agent_state_since_ms", VoiceSpeaker.STATES.sinceMs());
         o.put("agent_state_reason", VoiceSpeaker.STATES.reason());
-        o.put("voice_tts", VoiceSpeaker.statusJson(appContext));
+        JSONObject voiceStatus = VoiceSpeaker.statusJson(appContext);
+        o.put("voice", voiceStatus);
+        o.put("voice_tts", voiceStatus);
         o.put("ime_active", JarvisIme.isActive());
         o.put("can_install", Tools.canInstall(appContext));
         o.put("version", versionCode());
@@ -2048,22 +2087,43 @@ final class LanServer {
 
 
 
-    // ---- Voz (v4.74): fala TTS + comandos instantaneos locais ----
+    // ---- Voz (v4.74 comandos; v4.75 fala sintetizada no Remote) ----
     //
-    // Contrato LAN (POST /cmd, autenticado como as demais acoes):
-    //   voice_speak   {text, source?, interrupt?}        escopo message
-    //   voice_stop    {}                                 escopo message
-    //   voice_status  {}                                 escopo status
-    //   voice_state   {state, source?, ttl_ms?}          escopo message
-    //   voice_command {text, source?, playlist_url?,
-    //                  speak_reply?}                     escopo navigate
+    // O HY320 nao tem motor TTS: quem sintetiza e o Remote.
+    // Roteamento EXCLUSIVO (decisao corrigida do Comandante,
+    // 26/12/2026): um aparelho por vez, nunca os dois. Celular
+    // disponivel p/ falar (tela aberta) = so ele; tela fechada, o
+    // projetor reproduz o audio sintetizado.
+    //
+    // Contrato LAN (autenticado; dono ou escopo indicado):
+    //   POST /cmd voice_speak {text, source?, interrupt?}  message
+    //        -> enfileira p/ o Remote sintetizar e declara route
+    //           (phone|projector); sem presenca fresca: erro honesto
+    //           no_remote/tts_unavailable, route none.
+    //   POST /cmd voice_stop {}                            message
+    //        -> para a reproducao no projetor E limpa as filas.
+    //   POST /cmd voice_status {}                          status
+    //   POST /cmd voice_state {state, source?, ttl_ms?}    message
+    //   POST /cmd voice_command {text, source?, playlist_url?,
+    //                  speak_reply?}                       navigate
     //        + escopo do comando (open: home/open_app/musicas_boas;
     //          message: stop_speaking; navigate: os demais)
+    //   POST /voice/presence {screen_on, foreground, tts_ready,
+    //                         remote_version}              message
+    //   GET  /voice/queue -> {utterance_id, text, route_hint,
+    //                         source} ou 204               message
+    //   POST /voice/audio  so na rota projector: corpo WAV PCM16
+    //        mono 16-48 kHz (<=4 MiB, Content-Length obrigatorio,
+    //        sem chunked), headers X-Jarvis-Utterance-Id,
+    //        X-Jarvis-Route (projector), X-Jarvis-Play-Delay-Ms
+    //        (0-3000, compat; sem sincronia, uso normal e 0) message
+    //        -> {ok, utterance_id, queued, route, delay_ms}
+    //   POST /voice/done {utterance_id, route, ok, error?} message
     // Dono (token permanente) e Remote (escopo remote, que implica
     // navigate/open/message/status) passam em tudo. IA pareada so
     // fala com escopo message; shell/admin continuam negados.
     // Estados do agente: idle|listening|thinking|executing|speaking
-    // (AgentState.java; o Remote espelha os mesmos nomes/transicoes).
+    // (AgentState.java; speaking e dono da reproducao no projetor).
 
     private JSONObject voiceAction(String action, JSONObject req,
             boolean owner, java.util.Set<String> scopes) throws Exception {
@@ -2071,7 +2131,7 @@ final class LanServer {
             JSONObject o = new JSONObject();
             o.put("ok", true);
             putAgentState(o);
-            o.put("voice_tts", VoiceSpeaker.statusJson(appContext));
+            putVoiceStatus(o);
             return o;
         }
         if ("voice_stop".equals(action)) {
@@ -2079,6 +2139,7 @@ final class LanServer {
             JSONObject o = new JSONObject();
             o.put("ok", true);
             putAgentState(o);
+            putVoiceStatus(o);
             return o;
         }
         if ("voice_state".equals(action)) {
@@ -2111,6 +2172,27 @@ final class LanServer {
         o.put("agent_state_reason", VoiceSpeaker.STATES.reason());
     }
 
+    /**
+     * Presenca, rota da ultima fala, fila e speaking no nivel de
+     * cima (alem do objeto voice/voice_tts completo): quem chama
+     * nao precisa cavar o JSON p/ saber se ha Remote e p/ onde a
+     * fala vai. voice_tts fica por compatibilidade de nome.
+     */
+    private void putVoiceStatus(JSONObject o) throws Exception {
+        JSONObject voice = VoiceSpeaker.statusJson(appContext);
+        o.put("voice", voice);
+        o.put("voice_tts", voice);
+        o.put("presence", voice.optJSONObject("presence"));
+        o.put("last_route", voice.optString("last_route", "none"));
+        o.put("route_if_speak_now",
+                voice.optString("route_if_speak_now", "none"));
+        o.put("queue_depth", voice.optInt("queue_depth", 0));
+        o.put("speaking", voice.optBoolean("speaking", false));
+        o.put("speaking_route",
+                voice.optString("speaking_route", "none"));
+        o.put("stop_seq", voice.optLong("stop_seq", 0L));
+    }
+
     private JSONObject voiceSpeak(String cleanText, String source,
             boolean interrupt) throws Exception {
         JSONObject o = new JSONObject();
@@ -2118,8 +2200,9 @@ final class LanServer {
             o.put("ok", false);
             o.put("error", "rate_limited");
             o.put("limit_per_min", VoiceGuard.SPEAK_PER_MIN);
+            o.put("route", VoiceRoute.ROUTE_NONE);
             putAgentState(o);
-            o.put("voice_tts", VoiceSpeaker.statusJson(appContext));
+            putVoiceStatus(o);
             return o;
         }
         VoiceSpeaker.SpeakResult r = VoiceSpeaker.speak(
@@ -2127,19 +2210,188 @@ final class LanServer {
         o.put("ok", r.ok);
         o.put("status", r.status);
         o.put("utterance_id", r.utteranceId);
-        o.put("queue_depth", r.queueDepth);
+        o.put("route", r.route);
+        o.put("route_hint", r.route);
         o.put("source", source);
         if (!r.ok) o.put("error", r.error);
         putAgentState(o);
-        o.put("voice_tts", VoiceSpeaker.statusJson(appContext));
+        putVoiceStatus(o);
+        // queue_depth da resposta e o da fila apos esta fala.
+        o.put("queue_depth", r.queueDepth);
+        return o;
+    }
+
+    // ---- rotas /voice/* (v4.75, escopo message) ----
+
+    private JSONObject voicePresence(String body) throws Exception {
+        JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
+        VoiceSpeaker.updatePresence(appContext,
+                req.optBoolean("screen_on", false),
+                req.optBoolean("foreground", false),
+                req.optBoolean("tts_ready", false),
+                req.optString("remote_version", ""));
+        JSONObject o = new JSONObject();
+        o.put("ok", true);
+        putAgentState(o);
+        putVoiceStatus(o);
+        return o;
+    }
+
+    /** null = nenhuma utterance pendente (204 no chamador). */
+    private JSONObject voiceQueuePoll() throws Exception {
+        VoiceRoute.SynthQueue.Entry entry =
+                VoiceSpeaker.pollSynthQueue();
+        if (entry == null) return null;
+        JSONObject o = new JSONObject();
+        o.put("ok", true);
+        o.put("utterance_id", entry.id);
+        o.put("text", entry.text);
+        o.put("route_hint", entry.routeHint);
+        o.put("source", entry.source);
+        o.put("queued_at_ms", entry.createdMs);
+        o.put("deliveries", entry.deliveries);
+        o.put("stop_seq", VoiceSpeaker.stopSeq());
+        return o;
+    }
+
+    private JSONObject voiceDone(String body) throws Exception {
+        JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
+        String id = VoiceRoute.sanitizeUtteranceId(
+                req.optString("utterance_id", null));
+        JSONObject o = new JSONObject();
+        if (id == null) {
+            o.put("ok", false);
+            o.put("error", "utterance_id_invalid");
+            return o;
+        }
+        String route = req.optString("route", VoiceRoute.ROUTE_NONE);
+        if (!VoiceRoute.isDoneRoute(route)) {
+            o.put("ok", false);
+            o.put("error", "route_invalid");
+            return o;
+        }
+        boolean known = VoiceSpeaker.synthDone(appContext, id, route,
+                req.optBoolean("ok", true),
+                req.optString("error", null));
+        // Id desconhecido (expirou/parado) nao e erro do Remote:
+        // ack idempotente com known=false, sem loop de retry.
+        o.put("ok", true);
+        o.put("known", known);
+        o.put("utterance_id", id);
+        o.put("route", route);
+        putVoiceStatus(o);
         return o;
     }
 
     /**
+     * WAV sintetizado pelo Remote. Corpo binario lido aqui, depois
+     * da auth/escopo: Content-Length obrigatorio (sem chunked),
+     * teto de 4 MiB rejeitado sem truncar e sem ler o corpo.
+     */
+    private void voiceAudio(Socket socket, InputStream in,
+            Map<String, String> headers, String lenHeader)
+            throws Exception {
+        String id = VoiceRoute.sanitizeUtteranceId(
+                headers.get("x-jarvis-utterance-id"));
+        String route = headers.get("x-jarvis-route");
+        if (route == null || route.trim().isEmpty()) {
+            route = VoiceRoute.ROUTE_PROJECTOR;
+        } else {
+            route = route.trim().toLowerCase(java.util.Locale.ROOT);
+        }
+        int delayMs = VoiceRoute.parsePlayDelayMs(
+                headers.get("x-jarvis-play-delay-ms"));
+        JSONObject o = new JSONObject();
+        o.put("utterance_id", id == null ? "" : id);
+        o.put("queued", false);
+        o.put("route", route);
+        o.put("delay_ms", Math.max(0, delayMs));
+        if (id == null) {
+            o.put("ok", false);
+            o.put("error", "utterance_id_invalid");
+            respond(socket, 400, o);
+            return;
+        }
+        if (!VoiceRoute.isAudioRoute(route)) {
+            o.put("ok", false);
+            o.put("error", "route_invalid");
+            respond(socket, 400, o);
+            return;
+        }
+        if (delayMs < 0) {
+            o.put("ok", false);
+            o.put("error", "play_delay_invalid");
+            respond(socket, 400, o);
+            return;
+        }
+        if (lenHeader == null) {
+            o.put("ok", false);
+            o.put("error", "content_length_required");
+            respond(socket, 411, o);
+            return;
+        }
+        long len;
+        try {
+            len = Long.parseLong(lenHeader.trim());
+        } catch (NumberFormatException e) {
+            o.put("ok", false);
+            o.put("error", "bad_content_length");
+            respond(socket, 400, o);
+            return;
+        }
+        if (len <= 0) {
+            o.put("ok", false);
+            o.put("error", "audio_empty");
+            respond(socket, 400, o);
+            return;
+        }
+        if (len > VoiceRoute.MAX_AUDIO_BYTES) {
+            o.put("ok", false);
+            o.put("error", "audio_too_large");
+            o.put("max_bytes", VoiceRoute.MAX_AUDIO_BYTES);
+            respond(socket, 413, o);
+            return;
+        }
+        if (!VOICE_AUDIO_LIMITER.tryAcquire(
+                System.currentTimeMillis())) {
+            o.put("ok", false);
+            o.put("error", "rate_limited");
+            o.put("limit_per_min", VoiceGuard.SPEAK_PER_MIN);
+            respond(socket, 429, o);
+            return;
+        }
+        byte[] wavBytes = new byte[(int) len];
+        if (!readFully(in, wavBytes, (int) len)) {
+            o.put("ok", false);
+            o.put("error", "audio_truncated_body");
+            respond(socket, 400, o);
+            return;
+        }
+        VoiceRoute.WavResult parsed = VoiceRoute.parseWav(wavBytes);
+        if (parsed.wav == null) {
+            o.put("ok", false);
+            o.put("error", parsed.error);
+            respond(socket, 400, o);
+            return;
+        }
+        VoiceSpeaker.AudioResult r = VoiceSpeaker.enqueueAudio(
+                appContext, id, wavBytes, parsed.wav, delayMs, route);
+        o.put("ok", r.ok);
+        o.put("queued", r.queued);
+        o.put("duplicate", r.duplicate);
+        o.put("queue_depth", r.queueDepth);
+        o.put("sample_rate", parsed.wav.sampleRate);
+        o.put("duration_ms", parsed.wav.durationMs);
+        if (!r.ok) o.put("error", r.error);
+        respond(socket, r.ok ? 200 : 409, o);
+    }
+
+    /**
      * Remote marca listening/thinking no projetor para o status
-     * contar a historia inteira. speaking e dono do TTS (nao aceita
-     * marcacao manual, para o estado nunca mentir) e todo estado
-     * transitorio expira sozinho (ttl_ms, padrao 30s, teto 120s).
+     * contar a historia inteira. speaking e dono da reproducao no
+     * projetor (nao aceita marcacao manual, para o estado nunca
+     * mentir) e todo estado transitorio expira sozinho (ttl_ms,
+     * padrao 30s, teto 120s).
      */
     private JSONObject voiceState(JSONObject req) throws Exception {
         JSONObject o = new JSONObject();
@@ -2246,10 +2498,10 @@ final class LanServer {
             }
         }
 
-        // Barge-in: comando novo cala a fala atual antes de executar
-        // (speaking -> idle -> executing; speaking -> executing nao
-        // e transicao valida do contrato).
-        if (VoiceSpeaker.isSpeaking()
+        // Barge-in: comando novo cala a fala atual E a enfileirada
+        // antes de executar (speaking -> idle -> executing;
+        // speaking -> executing nao e transicao valida do contrato).
+        if ((VoiceSpeaker.isSpeaking() || VoiceSpeaker.queueDepth() > 0)
                 && parsed.kind != VoiceCommand.Kind.STOP_SPEAKING) {
             VoiceSpeaker.stop(appContext);
         }
@@ -2274,8 +2526,9 @@ final class LanServer {
                 + " executed=" + o.optBoolean("executed")
                 + " source=" + source);
 
-        // Confirmacao falada pelo projetor so se o Remote pedir
-        // (padrao: o Remote fala o reply_text, sem fala dobrada).
+        // Confirmacao falada so se o Remote pedir (padrao: ele
+        // mesmo fala o reply_text). Rota exclusiva pela presenca:
+        // tela aberta = celular, fechada = projetor.
         String reply = o.optString("reply_text", "");
         if (req.optBoolean("speak_reply", false) && !reply.isEmpty()) {
             VoiceGuard.TextResult replyText = VoiceGuard.validate(
@@ -2286,6 +2539,8 @@ final class LanServer {
                 o.put("spoken_reply", spoken.optBoolean("ok"));
                 o.put("spoken_reply_utterance_id",
                         spoken.optString("utterance_id", ""));
+                o.put("spoken_reply_route",
+                        spoken.optString("route", "none"));
                 if (!spoken.optBoolean("ok")) {
                     o.put("spoken_reply_error",
                             spoken.optString("error", ""));
@@ -3473,6 +3728,8 @@ final class LanServer {
         byte[] payload = json.toString().getBytes(StandardCharsets.UTF_8);
         String reason = status == 200 ? "OK" : status == 400 ? "Bad Request"
                 : status == 401 ? "Unauthorized" : status == 404 ? "Not Found"
+                : status == 409 ? "Conflict"
+                : status == 411 ? "Length Required"
                 : status == 413 ? "Payload Too Large" : status == 429 ? "Too Many Requests"
                 : status == 431 ? "Request Header Fields Too Large" : "Error";
         ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -3486,6 +3743,21 @@ final class LanServer {
         out.write(payload);
         OutputStream os = socket.getOutputStream();
         os.write(out.toByteArray());
+        os.flush();
+    }
+
+    /**
+     * 204 sem corpo (GET /voice/queue com fila vazia). O stop_seq
+     * vai no header: e assim que o Remote, falando na rota phone e
+     * pollando a fila, percebe um voice_stop e cala o celular.
+     */
+    private void respondNoContent(Socket socket, long stopSeq)
+            throws Exception {
+        OutputStream os = socket.getOutputStream();
+        os.write(("HTTP/1.1 204 No Content\r\n"
+                + "X-Jarvis-Stop-Seq: " + stopSeq + "\r\n"
+                + "Content-Length: 0\r\nConnection: close\r\n\r\n")
+                .getBytes(StandardCharsets.UTF_8));
         os.flush();
     }
 

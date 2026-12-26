@@ -42,11 +42,8 @@
         <package android:name="org.galexander.sshd" />
         <package android:name="com.carriez.flutter_hbb" />
         <package android:name="com.termux" />
-        <!-- Voz (v4.74): sem isto o Android 11 esconde o motor TTS
-             do sistema e o TextToSpeech nao inicializa. -->
-        <intent>
-            <action android:name="android.intent.action.TTS_SERVICE" />
-        </intent>
+        <!-- Voz (v4.75): sem TTS local (HY320 nao tem motor); quem
+             sintetiza e o Remote, o projetor reproduz o WAV. -->
         <intent>
             <action android:name="android.settings.SETTINGS" />
         </intent>
