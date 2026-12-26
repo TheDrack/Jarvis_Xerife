@@ -197,16 +197,23 @@ public class MainActivity extends Activity implements SensorEventListener {
     private boolean updateBusy;
     // v5.3 voice slice (Remote half): mic button beside the
     // keyboard bar, system STT on tap only, deterministic pt-BR
-    // parser, voice_command/voice_speak on the projector with
-    // existing-LAN and local-TTS fallbacks. voiceInput stays null
-    // until the first mic tap: opening the app touches no
-    // microphone, Bluetooth or sensor for voice.
+    // parser, voice_command on the projector with existing-LAN
+    // fallback. v5.4: speech output is VoiceService's exclusive
+    // phone|projector route (HY320 has no TTS; the phone
+    // synthesizes, speaks only on itself when available --
+    // screen open, Remote foreground -- and only on the
+    // projector otherwise). voiceInput stays null until the
+    // first mic tap: opening the app touches no microphone,
+    // Bluetooth or sensor for voice, and the voice service only
+    // starts on voice use or after an update.
     private Button voiceButton;
     private TextView voiceChip;
     private VoiceState.State voiceState = VoiceState.State.IDLE;
     private VoiceInput voiceInput;
     private String voiceLastHeard = "";
     private String voiceLastReply = "";
+    private String voiceChipText = "";
+    private String voiceRouteLabel = "";
     private int voiceGeneration;
 
     private SensorManager sensorManager;
@@ -277,6 +284,10 @@ public class MainActivity extends Activity implements SensorEventListener {
             @Override public void run() { autoConnectHid(); }
         }, 350);
         registerInstallReceiver();
+        // v5.4: revive voice after an update only if it was
+        // enabled before; a cold open never starts it.
+        VoiceService.startAfterUpdateIfEnabled(this);
+        VoiceService.setUiListener(voiceUiListener);
         handler.postDelayed(new Runnable() {
             @Override public void run() { checkRemoteUpdate(false); }
         }, 1200);
@@ -572,6 +583,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     @Override
     protected void onResume() {
         super.onResume();
+        VoiceService.noteForeground(true);
         if (bluetoothStartedByUser) registerBondReceiver();
         startSensorByUser(); // v4.8: base do laser pronta ao segurar
         // Returning to the remote re-asserts the HID connection; the
@@ -718,16 +730,16 @@ public class MainActivity extends Activity implements SensorEventListener {
     @Override
     protected void onPause() {
         stopQrScan();
-        // v5.3: leaving the remote stops listening/local speech;
-        // a command already sent keeps its own confirmation path.
+        VoiceService.noteForeground(false);
+        // v5.4: leaving the remote stops listening only. Speech
+        // belongs to VoiceService and keeps its exclusive route
+        // (next utterance re-decides: background/screen closed
+        // speaks on the projector), so SPEAKING is not reset.
         if (voiceInput != null) {
             voiceInput.cancelListening();
-            voiceInput.stopSpeaking();
         }
         handler.removeCallbacks(voiceWatchdog);
-        handler.removeCallbacks(voiceSpeechEstimateDone);
-        if (voiceState == VoiceState.State.LISTENING
-                || voiceState == VoiceState.State.SPEAKING) {
+        if (voiceState == VoiceState.State.LISTENING) {
             voiceGeneration++;
             voiceTransition(VoiceState.Event.RESET);
         }
@@ -748,6 +760,8 @@ public class MainActivity extends Activity implements SensorEventListener {
             voiceInput.shutdown();
             voiceInput = null;
         }
+        VoiceService.setUiListener(null);
+        VoiceService.noteForeground(false);
         handler.removeCallbacksAndMessages(fallbackToken);
         if (bridgeTouched) {
             try { HidMouseBridge.setListener(null); } catch (Throwable ignored) {}
@@ -1014,6 +1028,9 @@ public class MainActivity extends Activity implements SensorEventListener {
                 }
             } else if (status == PackageInstaller.STATUS_SUCCESS) {
                 toast("Remote atualizado");
+                if (VoiceService.isEnabled(MainActivity.this)) {
+                    VoiceService.startByUser(MainActivity.this);
+                }
                 if (updateBanner != null) {
                     updateBanner.setVisibility(View.GONE);
                 }
@@ -1356,11 +1373,15 @@ public class MainActivity extends Activity implements SensorEventListener {
         voiceButton.setText(text);
         voiceButton.setTextColor(voiceState.colorArgb);
         voiceButton.setContentDescription(
-                "Comando de voz: " + voiceState.label);
+                "Comando de voz: " + voiceState.label
+                        + (voiceState == VoiceState.State.SPEAKING
+                                && !voiceRouteLabel.isEmpty()
+                                ? " (" + voiceRouteLabel + ")" : ""));
     }
 
     private void showVoiceChip(String text, long autoHideMs) {
         if (voiceChip == null) return;
+        voiceChipText = text;
         voiceChip.setText(text);
         voiceChip.setTextColor(voiceState.colorArgb);
         voiceChip.setVisibility(View.VISIBLE);
@@ -1369,6 +1390,45 @@ public class MainActivity extends Activity implements SensorEventListener {
             handler.postDelayed(voiceChipHide, autoHideMs);
         }
     }
+
+    /** Route/speech events from VoiceService (main thread).
+     *  Queued utterances (projector-initiated) drive the chip
+     *  and SPEAKING state; local replies finish through their
+     *  own speakVoiceReply callback. */
+    private final VoiceService.UiListener voiceUiListener =
+            new VoiceService.UiListener() {
+        @Override public void onSpeechStarted(
+                VoiceSpeech.Route route, String text,
+                boolean fromQueue) {
+            voiceRouteLabel = route.label;
+            renderVoice();
+            if (fromQueue) {
+                if (voiceState == VoiceState.State.IDLE) {
+                    voiceState = VoiceState.State.SPEAKING;
+                    renderVoice();
+                }
+                showVoiceChip("\uD83D\uDD0A " + text + " \u00b7 "
+                        + route.label, 0);
+            } else if (!voiceChipText.contains(route.label)) {
+                showVoiceChip(voiceChipText + " \u00b7 "
+                        + route.label, 0);
+            }
+        }
+        @Override public void onSpeechFinished(
+                VoiceSpeech.Route route, boolean ok, String error,
+                boolean fromQueue) {
+            if (!fromQueue) return;
+            handler.removeCallbacks(voiceSpeechEstimateDone);
+            if (voiceState != VoiceState.State.SPEAKING) return;
+            voiceTransition(ok ? VoiceState.Event.SPEECH_DONE
+                    : VoiceState.Event.SPEECH_FAILED);
+            showVoiceChip(ok
+                    ? "\u2713 Falou \u00b7 " + route.label
+                    : "\u26A0 Não consegui falar \u00b7 "
+                            + route.label + " (" + error + ")",
+                    4500);
+        }
+    };
 
     /** Created on first mic tap only; never on app open. */
     private VoiceInput voiceInput() {
@@ -1412,38 +1472,15 @@ public class MainActivity extends Activity implements SensorEventListener {
                         }
                     });
                 }
-                @Override public void onSpeechDone() {
-                    handler.post(new Runnable() {
-                        @Override public void run() {
-                            if (voiceState
-                                    == VoiceState.State.SPEAKING) {
-                                voiceTransition(
-                                        VoiceState.Event.SPEECH_DONE);
-                                handler.postDelayed(voiceChipHide,
-                                        2500);
-                            }
-                        }
-                    });
-                }
-                @Override public void onSpeechError(
-                        final String message) {
-                    handler.post(new Runnable() {
-                        @Override public void run() {
-                            if (voiceState
-                                    == VoiceState.State.SPEAKING) {
-                                voiceTransition(
-                                        VoiceState.Event.SPEECH_FAILED);
-                                showVoiceChip(message, 7000);
-                            }
-                        }
-                    });
-                }
             });
         }
         return voiceInput;
     }
 
     private void onVoiceTap() {
+        // Using voice starts the voice service (presence, queue,
+        // TTS); it is never started on a cold open.
+        VoiceService.startByUser(this);
         if (voiceButton != null) {
             voiceButton.performHapticFeedback(
                     HapticFeedbackConstants.KEYBOARD_TAP);
@@ -1463,9 +1500,9 @@ public class MainActivity extends Activity implements SensorEventListener {
                                 java.util.Locale.ROOT), 2500);
                 return;
             case SPEAKING:
-                // Barge-in: stop local and projector speech,
+                // Barge-in: stop speech on whichever device is
+                // speaking (voice_stop to the projector too),
                 // then listen again.
-                if (voiceInput != null) voiceInput.stopSpeaking();
                 stopProjectorSpeech();
                 handler.removeCallbacks(voiceSpeechEstimateDone);
                 voiceGeneration++;
@@ -1543,7 +1580,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     private void executeVoiceCommand(
             final VoiceCommandParser.Result parsed,
             final int generation) {
-        // Dictated speech / repeat: voice_speak is the execution.
+        // Dictated speech / repeat: speaking it is the execution.
         if (parsed.kind == VoiceCommandParser.Kind.SPEAK
                 || parsed.kind
                         == VoiceCommandParser.Kind.REPEAT_LAST) {
@@ -1635,16 +1672,21 @@ public class MainActivity extends Activity implements SensorEventListener {
                                         + " \u00b7 \uD83D\uDD0A "
                                         + reply.replyText, 0);
                                 if (reply.spokenReply) {
-                                    // Projector is speaking it
-                                    // (speak_reply); no callback,
-                                    // so end on the estimate.
+                                    // Projector queued the reply
+                                    // for Remote synthesis (it has
+                                    // no TTS): the queue poll picks
+                                    // it up and the service listener
+                                    // ends SPEAKING. The estimate
+                                    // is only a fallback if the
+                                    // queue item never arrives.
                                     handler.removeCallbacks(
                                             voiceSpeechEstimateDone);
                                     handler.postDelayed(
                                             voiceSpeechEstimateDone,
                                             VoiceActions
                                                     .speechEstimateMs(
-                                                            reply.replyText));
+                                                            reply.replyText)
+                                                    + 8000L);
                                 } else {
                                     speakVoiceReply(reply.replyText,
                                             generation);
@@ -1661,7 +1703,8 @@ public class MainActivity extends Activity implements SensorEventListener {
                 }
                 if (outcome == VoiceActions.Outcome.AMBIGUOUS) {
                     // May have executed: never re-execute, and
-                    // explain locally (projector may be speaking).
+                    // explain on the phone only (the projector may
+                    // still queue its own reply; do not overlap).
                     final String text = VoiceActions
                             .ambiguousTransportReply(parsed);
                     handler.post(new Runnable() {
@@ -1671,7 +1714,7 @@ public class MainActivity extends Activity implements SensorEventListener {
                             voiceTransition(VoiceState.Event
                                     .EXECUTION_FAILED_SPEAKING);
                             showVoiceChip("\u26A0 " + text, 0);
-                            voiceInput().speakLocal(text);
+                            speakVoiceReply(text, generation, true);
                         }
                     });
                     return;
@@ -1760,42 +1803,58 @@ public class MainActivity extends Activity implements SensorEventListener {
     }
 
     /**
-     * Speak a reply on the projector (voice_speak); when the
-     * projector is unreachable or its build has no voice yet,
-     * speak on the phone. Caller has already moved the state
-     * machine to SPEAKING.
+     * Speak a reply through VoiceService's exclusive route:
+     * only the phone when it is available (screen open, Remote
+     * foreground -- the normal STT case), only the projector
+     * otherwise. forcePhone is for the ambiguous-transport
+     * explanation, which must not overlap a possible queued
+     * projector reply. Caller already moved to SPEAKING.
      */
     private void speakVoiceReply(final String text,
                                  final int generation) {
-        final String ip = wifiIpAddr(), token = wifiTokenValue();
-        new Thread(new Runnable() {
-            @Override public void run() {
-                WifiChannel.Result r = voiceCmdHttp(ip, token,
-                        VoiceActions.voiceSpeakPayload(text),
-                        1500, 3000);
-                VoiceActions.Reply reply =
-                        VoiceActions.parseReply(r.body);
-                final boolean projectorSpeaking = r.ok()
-                        && !(reply.hasOk && !reply.ok);
-                handler.post(new Runnable() {
-                    @Override public void run() {
-                        if (generation != voiceGeneration) return;
-                        if (voiceState
-                                != VoiceState.State.SPEAKING) return;
-                        if (projectorSpeaking) {
-                            handler.removeCallbacks(
-                                    voiceSpeechEstimateDone);
-                            handler.postDelayed(
-                                    voiceSpeechEstimateDone,
-                                    VoiceActions.speechEstimateMs(
-                                            text));
-                        } else {
-                            voiceInput().speakLocal(text);
-                        }
-                    }
-                });
+        speakVoiceReply(text, generation, false);
+    }
+
+    private void speakVoiceReply(final String text,
+                                 final int generation,
+                                 boolean forcePhone) {
+        VoiceService.speak(this, text, forcePhone,
+                new VoiceService.SpeakCallback() {
+            @Override public void onDone(VoiceSpeech.Route route,
+                                         boolean ok,
+                                         String error) {
+                if (generation != voiceGeneration) return;
+                if (voiceState != VoiceState.State.SPEAKING) return;
+                handler.removeCallbacks(voiceSpeechEstimateDone);
+                voiceRouteLabel = route.label;
+                if (ok) {
+                    voiceTransition(VoiceState.Event.SPEECH_DONE);
+                    showVoiceChip("\u2713 Falou \u00b7 "
+                            + route.label, 2500);
+                } else {
+                    voiceTransition(VoiceState.Event.SPEECH_FAILED);
+                    showVoiceChip(voiceErrorMessage(route, error),
+                            8000);
+                }
             }
-        }).start();
+        });
+    }
+
+    private String voiceErrorMessage(VoiceSpeech.Route route,
+                                     String error) {
+        if ("tts_unavailable".equals(error)
+                || "tts_synthesis_failed".equals(error)
+                || "tts_format_unsupported".equals(error)) {
+            return "A voz do celular não está "
+                    + "disponível, então não "
+                    + "consigo falar agora (" + error + ").";
+        }
+        if (route == VoiceSpeech.Route.PROJECTOR) {
+            return "Não consegui falar no projetor agora ("
+                    + error + "). Confere se ele está ligado "
+                    + "e na mesma rede.";
+        }
+        return "Não consegui falar agora (" + error + ").";
     }
 
     /**
@@ -1817,13 +1876,9 @@ public class MainActivity extends Activity implements SensorEventListener {
     }
 
     private void stopProjectorSpeech() {
-        final String ip = wifiIpAddr(), token = wifiTokenValue();
-        new Thread(new Runnable() {
-            @Override public void run() {
-                voiceCmdHttp(ip, token,
-                        VoiceActions.voiceStopPayload(), 1200, 2000);
-            }
-        }).start();
+        // voice_stop stops whichever device is speaking: local
+        // playback/synthesis here, playback on the projector.
+        VoiceService.stopSpeech(this);
     }
 
     private WifiChannel.Result voiceCmdHttp(String ip, String token,
@@ -3044,6 +3099,20 @@ public class MainActivity extends Activity implements SensorEventListener {
             @Override public void onClick(View v) { onVoiceTap(); }
         });
         voiceButton.setSingleLine(true);
+        voiceButton.setOnLongClickListener(
+                new View.OnLongClickListener() {
+            @Override public boolean onLongClick(View v) {
+                // Stop the voice service (presence/queue/TTS)
+                // until the next voice use starts it again.
+                VoiceService.stopSpeech(MainActivity.this);
+                VoiceService.stopByUser(MainActivity.this);
+                voiceGeneration++;
+                voiceTransition(VoiceState.Event.RESET);
+                showVoiceChip("Voz parada. Toca em "
+                        + "\uD83C\uDFA4 Voz para reativar.", 5000);
+                return true;
+            }
+        });
         renderVoice();
         kbShortRow.addView(voiceButton, weight());
         Button shortcutsBtn = button("\u26a1 Atalhos",

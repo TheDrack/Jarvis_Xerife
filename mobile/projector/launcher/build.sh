@@ -50,11 +50,13 @@ javac -encoding UTF-8 -d build/test-classes \
   src/com/thedrackjesus/jarvislauncher/AgentState.java \
   src/com/thedrackjesus/jarvislauncher/VoiceGuard.java \
   src/com/thedrackjesus/jarvislauncher/VoiceCommand.java \
+  src/com/thedrackjesus/jarvislauncher/VoiceRoute.java \
   tests/QrCodeTest.java tests/PendingPairSessionTest.java \
   tests/ConnectQrPayloadTest.java tests/YoutubeAutoLogicTest.java \
   tests/AdSkipDetectTest.java tests/DigestApprovalTest.java \
   tests/ObservationRefTest.java tests/AgentStateTest.java \
-  tests/VoiceGuardTest.java tests/VoiceCommandTest.java
+  tests/VoiceGuardTest.java tests/VoiceCommandTest.java \
+  tests/VoiceRouteTest.java
 java -cp build/test-classes com.thedrackjesus.jarvislauncher.QrCodeTest
 java -cp build/test-classes com.thedrackjesus.jarvislauncher.PendingPairSessionTest
 java -cp build/test-classes com.thedrackjesus.jarvislauncher.ConnectQrPayloadTest
@@ -65,6 +67,7 @@ java -cp build/test-classes com.thedrackjesus.jarvislauncher.ObservationRefTest
 java -cp build/test-classes com.thedrackjesus.jarvislauncher.AgentStateTest
 java -cp build/test-classes com.thedrackjesus.jarvislauncher.VoiceGuardTest
 java -cp build/test-classes com.thedrackjesus.jarvislauncher.VoiceCommandTest
+java -cp build/test-classes com.thedrackjesus.jarvislauncher.VoiceRouteTest
 
 echo "== aapt2 compile/link =="
 rm -f build/res/*.flat
@@ -73,7 +76,7 @@ rm -f build/res/*.flat
   -I "$ANDROID_JAR" \
   --manifest AndroidManifest.xml \
   --min-sdk-version 26 --target-sdk-version 30 -A assets \
-  --version-code 79 --version-name 4.74 \
+  --version-code 80 --version-name 4.75 \
   build/res/*.flat
 
 echo "== javac =="

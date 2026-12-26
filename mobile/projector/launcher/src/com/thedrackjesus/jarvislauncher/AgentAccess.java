@@ -65,6 +65,9 @@ final class AgentAccess{
   if(a.startsWith("capture_")||a.startsWith("ad_skip_"))return "capture";if(a.equals("standby")||a.equals("wake"))return "power";
   if(a.startsWith("bluetooth_")||a.startsWith("companion_")||a.startsWith("hud_"))return "remote";return "admin";}
  static String scopeForRoute(String method,String path){if(path.equals("/remote/version")||path.equals("/remote/apk"))return "remote";if(path.equals("/status")||path.equals("/apps"))return "status";if(path.startsWith("/capture")||path.equals("/stream.mjpg")||path.equals("/viewer"))return "capture";
+  // Voz v4.75: presenca/fila/audio/done do Remote = message (o
+  // escopo remote do celular implica message; IA pareada idem).
+  if(path.startsWith("/voice/"))return "message";
   if(path.startsWith("/laser"))return "navigate";if(path.equals("/cmd"))return "cmd";return "admin";}
  static boolean allowed(Set<String> scopes,String need){if(scopes==null||need==null)return false;if(scopes.contains(need))return true;
   // The phone "remote" scope implies the navigation family it needs.

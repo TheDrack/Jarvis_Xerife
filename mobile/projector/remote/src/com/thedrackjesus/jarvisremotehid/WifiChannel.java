@@ -30,6 +30,9 @@ final class WifiChannel {
         int code;
         String body = "";
         String error = "";
+        /** X-Jarvis-Stop-Seq response header (voice queue 204),
+         *  "" when the projector did not send one. */
+        String stopSeqHeader = "";
         JSONObject json() {
             try { return new JSONObject(body); }
             catch (Exception e) { return new JSONObject(); }
@@ -109,6 +112,86 @@ final class WifiChannel {
             if (conn != null) conn.disconnect();
         }
         return r;
+    }
+
+    /**
+     * Raw-body request (v5.4 voice): JSON string bodies for
+     * /voice/presence, /voice/done and /voice/queue, binary WAV
+     * for /voice/audio. Same LAN auth header; extra headers carry
+     * the utterance id / play delay / route. Blocking; call from
+     * a background thread. A 204 reply comes back code=204 with
+     * an empty body.
+     */
+    static Result requestRaw(String ip, String token, String method,
+                             String path, byte[] body,
+                             String contentType,
+                             java.util.Map<String, String> headers,
+                             int connectTimeoutMs, int readTimeoutMs) {
+        Result r = new Result();
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(base(ip) + path);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(connectTimeoutMs);
+            conn.setReadTimeout(readTimeoutMs);
+            conn.setRequestMethod(method);
+            if (token != null && !token.trim().isEmpty()) {
+                conn.setRequestProperty("X-Jarvis-Token", token.trim());
+            }
+            if (headers != null) {
+                for (java.util.Map.Entry<String, String> e
+                        : headers.entrySet()) {
+                    conn.setRequestProperty(e.getKey(), e.getValue());
+                }
+            }
+            if (body != null) {
+                conn.setDoOutput(true);
+                if (contentType != null) {
+                    conn.setRequestProperty("Content-Type", contentType);
+                }
+                conn.setFixedLengthStreamingMode(body.length);
+                OutputStream os = conn.getOutputStream();
+                os.write(body);
+                os.flush();
+                os.close();
+            }
+            r.code = conn.getResponseCode();
+            String stopSeq = conn.getHeaderField("X-Jarvis-Stop-Seq");
+            if (stopSeq != null) r.stopSeqHeader = stopSeq.trim();
+            if (r.code != 204) {
+                InputStream in = r.code >= 400
+                        ? conn.getErrorStream() : conn.getInputStream();
+                if (in != null) {
+                    BufferedReader br = new BufferedReader(
+                            new InputStreamReader(in,
+                                    StandardCharsets.UTF_8));
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        sb.append(line);
+                    }
+                    br.close();
+                    r.body = sb.toString();
+                }
+            }
+        } catch (Throwable t) {
+            r.error = t.getClass().getSimpleName()
+                    + (t.getMessage() == null ? ""
+                            : ": " + t.getMessage());
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return r;
+    }
+
+    static Result requestJson(String ip, String token, String method,
+                              String path, String json,
+                              int connectTimeoutMs, int readTimeoutMs) {
+        return requestRaw(ip, token, method, path,
+                json == null ? null
+                        : json.getBytes(StandardCharsets.UTF_8),
+                "application/json", null,
+                connectTimeoutMs, readTimeoutMs);
     }
 
     /**
