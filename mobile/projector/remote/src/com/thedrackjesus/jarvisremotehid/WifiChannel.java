@@ -18,8 +18,9 @@ import java.nio.charset.StandardCharsets;
  * (HID already registered + discoverable) and send diagnostics.
  * Bluetooth HID still carries the pointer; Wi-Fi only fixes setup.
  *
- * The token is typed once by the user in the app and kept only in
- * the app's private preferences on the phone. It is sent as the
+ * The token comes from the dynamic QR on the projector screen
+ * (v5.1; manual typing remains only as an advanced fallback)
+ * and is kept only in the app's private preferences. Sent as the
  * X-Jarvis-Token header on the LAN, never logged here.
  */
 final class WifiChannel {
@@ -44,16 +45,36 @@ final class WifiChannel {
         return "http://" + host + ":" + PORT;
     }
 
+    static String base(String ip, int port) {
+        String host = ip == null ? "" : ip.trim();
+        if (host.isEmpty()) host = "192.168.0.6";
+        return "http://" + host + ":" + port;
+    }
+
     /** Blocking; call from a background thread. */
     static Result request(String ip, String token, String method,
                           String path, JSONObject payload) {
+        return request(ip, token, method, path, payload, 8000);
+    }
+
+    static Result request(String ip, String token, String method,
+                          String path, JSONObject payload,
+                          int readTimeoutMs) {
+        return request(ip, PORT, token, method, path, payload,
+                4000, readTimeoutMs);
+    }
+
+    static Result request(String ip, int port, String token,
+                          String method, String path,
+                          JSONObject payload, int connectTimeoutMs,
+                          int readTimeoutMs) {
         Result r = new Result();
         HttpURLConnection conn = null;
         try {
-            URL url = new URL(base(ip) + path);
+            URL url = new URL(base(ip, port) + path);
             conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(4000);
-            conn.setReadTimeout(8000);
+            conn.setConnectTimeout(connectTimeoutMs);
+            conn.setReadTimeout(readTimeoutMs);
             conn.setRequestMethod(method);
             if (token != null && !token.trim().isEmpty()) {
                 conn.setRequestProperty("X-Jarvis-Token", token.trim());
@@ -88,6 +109,24 @@ final class WifiChannel {
             if (conn != null) conn.disconnect();
         }
         return r;
+    }
+
+    /**
+     * v5.1 single-scan pairing, no-app path: after installing,
+     * first open discovers the projector and claims the pending
+     * session bound to this phone's address (the one that
+     * scanned the QR). Returns the current IP credential; no
+     * second QR read, nothing typed.
+     */
+    static Result claimPending(String ip, int port) {
+        return request(ip, port, "", "POST", "/remote/claim-pending",
+                new JSONObject(), 2500, 5000);
+    }
+
+    /** Tells the projector screen the phone connected (deep link). */
+    static Result connected(String ip, int port, String token) {
+        return request(ip, port, token, "POST", "/remote/connected",
+                new JSONObject(), 2500, 5000);
     }
 
     static Result cmd(String ip, String token, JSONObject payload) {

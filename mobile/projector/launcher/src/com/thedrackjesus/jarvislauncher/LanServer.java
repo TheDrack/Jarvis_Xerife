@@ -52,12 +52,22 @@ final class LanServer {
     private static final long STARTED_TS = System.currentTimeMillis();
     private static final int MAX_MESSAGE = 280;
     private static final int RATE_LIMIT_PER_MIN = 60;
+    // Voz (v4.74): teto proprio alem do rate limit HTTP geral, para
+    // uma IA pareada nao transformar o projetor num alto-falante em loop.
+    private static final VoiceGuard.RateLimiter VOICE_SPEAK_LIMITER =
+            new VoiceGuard.RateLimiter(VoiceGuard.SPEAK_PER_MIN,
+                    VoiceGuard.RATE_WINDOW_MS);
+    private static final VoiceGuard.RateLimiter VOICE_COMMAND_LIMITER =
+            new VoiceGuard.RateLimiter(VoiceGuard.COMMAND_PER_MIN,
+                    VoiceGuard.RATE_WINDOW_MS);
     private static final int AUTH_FAIL_LIMIT_PER_MIN = 10;
 
     private final Context appContext;
     private ExecutorService pool = Executors.newFixedThreadPool(8);
     private final Map<String, Deque<Long>> hits = new HashMap<>();
     private final Map<String, Deque<Long>> authFails = new HashMap<>();
+    private final Map<String, Deque<Long>> claimAttempts = new HashMap<>();
+    private final Map<String, Long> discoverLastReply = new HashMap<>();
     private volatile ServerSocket serverSocket;
     private volatile boolean running;
     private Thread acceptThread;
@@ -295,8 +305,45 @@ final class LanServer {
             String body = new String(pkt.getData(), pkt.getOffset(),
                     pkt.getLength(), StandardCharsets.UTF_8);
             final JSONObject req = new JSONObject(body);
-            if (!State.tokenMatches(appContext, req.optString("token", ""))) return;
             final String action = req.optString("action", "");
+            // v4.70 discovery: a phone that already knows this
+            // projector's device_id finds its new IP after a DHCP
+            // change. Reply carries identity only, never a token,
+            // and is rate limited per source address.
+            if ("discover".equals(action)) {
+                String src = pkt.getAddress() == null ? "?"
+                        : pkt.getAddress().getHostAddress();
+                long nowMs = System.currentTimeMillis();
+                synchronized (discoverLastReply) {
+                    Long last = discoverLastReply.get(src);
+                    if (last != null && nowMs - last < 500L) return;
+                    discoverLastReply.put(src, nowMs);
+                }
+                JSONObject hello = new JSONObject();
+                hello.put("ok", true);
+                hello.put("app", "jarvis-launcher");
+                hello.put("device_id", AgentAccess.deviceId(appContext));
+                hello.put("name", "Jarvis Projetor");
+                hello.put("version", versionCode());
+                hello.put("version_name", versionName());
+                hello.put("port", PORT);
+                byte[] reply = hello.toString()
+                        .getBytes(StandardCharsets.UTF_8);
+                ss.send(new java.net.DatagramPacket(reply, reply.length,
+                        pkt.getAddress(), pkt.getPort()));
+                return;
+            }
+            String presentedUdp = req.optString("token", "");
+            if (!State.tokenMatches(appContext, presentedUdp)) {
+                // Phone tokens from the QR claim (scope "remote")
+                // drive buttons/mouse/laser over UDP exactly like
+                // the owner token; AI scopes without remote cannot.
+                java.util.Set<String> udpScopes =
+                        AgentAccess.scopesFor(appContext, presentedUdp);
+                if (udpScopes == null || !udpScopes.contains("remote")) {
+                    return;
+                }
+            }
             boolean allowed = action.startsWith("remote_")
                     || "laser_show".equals(action)
                     || "laser_hide".equals(action)
@@ -530,7 +577,82 @@ final class LanServer {
                 ok.put("version", versionCode());
                 ok.put("version_name", versionName());
                 ok.put("agent", "embedded");
+                ok.put("device_id", AgentAccess.deviceId(appContext));
+                ok.put("pairing", true);
                 respond(socket, 200, ok);
+                return keep;
+            }
+
+            // v4.70 phone QR, single scan (owner decisions
+            // 22/12/2026): the dynamic QR carries the current IP
+            // and the current permanent token and is only shown
+            // on demand on the projector screen. Opening the
+            // setup page also arms a ~10-minute pending session
+            // bound to the scanning phone's address, so after
+            // installing, the Remote claims the current
+            // credential by itself on first open: no second QR
+            // read, nothing typed. The token is never logged.
+            if ("GET".equals(method) && "/remote/setup".equals(path)) {
+                String t = parseQuery(query).get("t");
+                boolean valid = State.tokenMatches(appContext, t);
+                if (valid) {
+                    AgentAccess.beginPendingRemote(ip);
+                } else if (rateLimited(authFails, ip,
+                        AUTH_FAIL_LIMIT_PER_MIN)) {
+                    respond(socket, 429, error("rate_limited"));
+                    return keep;
+                }
+                respondHtml(socket, setupHtml(t, valid));
+                return keep;
+            }
+            if ("GET".equals(method)
+                    && "/remote/setup/apk".equals(path)) {
+                String t = parseQuery(query).get("t");
+                if (!State.tokenMatches(appContext, t)
+                        && !AgentAccess.pendingRemoteValidFor(ip)) {
+                    if (rateLimited(authFails, ip,
+                            AUTH_FAIL_LIMIT_PER_MIN)) {
+                        respond(socket, 429, error("rate_limited"));
+                    } else {
+                        respond(socket, 401,
+                                error("setup_link_outdated"));
+                    }
+                    return keep;
+                }
+                serveRemoteApk(socket);
+                return keep;
+            }
+            if ("POST".equals(method)
+                    && "/remote/claim-pending".equals(path)) {
+                if (rateLimited(claimAttempts, ip, 10)) {
+                    respond(socket, 429, error("rate_limited"));
+                    return keep;
+                }
+                JSONObject r = AgentAccess.claimPendingRemote(
+                        appContext, ip);
+                if (r.optBoolean("ok")) {
+                    State.log(appContext,
+                            "remote_phone_connected via=pending");
+                }
+                respond(socket, r.optBoolean("ok") ? 200 : 401, r);
+                return keep;
+            }
+            if ("POST".equals(method)
+                    && "/remote/connected".equals(path)) {
+                String presented0 = headers.get("x-jarvis-token");
+                java.util.Set<String> sc0 = presented0 == null ? null
+                        : AgentAccess.scopesFor(appContext, presented0);
+                if (!State.tokenMatches(appContext, presented0)
+                        && (sc0 == null || !sc0.contains("remote"))) {
+                    respond(socket, 401, error("unauthorized"));
+                    return keep;
+                }
+                AgentAccess.markRemoteConnected(ip);
+                State.log(appContext,
+                        "remote_phone_connected via=deep_link");
+                JSONObject okc = new JSONObject();
+                okc.put("ok", true);
+                respond(socket, 200, okc);
                 return keep;
             }
 
@@ -552,7 +674,18 @@ final class LanServer {
                     presented = auth.substring("Bearer ".length()).trim();
                 }
             }
-            if (!State.tokenMatches(appContext, presented)) {
+            if ("POST".equals(method) && "/pair/claim".equals(path)) {
+                if (rateLimited(claimAttempts, ip, 10)) {
+                    respond(socket, 429, error("rate_limited"));
+                    return keep;
+                }
+                JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
+                JSONObject r = AgentAccess.claim(appContext, req.optString("code", ""), req.optString("name", "AI client"));
+                respond(socket, r.optBoolean("ok") ? 200 : 401, r); return keep;
+            }
+            boolean owner = State.tokenMatches(appContext, presented);
+            java.util.Set<String> scopes = owner ? null : AgentAccess.scopesFor(appContext, presented);
+            if (!owner && scopes == null) {
                 if (rateLimited(authFails, ip, AUTH_FAIL_LIMIT_PER_MIN)) {
                     respond(socket, 429, error("rate_limited"));
                 } else {
@@ -561,13 +694,80 @@ final class LanServer {
                 return keep;
             }
 
-            if ("GET".equals(method) && "/laser/ws".equals(path)) {
+            if (!owner) {
+                String need = AgentAccess.scopeForRoute(method, path);
+                JSONObject probe = null;
+                if ("cmd".equals(need)) {
+                    probe = new JSONObject(body.isEmpty() ? "{}" : body);
+                    need = AgentAccess.scopeForAction(probe.optString("action", ""));
+                }
+                if (!AgentAccess.allowed(scopes, need)) { respond(socket, 403, error("scope_denied:" + need)); return keep; }
+                // Sensitive scope (capture/power) from a paired AI:
+                // the call must carry a single-use approval bound to
+                // the exact digest of its arguments (issued by the
+                // owner via /pair/approve). Changed argument = other
+                // digest = denied. Owner token and the phone remote
+                // (navigate/open/status/message) never reach here.
+                if (DigestApproval.isSensitiveScope(need)) {
+                    String action;
+                    java.util.Map<String, Object> arguments;
+                    String approvalId = headers.get("x-jarvis-approval");
+                    if (probe != null) {
+                        action = probe.optString("action", "");
+                        if (approvalId == null) {
+                            approvalId = probe.optString("approval_id", null);
+                        }
+                        arguments = AgentAccess.argumentsOf(probe, "approval_id");
+                    } else {
+                        action = method + " " + path;
+                        arguments = new java.util.LinkedHashMap<String, Object>();
+                        arguments.put("method", method);
+                        arguments.put("path", path);
+                    }
+                    String reason = AgentAccess.verifyAndConsumeDigestApproval(
+                            appContext, AgentAccess.clientIdFor(appContext, presented),
+                            action, arguments, approvalId);
+                    if (!"ok".equals(reason)) {
+                        respond(socket, 403, error("digest_approval_required:" + reason));
+                        return keep;
+                    }
+                }
+            }
+            if ("POST".equals(method) && "/pair/start".equals(path)) {
+                JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
+                java.util.List<String> wanted = new java.util.ArrayList<String>();
+                org.json.JSONArray arr = req.optJSONArray("scopes");
+                if (arr != null) for (int i=0;i<arr.length();i++) wanted.add(arr.optString(i));
+                respond(socket, 200, AgentAccess.startPairing(appContext, wanted));
+            } else if ("POST".equals(method) && "/pair/approve".equals(path)) {
+                // Owner-only (paired scopes get "admin" for this route
+                // and were denied above): issue a single-use approval
+                // for one exact sensitive call by one paired client.
+                JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
+                JSONObject argsObj = req.optJSONObject("arguments");
+                long ttlMs = req.optLong("ttl_seconds", 300L) * 1000L;
+                JSONObject r = AgentAccess.issueDigestApproval(appContext,
+                        req.optString("client_id", null),
+                        req.optString("action", null),
+                        AgentAccess.argumentsOf(argsObj, null), ttlMs);
+                respond(socket, r.optBoolean("ok") ? 200 : 400, r);
+            } else if ("GET".equals(method) && "/pair/clients".equals(path)) {
+                respond(socket, 200, AgentAccess.list(appContext));
+            } else if ("POST".equals(method) && "/pair/revoke".equals(path)) {
+                JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
+                JSONObject o = new JSONObject(); o.put("ok", AgentAccess.revoke(appContext, req.optString("client_id", "")));
+                respond(socket, 200, o);
+            } else if ("GET".equals(method) && "/laser/ws".equals(path)) {
                 laserWebSocket(socket, in, headers);
                 return false;
             } else if ("GET".equals(method) && "/status".equals(path)) {
                 respond(socket, 200, status(query.contains("lite=1")));
             } else if ("GET".equals(method) && "/apps".equals(path)) {
-                respond(socket, 200, apps());
+                respond(socket, 200, apps(query.contains("lite=1")));
+            } else if ("GET".equals(method) && "/remote/version".equals(path)) {
+                respond(socket, 200, remoteVersion());
+            } else if ("GET".equals(method) && "/remote/apk".equals(path)) {
+                serveRemoteApk(socket);
             } else if ("GET".equals(method) && "/viewer".equals(path)) {
                 respondHtml(socket, viewerHtml(presented));
             } else if ("GET".equals(method) && "/laser".equals(path)) {
@@ -692,7 +892,7 @@ final class LanServer {
                     respond(socket, 200, o);
                 }
             } else if ("POST".equals(method) && "/cmd".equals(path)) {
-                respond(socket, 200, command(body));
+                respond(socket, 200, command(body, owner, scopes));
             } else {
                 respond(socket, 404, error("not_found"));
             }
@@ -864,6 +1064,9 @@ final class LanServer {
         o.put("remote_test_last", State.remoteTest(appContext));
         o.put("remote_test_last_ts", State.remoteTestTs(appContext));
         o.put("overlay_showing", OverlayHud.isShowing());
+        o.put("overlay_handle_showing", OverlayHud.isHandleShowing());
+        o.put("overlay_entry", "handle_pill_top_right+menu_key+home_atalhos");
+        o.put("home_footer_sections", "arquivos,configuracoes,projetor,aplicativos,ferramentas");
         o.put("laser_showing", LaserCursor.isShowing());
         o.put("udp_remote_port", UDP_PORT);
         o.put("udp_remote_packets", udpPackets);
@@ -872,8 +1075,15 @@ final class LanServer {
         o.put("input_helper_last_ack_ts", helperLastAckTs);
         o.put("input_helper_last_inject_ms", helperLastInjectMs);
         o.put("input_helper_bootstrap", InputHelperBootstrap.lastResult());
+        o.put("input_helper_bootstrap_ts",
+                State.helperBootstrapTs(appContext));
+        o.put("input_helper_bootstrap_attempts",
+                State.helperBootstrapAttempts(appContext));
         o.put("input_helper_auth", true);
-        o.put("adb_bind", "loopback_only");
+        try {
+            o.put("adb_pubkey", AdbAuth.adbPublicKey(appContext));
+        } catch (Exception ignored) {}
+        o.put("adb_bind", InputHelperBootstrap.lastResult());
         o.put("laser_auto_hide_ms", LaserCursor.AUTO_HIDE_MS);
         o.put("laser_x", LaserCursor.x());
         o.put("laser_y", LaserCursor.y());
@@ -890,6 +1100,20 @@ final class LanServer {
             String k = adKeys.next();
             o.put(k, adSkip.opt(k));
         }
+        JSONObject ytAuto = YoutubeAutoOpen.statusJson();
+        java.util.Iterator<String> ytKeys = ytAuto.keys();
+        while (ytKeys.hasNext()) {
+            String k = ytKeys.next();
+            o.put(k, ytAuto.opt(k));
+        }
+        // Voz (v4.74): estado compartilhado do agente + TTS.
+        // Nao inicializa o motor: so reporta.
+        long voiceNow = System.currentTimeMillis();
+        o.put("agent_state",
+                VoiceSpeaker.STATES.current(voiceNow).wire);
+        o.put("agent_state_since_ms", VoiceSpeaker.STATES.sinceMs());
+        o.put("agent_state_reason", VoiceSpeaker.STATES.reason());
+        o.put("voice_tts", VoiceSpeaker.statusJson(appContext));
         o.put("ime_active", JarvisIme.isActive());
         o.put("can_install", Tools.canInstall(appContext));
         o.put("version", versionCode());
@@ -994,25 +1218,38 @@ final class LanServer {
         return o;
     }
 
-    private JSONObject apps() throws Exception {
+    private JSONObject apps(boolean lite) throws Exception {
+        // lite=1 is the Remote catalog route: label/package only.
+        // Full /status and sized /apps were slow enough on the HY320
+        // to blow the phone read timeout and leave Editar empty.
         JSONArray arr = new JSONArray();
+        JSONArray labels = new JSONArray();
+        JSONArray packages = new JSONArray();
         for (AppCatalog.AppEntry app : AppCatalog.list(appContext, false)) {
             JSONObject o = new JSONObject();
             o.put("label", app.label);
             o.put("package", app.packageName);
             o.put("activity", app.activityName);
-            o.put("apk_bytes", Tools.apkBytes(appContext, app.packageName));
-            o.put("total_bytes", Tools.totalBytes(appContext, app.packageName));
+            if (!lite) {
+                o.put("apk_bytes", Tools.apkBytes(appContext, app.packageName));
+                o.put("total_bytes", Tools.totalBytes(appContext, app.packageName));
+            }
             arr.put(o);
+            labels.put(app.label);
+            packages.put(app.packageName);
         }
         JSONObject out = new JSONObject();
         out.put("ok", true);
         out.put("count", arr.length());
         out.put("apps", arr);
+        out.put("app_labels", labels);
+        out.put("app_packages", packages);
+        out.put("lite", lite);
         return out;
     }
 
-    private JSONObject command(String body) throws Exception {
+    private JSONObject command(String body, boolean callerOwner,
+            java.util.Set<String> scopes) throws Exception {
         JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
         String action = req.optString("action", "");
         State.log(appContext, "cmd " + action);
@@ -1043,6 +1280,149 @@ final class LanServer {
                 out.put("launcher_was_foreground", wasForeground);
                 out.put("last_open_app", State.lastOpen(appContext));
                 if (!launched) out.put("error", "launch_failed");
+            }
+        } else if ("open_youtube_playlist".equals(action)) {
+            String url = req.optString("url", "").trim();
+            boolean valid = url.matches(
+                    "https://www\\.youtube\\.com/playlist\\?list="
+                            + "[A-Za-z0-9_-]{10,64}");
+            if (!valid) {
+                out.put("ok", false);
+                out.put("error", "invalid_playlist_url");
+            } else {
+                String mode = MainActivity
+                        .dispatchOpenYoutubePlaylist(appContext, url);
+                if (mode != null) {
+                    YoutubeAutoOpen.start(appContext, url,
+                            "Músicas boas");
+                }
+                out.put("ok", mode != null);
+                out.put("dispatched", mode != null);
+                out.put("dispatch_mode", mode == null ? "failed" : mode);
+                out.put("label", "Músicas boas");
+                if (mode == null) out.put("error", "launch_failed");
+            }
+        } else if ("open_link".equals(action)) {
+            String url = req.optString("url", "").trim();
+            String label = sanitize(req.optString("label", "Link"));
+            if (label.isEmpty()) label = "Link";
+            if (label.length() > 60) label = label.substring(0, 60);
+            String target = req.optString("package", "").trim();
+            boolean chooser = req.optBoolean("chooser", false);
+            boolean resolveOnly = req.optBoolean("resolve", false);
+            String query = sanitize(req.optString("query", ""));
+            if (query.length() > 120) query = query.substring(0, 120);
+            // Target may arrive as app name ("YouCine") or package.
+            AppCatalog.AppEntry targetApp = null;
+            if (!target.isEmpty()) {
+                targetApp = AppCatalog.findByPackage(appContext, target);
+                if (targetApp == null) {
+                    String needle = target.toLowerCase(
+                            java.util.Locale.ROOT);
+                    for (AppCatalog.AppEntry app
+                            : AppCatalog.list(appContext, false)) {
+                        if (app.label.toLowerCase(java.util.Locale.ROOT)
+                                .contains(needle)) {
+                            targetApp = app;
+                            break;
+                        }
+                    }
+                }
+            }
+            android.net.Uri uri = android.net.Uri.parse(url);
+            String scheme = uri.getScheme() == null ? ""
+                    : uri.getScheme().toLowerCase(java.util.Locale.ROOT);
+            boolean validUrl = !url.isEmpty() && url.length() <= 2048
+                    && scheme.matches("[a-z][a-z0-9+.-]{1,30}")
+                    && !"intent".equals(scheme) && !"file".equals(scheme)
+                    && !"content".equals(scheme)
+                    && !"javascript".equals(scheme)
+                    && !"data".equals(scheme)
+                    && uri.getHost() != null && !uri.getHost().isEmpty()
+                    && uri.getUserInfo() == null
+                    && (!"https".equals(scheme) && !"http".equals(scheme)
+                            || uri.getHost().contains("."));
+            org.json.JSONArray handlers = new org.json.JSONArray();
+            if (validUrl) {
+                for (String h : MainActivity.linkHandlers(
+                        appContext, url)) {
+                    int bar = h.indexOf('|');
+                    JSONObject hj = new JSONObject();
+                    hj.put("package", bar < 0 ? h : h.substring(0, bar));
+                    hj.put("label", bar < 0 ? h : h.substring(bar + 1));
+                    handlers.put(hj);
+                }
+            }
+            out.put("handlers", handlers);
+            out.put("chooser", chooser);
+            if (resolveOnly) {
+                out.put("ok", validUrl);
+                out.put("dispatched", false);
+                out.put("dispatch_mode", "resolve_only");
+                if (!validUrl) out.put("error", "invalid_link_url");
+                return out;
+            }
+            String mode = null;
+            if (validUrl) {
+                mode = MainActivity.dispatchOpenLink(appContext, url,
+                        label, targetApp == null ? ""
+                                : targetApp.packageName, chooser);
+                if (mode != null) mode = chooser ? mode
+                        : "deep_link_" + mode;
+                if (mode != null && !chooser && isYoutubeUrl(url)) {
+                    YoutubeAutoOpen.start(appContext, url, label);
+                }
+            }
+            if (mode == null && targetApp != null) {
+                // Fallback proven necessary on YouCine/Cinegato: they
+                // expose no VIEW/SEARCH intent filter, so open the app
+                // and drive its search (SEARCH key + typed query).
+                String opened = MainActivity.dispatchOpenApp(
+                        appContext, targetApp);
+                if (opened != null) {
+                    mode = query.isEmpty() ? "app_only"
+                            : "app_plus_search";
+                    if (!query.isEmpty()) {
+                        final String q = query;
+                        new Thread(new Runnable() {
+                            @Override public void run() {
+                                try {
+                                    Thread.sleep(3500L);
+                                    if (!helperSend("KEY 84")) {
+                                        InputHelperBootstrap.adbReserve(
+                                                appContext,
+                                                "input keyevent 84");
+                                    }
+                                    Thread.sleep(900L);
+                                    if (!JarvisIme.sendText(q)) {
+                                        helperSend("TEXT "
+                                                + android.util.Base64
+                                                .encodeToString(q.getBytes(
+                                                StandardCharsets.UTF_8),
+                                                android.util.Base64.NO_WRAP));
+                                    }
+                                    Thread.sleep(600L);
+                                    if (!helperSend("KEY 66")) {
+                                        InputHelperBootstrap.adbReserve(
+                                                appContext,
+                                                "input keyevent 66");
+                                    }
+                                } catch (Exception ignored) {}
+                            }
+                        }, "jarvis-shortcut-search").start();
+                    }
+                }
+            }
+            out.put("ok", mode != null);
+            out.put("dispatched", mode != null);
+            out.put("dispatch_mode", mode == null ? "failed" : mode);
+            out.put("label", label);
+            if (targetApp != null) {
+                out.put("package", targetApp.packageName);
+            }
+            if (mode == null) {
+                out.put("error", validUrl || targetApp != null
+                        ? "no_app_for_link" : "invalid_link_url");
             }
         } else if ("home".equals(action)) {
             boolean shown = MainActivity.bringToFront(appContext, "home");
@@ -1079,9 +1459,16 @@ final class LanServer {
             out.put("ok", shown);
             if (!shown) out.put("error", "overlay_permission_missing");
         } else if ("hud_hide".equals(action)) {
+            // Collapses to the corner pill, keeping the way back in.
             OverlayHud.hide(appContext);
             State.setOverlayEnabled(appContext, false);
             out.put("ok", true);
+            out.put("overlay_handle_showing", true);
+        } else if ("hud_toggle".equals(action)) {
+            boolean shown = OverlayHud.toggle(appContext);
+            State.setOverlayEnabled(appContext, shown);
+            out.put("ok", true);
+            out.put("overlay_showing", shown);
         } else if ("laser_show".equals(action)) {
             boolean shown = LaserCursor.show(appContext);
             out.put("ok", shown);
@@ -1261,6 +1648,14 @@ final class LanServer {
             JSONObject r = remoteAction(action, req);
             java.util.Iterator<String> rk = r.keys();
             while (rk.hasNext()) { String k = rk.next(); out.put(k, r.opt(k)); }
+        } else if ("voice_speak".equals(action)
+                || "voice_stop".equals(action)
+                || "voice_status".equals(action)
+                || "voice_state".equals(action)
+                || "voice_command".equals(action)) {
+            JSONObject v = voiceAction(action, req, callerOwner, scopes);
+            java.util.Iterator<String> vk = v.keys();
+            while (vk.hasNext()) { String k = vk.next(); out.put(k, v.opt(k)); }
         } else if ("ad_skip_status".equals(action)
                 || "ad_skip_enable".equals(action)
                 || "ad_skip_disable".equals(action)) {
@@ -1624,14 +2019,17 @@ final class LanServer {
             out.put("ok", false);
             out.put("error", "action_not_allowlisted");
             out.put("allowlist", new JSONArray(new String[]{
-                    "ping", "open_app", "home", "message", "clear_message",
-                    "request", "clear_request", "hud_show", "hud_hide",
+                    "ping", "open_app", "open_youtube_playlist", "open_link", "home",
+                    "message", "clear_message",
+                    "request", "clear_request", "hud_show", "hud_hide", "hud_toggle",
                     "laser_show", "laser_hide", "laser_move", "laser_click",
                     "keyguard_status", "keyguard_disable",
                     "keyguard_enable", "standby", "wake",
                     "key", "text", "remote_key", "remote_tap", "remote_move",
                     "remote_scroll", "remote_text",
                     "capture_status", "capture_stop",
+                    "voice_speak", "voice_stop", "voice_status",
+                    "voice_state", "voice_command",
                     "ad_skip_status", "ad_skip_enable", "ad_skip_disable",
                     "uninstall_request", "install_apk", "install_session",
                     "update_jarvis", "open_settings",
@@ -1648,6 +2046,468 @@ final class LanServer {
     }
 
 
+
+
+    // ---- Voz (v4.74): fala TTS + comandos instantaneos locais ----
+    //
+    // Contrato LAN (POST /cmd, autenticado como as demais acoes):
+    //   voice_speak   {text, source?, interrupt?}        escopo message
+    //   voice_stop    {}                                 escopo message
+    //   voice_status  {}                                 escopo status
+    //   voice_state   {state, source?, ttl_ms?}          escopo message
+    //   voice_command {text, source?, playlist_url?,
+    //                  speak_reply?}                     escopo navigate
+    //        + escopo do comando (open: home/open_app/musicas_boas;
+    //          message: stop_speaking; navigate: os demais)
+    // Dono (token permanente) e Remote (escopo remote, que implica
+    // navigate/open/message/status) passam em tudo. IA pareada so
+    // fala com escopo message; shell/admin continuam negados.
+    // Estados do agente: idle|listening|thinking|executing|speaking
+    // (AgentState.java; o Remote espelha os mesmos nomes/transicoes).
+
+    private JSONObject voiceAction(String action, JSONObject req,
+            boolean owner, java.util.Set<String> scopes) throws Exception {
+        if ("voice_status".equals(action)) {
+            JSONObject o = new JSONObject();
+            o.put("ok", true);
+            putAgentState(o);
+            o.put("voice_tts", VoiceSpeaker.statusJson(appContext));
+            return o;
+        }
+        if ("voice_stop".equals(action)) {
+            VoiceSpeaker.stop(appContext);
+            JSONObject o = new JSONObject();
+            o.put("ok", true);
+            putAgentState(o);
+            return o;
+        }
+        if ("voice_state".equals(action)) {
+            return voiceState(req);
+        }
+        if ("voice_speak".equals(action)) {
+            String source = VoiceGuard.sanitizeSource(
+                    req.optString("source", null), "remote");
+            VoiceGuard.TextResult text = VoiceGuard.validate(
+                    req.optString("text", null),
+                    VoiceGuard.MAX_SPEAK_CHARS);
+            JSONObject o = new JSONObject();
+            if (!text.ok) {
+                o.put("ok", false);
+                o.put("error", text.error);
+                o.put("max_chars", VoiceGuard.MAX_SPEAK_CHARS);
+                putAgentState(o);
+                return o;
+            }
+            return voiceSpeak(text.clean, source,
+                    req.optBoolean("interrupt", false));
+        }
+        return voiceCommand(req, owner, scopes);
+    }
+
+    private void putAgentState(JSONObject o) throws Exception {
+        long now = System.currentTimeMillis();
+        o.put("agent_state", VoiceSpeaker.STATES.current(now).wire);
+        o.put("agent_state_since_ms", VoiceSpeaker.STATES.sinceMs());
+        o.put("agent_state_reason", VoiceSpeaker.STATES.reason());
+    }
+
+    private JSONObject voiceSpeak(String cleanText, String source,
+            boolean interrupt) throws Exception {
+        JSONObject o = new JSONObject();
+        if (!VOICE_SPEAK_LIMITER.tryAcquire(System.currentTimeMillis())) {
+            o.put("ok", false);
+            o.put("error", "rate_limited");
+            o.put("limit_per_min", VoiceGuard.SPEAK_PER_MIN);
+            putAgentState(o);
+            o.put("voice_tts", VoiceSpeaker.statusJson(appContext));
+            return o;
+        }
+        VoiceSpeaker.SpeakResult r = VoiceSpeaker.speak(
+                appContext, cleanText, source, interrupt);
+        o.put("ok", r.ok);
+        o.put("status", r.status);
+        o.put("utterance_id", r.utteranceId);
+        o.put("queue_depth", r.queueDepth);
+        o.put("source", source);
+        if (!r.ok) o.put("error", r.error);
+        putAgentState(o);
+        o.put("voice_tts", VoiceSpeaker.statusJson(appContext));
+        return o;
+    }
+
+    /**
+     * Remote marca listening/thinking no projetor para o status
+     * contar a historia inteira. speaking e dono do TTS (nao aceita
+     * marcacao manual, para o estado nunca mentir) e todo estado
+     * transitorio expira sozinho (ttl_ms, padrao 30s, teto 120s).
+     */
+    private JSONObject voiceState(JSONObject req) throws Exception {
+        JSONObject o = new JSONObject();
+        AgentState to = AgentState.fromWire(req.optString("state", null));
+        if (to == null) {
+            o.put("ok", false);
+            o.put("error", "unknown_state");
+            o.put("states", new JSONArray(new String[]{"idle",
+                    "listening", "thinking", "executing", "speaking"}));
+            putAgentState(o);
+            return o;
+        }
+        if (to == AgentState.SPEAKING) {
+            o.put("ok", false);
+            o.put("error", "speaking_is_tts_owned");
+            putAgentState(o);
+            return o;
+        }
+        long ttlMs = req.optLong("ttl_ms", 30000L);
+        ttlMs = Math.max(1000L, Math.min(120000L, ttlMs));
+        String source = VoiceGuard.sanitizeSource(
+                req.optString("source", null), "remote");
+        long now = System.currentTimeMillis();
+        AgentState from = VoiceSpeaker.STATES.current(now);
+        boolean moved = VoiceSpeaker.STATES.transition(
+                to, "voice_state:" + source, now, ttlMs);
+        o.put("ok", moved);
+        if (!moved) {
+            o.put("error", "invalid_transition");
+            o.put("from_state", from.wire);
+            o.put("to_state", to.wire);
+        }
+        o.put("ttl_ms", ttlMs);
+        putAgentState(o);
+        return o;
+    }
+
+    private static String scopeForVoiceKind(VoiceCommand.Kind kind) {
+        switch (kind) {
+            case HOME:
+            case OPEN_APP:
+            case MUSICAS_BOAS:
+                return "open";
+            case STOP_SPEAKING:
+                return "message";
+            default:
+                return "navigate";
+        }
+    }
+
+    /**
+     * Comando de voz transcrito pelo Remote. Reconhecido e local:
+     * executa reusando os caminhos existentes (home, remote_key via
+     * helper, open_app, open_youtube_playlist). Nao reconhecido:
+     * nao executa chute; devolve heard_text + reply_text para o
+     * Remote falar/resolver no parser completo dele.
+     */
+    private JSONObject voiceCommand(JSONObject req, boolean owner,
+            java.util.Set<String> scopes) throws Exception {
+        JSONObject o = new JSONObject();
+        String source = VoiceGuard.sanitizeSource(
+                req.optString("source", null), "remote");
+        o.put("source", source);
+        VoiceGuard.TextResult text = VoiceGuard.validate(
+                req.optString("text", null), VoiceGuard.MAX_COMMAND_CHARS);
+        if (!text.ok) {
+            o.put("ok", false);
+            o.put("recognized", false);
+            o.put("executed", false);
+            o.put("error", text.error);
+            o.put("max_chars", VoiceGuard.MAX_COMMAND_CHARS);
+            putAgentState(o);
+            return o;
+        }
+        o.put("heard_text", text.clean);
+        if (!VOICE_COMMAND_LIMITER.tryAcquire(
+                System.currentTimeMillis())) {
+            o.put("ok", false);
+            o.put("recognized", false);
+            o.put("executed", false);
+            o.put("error", "rate_limited");
+            o.put("limit_per_min", VoiceGuard.COMMAND_PER_MIN);
+            putAgentState(o);
+            return o;
+        }
+        VoiceCommand.Parsed parsed = VoiceCommand.parse(text.clean);
+        o.put("command", parsed.kind.wire);
+        o.put("normalized_text", parsed.normalized);
+        o.put("recognized", parsed.recognized());
+        if (!parsed.arg.isEmpty()) o.put("arg", parsed.arg);
+
+        if (parsed.recognized() && !owner) {
+            String need = scopeForVoiceKind(parsed.kind);
+            if (!AgentAccess.allowed(scopes, need)) {
+                o.put("ok", false);
+                o.put("executed", false);
+                o.put("error", "scope_denied:" + need);
+                o.put("reply_text", "");
+                putAgentState(o);
+                State.log(appContext, "voice_command scope_denied:"
+                        + need + " kind=" + parsed.kind.wire
+                        + " source=" + source);
+                return o;
+            }
+        }
+
+        // Barge-in: comando novo cala a fala atual antes de executar
+        // (speaking -> idle -> executing; speaking -> executing nao
+        // e transicao valida do contrato).
+        if (VoiceSpeaker.isSpeaking()
+                && parsed.kind != VoiceCommand.Kind.STOP_SPEAKING) {
+            VoiceSpeaker.stop(appContext);
+        }
+        long now = System.currentTimeMillis();
+        if (!VoiceSpeaker.STATES.transition(AgentState.EXECUTING,
+                "voice_command:" + parsed.kind.wire, now, 30000L)) {
+            VoiceSpeaker.STATES.forceIdle("voice_command_reset", now);
+            VoiceSpeaker.STATES.transition(AgentState.EXECUTING,
+                    "voice_command:" + parsed.kind.wire, now, 30000L);
+        }
+        try {
+            executeVoiceCommand(parsed, req, o);
+        } finally {
+            if (VoiceSpeaker.STATES.current(System.currentTimeMillis())
+                    == AgentState.EXECUTING) {
+                VoiceSpeaker.STATES.transition(AgentState.IDLE,
+                        "voice_command_done");
+            }
+        }
+        State.log(appContext, "voice_command kind=" + parsed.kind.wire
+                + " recognized=" + parsed.recognized()
+                + " executed=" + o.optBoolean("executed")
+                + " source=" + source);
+
+        // Confirmacao falada pelo projetor so se o Remote pedir
+        // (padrao: o Remote fala o reply_text, sem fala dobrada).
+        String reply = o.optString("reply_text", "");
+        if (req.optBoolean("speak_reply", false) && !reply.isEmpty()) {
+            VoiceGuard.TextResult replyText = VoiceGuard.validate(
+                    reply, VoiceGuard.MAX_SPEAK_CHARS);
+            if (replyText.ok) {
+                JSONObject spoken = voiceSpeak(replyText.clean,
+                        "voice_command", false);
+                o.put("spoken_reply", spoken.optBoolean("ok"));
+                o.put("spoken_reply_utterance_id",
+                        spoken.optString("utterance_id", ""));
+                if (!spoken.optBoolean("ok")) {
+                    o.put("spoken_reply_error",
+                            spoken.optString("error", ""));
+                }
+            }
+        }
+        putAgentState(o);
+        return o;
+    }
+
+    private void executeVoiceCommand(VoiceCommand.Parsed parsed,
+            JSONObject req, JSONObject o) throws Exception {
+        switch (parsed.kind) {
+            case NONE:
+                o.put("ok", true);
+                o.put("executed", false);
+                o.put("error", "command_not_recognized");
+                o.put("reply_text", "Não entendi: \"" + o.optString(
+                        "heard_text", "") + "\".");
+                return;
+            case STOP_SPEAKING:
+                VoiceSpeaker.stop(appContext);
+                o.put("ok", true);
+                o.put("executed", true);
+                o.put("reply_text", "");
+                return;
+            case HOME: {
+                boolean shown = MainActivity.bringToFront(
+                        appContext, "home");
+                o.put("ok", shown);
+                o.put("executed", shown);
+                if (!shown) o.put("error", "home_failed");
+                o.put("reply_text", shown ? "Tela inicial." : "");
+                return;
+            }
+            case BACK:
+                voiceKey(o, "back", "Voltando.");
+                return;
+            case OK:
+                voiceKey(o, "ok", "");
+                return;
+            case NAV_UP:
+                voiceKey(o, "up", "");
+                return;
+            case NAV_DOWN:
+                voiceKey(o, "down", "");
+                return;
+            case NAV_LEFT:
+                voiceKey(o, "left", "");
+                return;
+            case NAV_RIGHT:
+                voiceKey(o, "right", "");
+                return;
+            case PAUSE:
+                // DPAD_CENTER e a rota provada de pausar/retomar nos
+                // apps do HY320 (YouCine/Cinegato ignoram tecla de
+                // midia; YouTube TV pausa e mostra os controles).
+                voiceKey(o, "ok", "Pausado.");
+                o.put("media_route", "dpad_center");
+                return;
+            case RESUME:
+                voiceKey(o, "ok", "Continuando.");
+                o.put("media_route", "dpad_center");
+                return;
+            case VOLUME_UP:
+            case VOLUME_DOWN: {
+                boolean up = parsed.kind == VoiceCommand.Kind.VOLUME_UP;
+                boolean ok = true;
+                for (int i = 0; i < parsed.repeat; i++) {
+                    JSONObject step = remoteAction("remote_key",
+                            new JSONObject().put("key",
+                                    up ? "vol_up" : "vol_down"));
+                    ok = step.optBoolean("ok") && ok;
+                }
+                o.put("ok", ok);
+                o.put("executed", ok);
+                o.put("steps", parsed.repeat);
+                putVolume(o);
+                if (!ok) o.put("error", "key_injection_failed");
+                o.put("reply_text", ok
+                        ? (up ? "Volume aumentado." : "Volume abaixado.")
+                        : "");
+                return;
+            }
+            case VOLUME_MUTE:
+            case VOLUME_UNMUTE: {
+                boolean mute = parsed.kind
+                        == VoiceCommand.Kind.VOLUME_MUTE;
+                android.media.AudioManager am =
+                        (android.media.AudioManager) appContext
+                                .getSystemService(Context.AUDIO_SERVICE);
+                boolean ok = am != null;
+                if (ok) {
+                    am.adjustStreamVolume(
+                            android.media.AudioManager.STREAM_MUSIC,
+                            mute ? android.media.AudioManager.ADJUST_MUTE
+                                 : android.media.AudioManager.ADJUST_UNMUTE,
+                            0);
+                }
+                o.put("ok", ok);
+                o.put("executed", ok);
+                putVolume(o);
+                if (!ok) o.put("error", "audio_service_unavailable");
+                o.put("reply_text", ok
+                        ? (mute ? "Mudo." : "Som de volta.") : "");
+                return;
+            }
+            case OPEN_APP: {
+                java.util.List<AppCatalog.AppEntry> apps =
+                        AppCatalog.list(appContext, false);
+                java.util.List<String> labels =
+                        new java.util.ArrayList<String>();
+                for (AppCatalog.AppEntry app : apps) labels.add(app.label);
+                java.util.List<String> candidates =
+                        new java.util.ArrayList<String>();
+                int match = VoiceCommand.matchApp(
+                        parsed.arg, labels, candidates);
+                if (match == -2) {
+                    o.put("ok", true);
+                    o.put("executed", false);
+                    o.put("error", "app_ambiguous");
+                    o.put("candidates", new JSONArray(candidates));
+                    o.put("reply_text", "Qual deles: "
+                            + joinPt(candidates) + "?");
+                    return;
+                }
+                if (match < 0) {
+                    o.put("ok", true);
+                    o.put("executed", false);
+                    o.put("error", "app_not_found");
+                    o.put("reply_text", "Não achei o aplicativo "
+                            + parsed.arg + ".");
+                    return;
+                }
+                AppCatalog.AppEntry app = apps.get(match);
+                String mode = MainActivity.dispatchOpenApp(
+                        appContext, app);
+                o.put("ok", mode != null);
+                o.put("executed", mode != null);
+                o.put("package", app.packageName);
+                o.put("label", app.label);
+                o.put("dispatch_mode", mode == null ? "failed" : mode);
+                if (mode == null) o.put("error", "launch_failed");
+                o.put("reply_text", mode != null
+                        ? "Abrindo " + app.label + "." : "");
+                return;
+            }
+            case MUSICAS_BOAS: {
+                // A URL da playlist mora no atalho do Remote, nao no
+                // Launcher (nunca registrada aqui). O Remote manda
+                // playlist_url junto; sem ela, reconhecido mas nao
+                // executado, pedindo a URL — sem chute.
+                String url = req.optString("playlist_url", "").trim();
+                boolean valid = url.matches(
+                        "https://www\\.youtube\\.com/playlist\\?list="
+                                + "[A-Za-z0-9_-]{10,64}");
+                if (!valid) {
+                    o.put("ok", true);
+                    o.put("executed", false);
+                    o.put("error", "playlist_url_required");
+                    o.put("needs", "playlist_url");
+                    o.put("reply_text",
+                            "Manda o link das músicas boas que eu toco.");
+                    return;
+                }
+                String mode = MainActivity
+                        .dispatchOpenYoutubePlaylist(appContext, url);
+                if (mode != null) {
+                    YoutubeAutoOpen.start(appContext, url,
+                            "Músicas boas");
+                }
+                o.put("ok", mode != null);
+                o.put("executed", mode != null);
+                o.put("label", "Músicas boas");
+                o.put("dispatch_mode", mode == null ? "failed" : mode);
+                if (mode == null) o.put("error", "launch_failed");
+                o.put("reply_text", mode != null
+                        ? "Tocando suas músicas boas." : "");
+                return;
+            }
+            default:
+                o.put("ok", false);
+                o.put("executed", false);
+                o.put("error", "command_not_recognized");
+                o.put("reply_text", "");
+        }
+    }
+
+    /** Tecla pelo mesmo caminho do remote_key (helper + reservas). */
+    private void voiceKey(JSONObject o, String key, String reply)
+            throws Exception {
+        JSONObject r = remoteAction("remote_key",
+                new JSONObject().put("key", key));
+        boolean ok = r.optBoolean("ok");
+        o.put("ok", ok);
+        o.put("executed", ok);
+        o.put("key", key);
+        o.put("keycode", r.optInt("keycode", 0));
+        if (!ok) o.put("error", "key_injection_failed");
+        o.put("reply_text", ok ? reply : "");
+    }
+
+    private void putVolume(JSONObject o) throws Exception {
+        android.media.AudioManager am = (android.media.AudioManager)
+                appContext.getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return;
+        o.put("volume", am.getStreamVolume(
+                android.media.AudioManager.STREAM_MUSIC));
+        o.put("volume_max", am.getStreamMaxVolume(
+                android.media.AudioManager.STREAM_MUSIC));
+        o.put("muted", am.isStreamMute(
+                android.media.AudioManager.STREAM_MUSIC));
+    }
+
+    private static String joinPt(java.util.List<String> items) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) b.append(i == items.size() - 1 ? " ou " : ", ");
+            b.append(items.get(i));
+        }
+        return b.toString();
+    }
 
     // v4.50: direct injection helper (JarvisInputHelper, shell
     // app_process, InputManager inject, no `input` process per key).
@@ -1726,6 +2586,8 @@ final class LanServer {
             int button = req.optInt("button", 1);
             LaserCursor.flash(appContext);
             boolean ok = helperSend("TAP " + px + " " + py + " " + button);
+            if (!ok) ok = InputHelperBootstrap.adbReserve(appContext,
+                    "input tap " + px + " " + py);
             o.put("inject_ms", helperLastInjectMs);
             o.put("ok", ok); o.put("executed", true);
             o.put("button", button);
@@ -1741,6 +2603,9 @@ final class LanServer {
             int ticks = req.optInt("ticks", 0);
             int px = LaserCursor.pixelX(), py = LaserCursor.pixelY();
             boolean ok = helperSend("SCROLL " + px + " " + py + " " + ticks);
+            if (!ok) ok = InputHelperBootstrap.adbReserve(appContext,
+                    "input swipe " + px + " " + py + " " + px + " "
+                    + (py - ticks * 120) + " 200");
             o.put("inject_ms", helperLastInjectMs);
             o.put("ok", ok);
             if (!ok) o.put("error", "scroll_injection_failed");
@@ -1773,6 +2638,8 @@ final class LanServer {
         else code = 0;
         if (code == 0) { o.put("ok", false); o.put("error", "unknown_key"); return o; }
         boolean ok = helperSend("KEY " + code);
+        if (!ok) ok = InputHelperBootstrap.adbReserve(appContext,
+                "input keyevent " + code);
         if (!ok && (code == 24 || code == 25)) {
             android.media.AudioManager am = (android.media.AudioManager)
                     appContext.getSystemService(Context.AUDIO_SERVICE);
@@ -1947,6 +2814,123 @@ final class LanServer {
             in.close();
         }
         os.flush();
+    }
+
+
+    // v4.65: Remote self-update. The launcher embeds the newest
+    // Remote APK (assets/remote/, synced by sync-remote-asset.sh)
+    // and serves version + APK only on this authenticated LAN
+    // channel, so the phone updates in one tap, no folders.
+    private JSONObject remoteVersion() throws Exception {
+        InputStream in = appContext.getAssets().open(
+                "remote/remote-version.json");
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            return new JSONObject(bos.toString("UTF-8"));
+        } finally {
+            in.close();
+        }
+    }
+
+    private void serveRemoteApk(Socket socket) throws Exception {
+        JSONObject meta = remoteVersion();
+        long bytes = meta.optLong("bytes", 0);
+        String sha = meta.optString("sha256", "");
+        State.log(appContext, "remote_apk_download v"
+                + meta.optString("version_name", "?"));
+        OutputStream os = socket.getOutputStream();
+        os.write(("HTTP/1.1 200 OK\r\n"
+                + "Content-Type: application/vnd.android.package-archive\r\n"
+                + "Content-Length: " + bytes
+                + "\r\nContent-Disposition: attachment; "
+                + "filename=\"jarvis-remote.apk\""
+                + "\r\nX-Jarvis-Sha256: " + sha
+                + "\r\nConnection: close\r\n\r\n")
+                .getBytes(StandardCharsets.UTF_8));
+        InputStream in = appContext.getAssets().open(
+                "remote/jarvis-remote.apk");
+        try {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+        } finally {
+            in.close();
+        }
+        os.flush();
+    }
+
+    /**
+     * v4.70 single-scan QR landing page, served by the projector
+     * itself so the URL already carries the current IP and the
+     * current token (dynamic QR, owner decision). With the
+     * Remote installed, the deep link opens it and it saves
+     * IP+token at once. Without it, the APK download starts by
+     * itself (big button as fallback) and the pending session
+     * bound to this phone's address lets the app connect alone
+     * on first open after installing: one scan total. The token
+     * only ever goes to the phone that scanned, never to a log.
+     */
+    private String setupHtml(String token, boolean valid) {
+        String ip = localIp();
+        String safeToken = valid && token != null ? token : "";
+        String deepLink = ConnectQrPayload.deepLink(ip, PORT, safeToken);
+        StringBuilder h = new StringBuilder();
+        h.append("<!DOCTYPE html><html lang=\"pt-BR\"><head>")
+         .append("<meta charset=\"utf-8\">")
+         .append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
+         .append("<title>Jarvis Remote</title><style>")
+         .append("body{font-family:sans-serif;background:#07101e;color:#fff;")
+         .append("margin:0;padding:28px 20px;text-align:center}")
+         .append("h1{color:#00c8ff;font-size:30px;margin:8px 0}")
+         .append("p{font-size:19px;line-height:1.45;color:#d7e6f5}")
+         .append(".btn{display:block;background:#00a8d8;color:#fff;")
+         .append("font-size:22px;font-weight:bold;text-decoration:none;")
+         .append("padding:18px;border-radius:14px;margin:22px auto;max-width:420px}")
+         .append(".ghost{background:#13263f;color:#9fd8f2}")
+         .append("ol{text-align:left;max-width:420px;margin:18px auto;")
+         .append("font-size:19px;line-height:1.6;color:#d7e6f5}")
+         .append("</style></head><body>");
+        if (!valid) {
+            h.append("<h1>Este QR Code ficou antigo</h1>")
+             .append("<p>No projetor, abra <b>Conectar celular ")
+             .append("(QR Code)</b> de novo e aponte a câmera para o ")
+             .append("código novo da tela. Ele é gerado na hora, com o ")
+             .append("endereço atual do projetor.</p>");
+        } else {
+            h.append("<h1>Conectar ao projetor</h1>")
+             .append("<p id=\"msg\">Abrindo o Jarvis Remote…</p>")
+             .append("<a class=\"btn ghost\" href=\"").append(deepLink)
+             .append("\">Já tenho o app — conectar</a>")
+             .append("<div id=\"dl\" style=\"display:none\">")
+             .append("<p>Ainda não tem o controle no celular? ")
+             .append("O download já vai começar.</p>")
+             .append("<a class=\"btn\" id=\"dlbtn\" href=\"/remote/setup/apk?t=")
+             .append(safeToken).append("\">Baixar o controle</a>")
+             .append("<ol><li>Instale o aplicativo (o celular pode ")
+             .append("pedir permissão uma vez)</li>")
+             .append("<li>Abra o <b>Jarvis Remote</b></li>")
+             .append("<li>Pronto: ele se conecta sozinho. ")
+             .append("<b>Não precisa ler o QR Code de novo.</b></li></ol>")
+             .append("<p>Se demorar mais de 10 minutos para instalar, ")
+             .append("aí sim aponte a câmera de novo para o QR Code ")
+             .append("na tela do projetor.</p></div>")
+             .append("<script>")
+             .append("setTimeout(function(){location.href='")
+             .append(deepLink).append("';},300);")
+             .append("setTimeout(function(){")
+             .append("if(document.hidden)return;")
+             .append("document.getElementById('dl').style.display='block';")
+             .append("document.getElementById('msg').textContent=")
+             .append("'Se o aplicativo não abriu, baixe ele aqui:';")
+             .append("document.getElementById('dlbtn').click();")
+             .append("},1800);")
+             .append("</script>");
+        }
+        h.append("</body></html>");
+        return h.toString();
     }
 
     private JSONObject upload(InputStream in, String query, String lenHeader)
@@ -2455,6 +3439,17 @@ final class LanServer {
                 + "function hidMove(dx,dy){post('http://127.0.0.1:18766/',"
                 + "{action:'mouse_move',dx:dx,dy:dy})}"
                 + "</script></body></html>";
+    }
+
+    private static boolean isYoutubeUrl(String url) {
+        try {
+            String host = android.net.Uri.parse(url).getHost();
+            return host != null && (host.equals("youtube.com")
+                    || host.endsWith(".youtube.com")
+                    || host.equals("youtu.be"));
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static String sanitize(String s) {

@@ -3,21 +3,44 @@
     package="com.thedrackjesus.jarvisremotehid">
 
     <!-- Phone companion: Bluetooth HID mouse + native gyro, plus a
-         Wi-Fi coordination channel to the projector Jarvis (v1.6
-         dual channel: Wi-Fi fixes pairing, Bluetooth carries the
-         pointer). Token is typed once by the user and kept only in
-         this app's private preferences on the phone. -->
+         Wi-Fi coordination channel to the projector Jarvis.
+         v5.1: dynamic QR Code on the projector screen (current IP
+         + token, one scan: deep link when installed, pending
+         session after installing, in-app scanner when not
+         connected) and automatic rediscovery on IP change.
+         CAMERA is only for reading that QR inside the app.
+         v5.3: voice commands. RECORD_AUDIO is requested only on
+         the mic tap (system SpeechRecognizer pt-BR + local TTS
+         fallback); opening the app touches no microphone. -->
+    <!-- Package visibility for the system speech services. -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
     <uses-permission android:name="android.permission.BLUETOOTH"
         android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN"
         android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.camera"
+        android:required="false" />
+    <uses-feature android:name="android.hardware.microphone"
+        android:required="false" />
     <uses-feature android:name="android.hardware.bluetooth" android:required="true" />
     <uses-feature android:name="android.hardware.sensor.gyroscope" android:required="false" />
 
@@ -31,11 +54,19 @@
             android:name=".MainActivity"
             android:exported="true"
             android:label="Jarvis Remote"
+            android:launchMode="singleTop"
             android:screenOrientation="portrait"
             android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- QR Code on the projector screen (setup page deep link) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="jarvisremote" android:host="connect" />
             </intent-filter>
         </activity>
     <service

@@ -99,6 +99,7 @@ final class AdSkipper {
 
     private static void loop() {
         int skipStreak = 0;
+        int barStreak = 0;
         int clearStreak = 0;
         int clicksThisAd = 0;
         long lastClickTs = 0L;
@@ -115,9 +116,15 @@ final class AdSkipper {
                     }
                     continue;
                 }
+                // Teto de seguranca: duck nunca passa de 60s.
+                if (ducked && System.currentTimeMillis() - duckedSince
+                        > MAX_DUCK_MS) {
+                    restoreVolume(ctx, "duck_timeout");
+                    if (!"idle".equals(state)) state = "idle";
+                }
                 Bitmap frame = CaptureManager.latestBitmapCopy();
                 if (frame == null) continue;
-                Detection d;
+                AdSkipDetect.Detection d;
                 try {
                     d = detect(frame);
                 } finally {
@@ -127,6 +134,7 @@ final class AdSkipper {
                 long now = System.currentTimeMillis();
                 if (d.skipBox != null) {
                     clearStreak = 0;
+                    barStreak = 0;
                     if (lastBox != null && similar(lastBox, d.skipBox)) {
                         skipStreak++;
                     } else {
@@ -139,7 +147,10 @@ final class AdSkipper {
                         event(ctx, "ad_detected skip_ready");
                     }
                     state = "skip_ready";
-                    duckVolume(ctx);
+                    // Duck so apos confirmacao (2 frames parecidos):
+                    // forma clara passageira do conteudo nao abaixa
+                    // o volume (falso positivo de 22/12/2026).
+                    if (skipStreak >= 2) duckVolume(ctx);
                     if (skipStreak >= 2
                             && clicksThisAd < MAX_CLICKS_PER_AD
                             && now - lastClickTs >= CLICK_COOLDOWN_MS) {
@@ -161,17 +172,23 @@ final class AdSkipper {
                 } else if (d.adBar) {
                     clearStreak = 0;
                     skipStreak = 0;
+                    barStreak++;
                     lastBox = null;
-                    if (!"ad".equals(state) && !"skip_ready".equals(state)
+                    if (barStreak >= 3
+                            && !"ad".equals(state)
+                            && !"skip_ready".equals(state)
                             && !"skipped".equals(state)) {
                         adsDetected++;
                         clicksThisAd = 0;
                         event(ctx, "ad_detected unskippable_yet");
                     }
-                    if (!"skipped".equals(state)) state = "ad";
-                    duckVolume(ctx);
+                    if (barStreak >= 3 && !"skipped".equals(state)) {
+                        state = "ad";
+                        duckVolume(ctx);
+                    }
                 } else {
                     skipStreak = 0;
+                    barStreak = 0;
                     lastBox = null;
                     clearStreak++;
                     if (clearStreak >= 3 && !"idle".equals(state)) {
@@ -207,85 +224,22 @@ final class AdSkipper {
                 && Math.abs(a[3] - b[3]) < 30;
     }
 
-    // ---- deteccao visual (pura, testavel) ----
+    // ---- deteccao visual (pura, em AdSkipDetect) ----
 
-    static final class Detection {
-        int[] skipBox; // x0,y0,x1,y1 em pixels da tela 1024x600
-        boolean adBar;
-    }
-
-    /**
-     * Analisa um frame (qualquer tamanho; coordenadas normalizadas
-     * para 1024x600). ROI do Pular: x 62%-99,5%, y 62%-93%.
-     * Pilula clara: pixels quase brancos (r,g,b > 205, canais
-     * proximos) formando caixa de 70-340 x 22-90 px (em 1024x600)
-     * com preenchimento >= 45% da caixa. Barra amarela: pixels
-     * amarelos (r>190,g>150,b<110) na faixa inferior y 94%-99,5%
-     * somando largura >= 8% da tela.
-     */
-    static Detection detect(Bitmap frame) {
+    static AdSkipDetect.Detection detect(Bitmap frame) {
         int w = frame.getWidth();
         int h = frame.getHeight();
         int[] px = new int[w * h];
         frame.getPixels(px, 0, w, 0, 0, w, h);
-        return detectPixels(px, w, h);
-    }
-
-    static Detection detectPixels(int[] px, int w, int h) {
-        Detection d = new Detection();
-        // Barra amarela inferior.
-        int y0 = (int) (h * 0.94), y1 = (int) (h * 0.995);
-        int yellow = 0;
-        for (int y = y0; y < y1; y++) {
-            int row = y * w;
-            for (int x = 0; x < w; x++) {
-                int c = px[row + x];
-                int r = (c >> 16) & 0xff, g = (c >> 8) & 0xff, b = c & 0xff;
-                if (r > 190 && g > 150 && b < 110) yellow++;
-            }
-        }
-        d.adBar = yellow > (int) (w * 0.08 * Math.max(1, y1 - y0) * 0.5);
-
-        // Pilula clara do Pular na ROI inferior direita.
-        int rx0 = (int) (w * 0.62), rx1 = (int) (w * 0.995);
-        int ry0 = (int) (h * 0.62), ry1 = (int) (h * 0.93);
-        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE;
-        int maxX = -1, maxY = -1, light = 0;
-        for (int y = ry0; y < ry1; y++) {
-            int row = y * w;
-            for (int x = rx0; x < rx1; x++) {
-                int c = px[row + x];
-                int r = (c >> 16) & 0xff, g = (c >> 8) & 0xff, b = c & 0xff;
-                if (r > 205 && g > 205 && b > 205
-                        && Math.abs(r - g) < 28 && Math.abs(g - b) < 28) {
-                    light++;
-                    if (x < minX) minX = x;
-                    if (x > maxX) maxX = x;
-                    if (y < minY) minY = y;
-                    if (y > maxY) maxY = y;
-                }
-            }
-        }
-        if (maxX >= 0) {
-            double sx = 1024.0 / w, sy = 600.0 / h;
-            int bw = (int) ((maxX - minX + 1) * sx);
-            int bh = (int) ((maxY - minY + 1) * sy);
-            double fill = light / (double) ((maxX - minX + 1)
-                    * (maxY - minY + 1));
-            if (bw >= 70 && bw <= 340 && bh >= 22 && bh <= 90
-                    && fill >= 0.45) {
-                d.skipBox = new int[] {
-                        (int) (minX * sx), (int) (minY * sy),
-                        (int) (maxX * sx), (int) (maxY * sy)};
-            }
-        }
-        return d;
+        return AdSkipDetect.detectPixels(px, w, h);
     }
 
     // ---- volume ----
 
     private static int savedVolume = -1;
     private static int duckedTo = -1;
+    private static long duckedSince;
+    private static final long MAX_DUCK_MS = 60000L;
 
     private static synchronized void duckVolume(Context ctx) {
         try {
@@ -308,6 +262,7 @@ final class AdSkipper {
             am.setStreamVolume(AudioManager.STREAM_MUSIC,
                     DUCK_VOLUME, 0);
             ducked = true;
+            duckedSince = System.currentTimeMillis();
             event(ctx, "volume_ducked " + cur + "->" + DUCK_VOLUME);
         } catch (Exception ignored) {}
     }
@@ -351,7 +306,7 @@ final class AdSkipper {
 
     /** Mesmo contrato do LanServer: helper vivo sem ACK = aceito,
      *  nunca duplicar na reserva. */
-    private static boolean helperSend(Context ctx, String msg) {
+    static boolean helperSend(Context ctx, String msg) {
         DatagramSocket sock = null;
         try {
             sock = new DatagramSocket();

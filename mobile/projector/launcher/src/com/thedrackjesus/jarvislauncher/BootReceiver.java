@@ -20,6 +20,8 @@ public class BootReceiver extends BroadcastReceiver {
             State.log(context, "boot receiver action=" + action);
             PowerControl.ensureNoUnlock(context, "receiver-" + action);
             LauncherService.start(context, "receiver-" + action);
+            LauncherService.scheduleRelaunch(context, 5 * 1000L, 15,
+                    "post-" + action);
             LauncherService.scheduleRelaunch(context, 15 * 1000L, 8,
                     "post-" + action);
             LauncherService.scheduleRelaunch(context, 60 * 1000L, 9,

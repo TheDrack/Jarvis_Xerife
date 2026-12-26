@@ -134,6 +134,181 @@ public class MainActivity extends Activity {
         return "background";
     }
 
+    /** Open a validated YouTube playlist URL in YouTube TV. */
+    static String dispatchOpenYoutubePlaylist(Context appContext,
+            final String url) {
+        final Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                .setPackage("com.google.android.youtube.tv")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        final MainActivity activity = instance;
+        State.setLastOpen(appContext, "dispatched_unconfirmed",
+                "com.google.android.youtube.tv", "Músicas boas",
+                activity != null && foreground
+                        ? "activity_dispatch" : "background_dispatch");
+        pendingOpenPackage = "com.google.android.youtube.tv";
+        pendingOpenLabel = "Músicas boas";
+        pendingOpenTs = System.currentTimeMillis();
+        try {
+            if (activity != null && foreground) {
+                activity.runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        try { activity.startActivity(intent); }
+                        catch (Exception e) {
+                            State.setLastOpen(activity, "launch_failed",
+                                    "com.google.android.youtube.tv",
+                                    "Músicas boas",
+                                    e.getClass().getSimpleName());
+                        }
+                    }
+                });
+                return "activity";
+            }
+            appContext.startActivity(intent);
+            return "background";
+        } catch (Exception e) {
+            State.setLastOpen(appContext, "launch_failed",
+                    "com.google.android.youtube.tv", "Músicas boas",
+                    e.getClass().getSimpleName());
+            pendingOpenPackage = "";
+            return null;
+        }
+    }
+
+    /** Open a user-created http(s) link shortcut (Remote Atalhos).
+     *  YouTube links prefer YouTube TV; anything else goes to the
+     *  app that claims the link. Validation lives in LanServer. */
+    static String dispatchOpenLink(Context appContext, final String url,
+                                   final String label) {
+        return dispatchOpenLink(appContext, url, label, "");
+    }
+
+    /** Apps that claim this link via VIEW+BROWSABLE (the "Abrir com"
+     *  candidates), as "package|label" lines. Empty when none. */
+    static java.util.List<String> linkHandlers(Context appContext,
+                                               String url) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        try {
+            Intent probe = new Intent(Intent.ACTION_VIEW,
+                    Uri.parse(url))
+                    .addCategory(Intent.CATEGORY_BROWSABLE);
+            for (android.content.pm.ResolveInfo ri : appContext
+                    .getPackageManager()
+                    .queryIntentActivities(probe, 0)) {
+                if (ri.activityInfo == null) continue;
+                CharSequence label = ri.loadLabel(
+                        appContext.getPackageManager());
+                out.add(ri.activityInfo.packageName + "|"
+                        + (label == null ? ri.activityInfo.packageName
+                                : label.toString()));
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    static String dispatchOpenLink(Context appContext, final String url,
+                                   final String label,
+                                   final String targetPackage) {
+        return dispatchOpenLink(appContext, url, label, targetPackage,
+                false);
+    }
+
+    static String dispatchOpenLink(Context appContext, final String url,
+                                   final String label,
+                                   final String targetPackage,
+                                   final boolean chooser) {
+        Uri uri = Uri.parse(url);
+        String host = uri.getHost() == null ? "" : uri.getHost();
+        boolean youtube = host.equals("youtube.com")
+                || host.endsWith(".youtube.com") || host.equals("youtu.be");
+        Intent view = new Intent(Intent.ACTION_VIEW, uri)
+                .addCategory(Intent.CATEGORY_BROWSABLE);
+        if (chooser) {
+            // "Abrir com...": Android lists only apps claiming the
+            // link; no package pin, YouTube included.
+            if (linkHandlers(appContext, url).isEmpty()) return null;
+            final Intent pick = Intent.createChooser(view,
+                    "Abrir com\u2026")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            State.setLastOpen(appContext, "dispatched_unconfirmed",
+                    "chooser", label, "chooser_dispatch");
+            try {
+                final MainActivity act = instance;
+                if (act != null && foreground) {
+                    act.runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            try { act.startActivity(pick); }
+                            catch (Exception e) {
+                                State.setLastOpen(act, "launch_failed",
+                                        "chooser", label,
+                                        e.getClass().getSimpleName());
+                            }
+                        }
+                    });
+                    return "chooser_activity";
+                }
+                appContext.startActivity(pick);
+                return "chooser_background";
+            } catch (Exception e) {
+                State.setLastOpen(appContext, "launch_failed",
+                        "chooser", label,
+                        e.getClass().getSimpleName());
+                return null;
+            }
+        }
+        final Intent intent = view
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | (youtube ? Intent.FLAG_ACTIVITY_CLEAR_TASK : 0));
+        if (targetPackage != null && !targetPackage.isEmpty()) {
+            intent.setPackage(targetPackage);
+        } else if (youtube) {
+            intent.setPackage("com.google.android.youtube.tv");
+        }
+        android.content.pm.ResolveInfo resolved = appContext
+                .getPackageManager().resolveActivity(intent, 0);
+        if (resolved == null
+                || (targetPackage != null && !targetPackage.isEmpty()
+                        && resolved.activityInfo != null
+                        && "android".equals(
+                                resolved.activityInfo.packageName))) {
+            // No deep link in the target app (YouCine/Cinegato expose
+            // none): caller falls back to open app + search.
+            if (targetPackage != null && !targetPackage.isEmpty()) {
+                return null;
+            }
+            intent.setPackage(null);
+            if (appContext.getPackageManager().resolveActivity(intent, 0)
+                    == null) return null;
+        }
+        final MainActivity activity = instance;
+        State.setLastOpen(appContext, "dispatched_unconfirmed",
+                youtube ? "com.google.android.youtube.tv" : host,
+                label, activity != null && foreground
+                        ? "activity_dispatch" : "background_dispatch");
+        try {
+            if (activity != null && foreground) {
+                activity.runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        try { activity.startActivity(intent); }
+                        catch (Exception e) {
+                            State.setLastOpen(activity, "launch_failed",
+                                    host, label,
+                                    e.getClass().getSimpleName());
+                            activity.toast("N\u00e3o abriu: " + label);
+                        }
+                    }
+                });
+                return "activity";
+            }
+            appContext.startActivity(intent);
+            return "background";
+        } catch (Exception e) {
+            State.setLastOpen(appContext, "launch_failed", host, label,
+                    e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
     /** Open an official Android flow (installer/uninstaller) from the
      *  visible launcher; the user confirms there. Returns false when the
      *  launcher is not in front, so LAN callers never claim a false ok. */
@@ -198,9 +373,19 @@ public class MainActivity extends Activity {
     private TextView pendingView;
     private GridView grid;
     private Button transmitButton;
+    private String connectPhoneReturn = "settings";
     private boolean captureReturnToPrevious;
     private View homeView;
     private String currentScreen = "home";
+    // Tutorial/Ajuda (v4.69): passo visível, para onde Sair volta
+    // ("home" na primeira abertura, "help" vindo do menu da Ajuda)
+    // e as views vivas do passo para confirmação visual/pulso.
+    private int tutorialStep;
+    private String tutorialReturnTo = "home";
+    private TextView tutorialBadgeView;
+    private TextView tutorialConfirmView;
+    private Button tutorialNextButton;
+    private View tutorialPulseView;
     private TextView sectionStatusView;
     private TextView sectionDetailView;
     private TextView remoteTestView;
@@ -255,6 +440,18 @@ public class MainActivity extends Activity {
             }, 350L);
         } else if (requested != null && !"home".equals(requested)) {
             showScreen(requested);
+        } else if (!State.tutorialOffered(this)
+                && State.approvalKind(this).isEmpty()) {
+            // Primeira abertura: oferece o tutorial uma única vez.
+            // Marca como oferecido ANTES de mostrar, para um processo
+            // recriado nunca prender a Home de novo; Home/Voltar/Sair
+            // saem na hora e o progresso fica em Configurações →
+            // Ajuda / Tutorial. Pedido explícito de tela (aprovação,
+            // transmitir, box) e YouTube em frente nunca caem aqui:
+            // isto é só onCreate sem tela pedida.
+            State.setTutorialOffered(this);
+            tutorialReturnTo = "home";
+            showScreen("tutorial");
         }
         LauncherService.start(this);
         reloadApps(true);
@@ -309,6 +506,23 @@ public class MainActivity extends Activity {
         String requested = intent == null ? null : intent.getStringExtra("screen");
         if ("transmit".equals(requested)) {
             toggleTransmit(true);
+        } else if (requested == null && intent != null
+                && intent.hasCategory(Intent.CATEGORY_HOME)
+                && ("tutorial".equals(currentScreen)
+                        || "help".equals(currentScreen))) {
+            // Home físico dentro do tutorial/Ajuda sai para a grade,
+            // sempre: o tutorial nunca prende a Home. Se o passo era
+            // a prática de Home, confirma e já salva o próximo passo
+            // para o Continuar da Ajuda.
+            if ("tutorial".equals(currentScreen)
+                    && Tutorial.step(tutorialStep).task == Tutorial.TASK_HOME) {
+                State.setTutorialTaskDone(this,
+                        Tutorial.step(tutorialStep).id, true);
+                State.setTutorialStep(this, tutorialStep + 1);
+                toast("✓ Isso! Você voltou para a Home. Continue em "
+                        + "Configurações → Ajuda / Tutorial.");
+            }
+            showScreen("home");
         } else if (requested != null && !requested.isEmpty()) {
             showScreen(requested);
         } else if (!State.approvalKind(this).isEmpty()) {
@@ -346,6 +560,15 @@ public class MainActivity extends Activity {
             showScreen("approval");
             return;
         }
+        if ("tutorial".equals(currentScreen)) {
+            // Volta de uma prática que saiu do Jarvis (YouTube):
+            // reconstrói o passo para o ✓/progresso refletirem o
+            // que ficou salvo, em vez do selo antigo pulsando.
+            showTutorialStep(tutorialStep);
+            handler.removeCallbacks(ticker);
+            handler.postDelayed(ticker, 5000L);
+            return;
+        }
         refreshHeader();
         handler.removeCallbacks(ticker);
         handler.postDelayed(ticker, 5000L);
@@ -359,6 +582,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         foreground = false;
         handler.removeCallbacks(ticker);
+        stopTutorialPulse();
         if (!pendingOpenPackage.isEmpty()
                 && System.currentTimeMillis() - pendingOpenTs < 6000L) {
             State.setLastOpen(this, "confirmed_foreground_transition",
@@ -437,6 +661,20 @@ public class MainActivity extends Activity {
             }
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
                 recordRemoteKey(event);
+            }
+            return true;
+        }
+        if ("tutorial".equals(currentScreen)
+                && Tutorial.step(tutorialStep).task == Tutorial.TASK_VOLUME
+                && (event.getKeyCode() == KeyEvent.KEYCODE_VOLUME_UP
+                        || event.getKeyCode() == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            // Prática de volume: a tecla física ajusta de verdade
+            // (com a barrinha do sistema) e confirma na tela. Fora
+            // deste passo, volume segue o caminho normal.
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                adjustVolume(event.getKeyCode()
+                        == KeyEvent.KEYCODE_VOLUME_UP ? 1 : -1);
+                markTutorialTaskDone(true);
             }
             return true;
         }
@@ -620,6 +858,24 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if ("tutorial".equals(currentScreen)) {
+            // Voltar físico = passo anterior; no primeiro passo sai
+            // para onde o tutorial foi aberto (Home ou Ajuda).
+            if (tutorialStep > 0) {
+                showTutorialStep(tutorialStep - 1);
+            } else {
+                showScreen(tutorialReturnTo);
+            }
+            return;
+        }
+        if ("connect_phone".equals(currentScreen)) {
+            showScreen(connectPhoneReturn);
+            return;
+        }
+        if ("help".equals(currentScreen)) {
+            showScreen("settings");
+            return;
+        }
         if ("approval".equals(currentScreen)) {
             rejectApproval();
             return;
@@ -695,6 +951,21 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         transmitLp.leftMargin = dp(10);
         header.addView(transmitButton, transmitLp);
+
+        Button qrButton = footerButton("\uD83D\uDCF7 Conectar celular",
+                new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                connectPhoneReturn = "home";
+                showScreen("connect_phone");
+            }
+        });
+        qrButton.setTextSize(18);
+        LinearLayout.LayoutParams qrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        qrLp.leftMargin = dp(10);
+        header.addView(qrButton, qrLp);
 
         LinearLayout clockBox = new LinearLayout(this);
         clockBox.setOrientation(LinearLayout.VERTICAL);
@@ -1084,14 +1355,35 @@ public class MainActivity extends Activity {
     }
 
     private void showScreen(String screen) {
+        stopTutorialPulse();
         currentScreen = screen;
         applyProjectorBrightness();
+        if ("tutorial".equals(screen)
+                || screen.startsWith("tutorial:")) {
+            int step = State.tutorialStep(this);
+            if (screen.startsWith("tutorial:")) {
+                try {
+                    step = Integer.parseInt(screen.substring(9));
+                } catch (Exception ignored) {
+                }
+            }
+            View tutorial = buildTutorialScreen(step);
+            setContentView(tutorial);
+            applyProjectorTransform(tutorial);
+            return;
+        }
         if ("home".equals(screen)) {
             setContentView(homeView);
             applyProjectorTransform(homeView);
             reloadApps();
             refreshHeader();
             if (grid != null) grid.requestFocus();
+            return;
+        }
+        if ("connect_phone".equals(screen)) {
+            View connect = buildConnectPhoneScreen();
+            setContentView(connect);
+            applyProjectorTransform(connect);
             return;
         }
         if ("approval".equals(screen)) {
@@ -1314,6 +1606,151 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * v4.70 "Conectar celular (QR Code)", single scan: big
+     * dynamic QR generated when this screen opens, carrying the
+     * current IP and current permanent token (owner decision
+     * 22/12/2026; only shown on demand, never fixed/printed).
+     * With the Remote installed it opens and configures itself;
+     * without it, the setup page downloads the APK and the
+     * pending session lets the app connect alone on first open.
+     * Nobody types an IP or token, and nobody scans twice.
+     */
+    private View buildConnectPhoneScreen() {
+        final long openedAt = System.currentTimeMillis();
+        final String qrIp = LanServer.localIp();
+        String url = ConnectQrPayload.build(qrIp, LanServer.PORT,
+                State.token(this));
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.HORIZONTAL);
+        root.setBackgroundColor(Color.rgb(7, 13, 26));
+        root.setPadding(dp(28), dp(18), dp(28), dp(18));
+        root.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        left.setGravity(Gravity.CENTER);
+        ImageView qrView = new ImageView(this);
+        qrView.setBackgroundColor(Color.WHITE);
+        qrView.setPadding(dp(14), dp(14), dp(14), dp(14));
+        if (!url.isEmpty()) {
+            try {
+                qrView.setImageBitmap(qrBitmap(QrCode.encode(url), dp(360)));
+            } catch (Exception ignored) {
+            }
+        }
+        left.addView(qrView, new LinearLayout.LayoutParams(
+                dp(388), dp(388)));
+        root.addView(left);
+
+        LinearLayout right = new LinearLayout(this);
+        right.setOrientation(LinearLayout.VERTICAL);
+        right.setPadding(dp(34), 0, 0, 0);
+        TextView title = new TextView(this);
+        title.setText("Conectar celular");
+        title.setTextSize(36);
+        title.setTextColor(Color.rgb(0, 200, 255));
+        title.setTypeface(title.getTypeface(),
+                android.graphics.Typeface.BOLD);
+        right.addView(title);
+        TextView body = new TextView(this);
+        body.setText("Aponte a câmera do celular para o código.\n\n"
+                + "• Se o Jarvis Remote já estiver no celular, ele abre "
+                + "e se configura sozinho.\n"
+                + "• Se não estiver, a página baixa o controle: "
+                + "instale, abra o aplicativo e ele se conecta "
+                + "sozinho, sem ler o código de novo.\n\n"
+                + "Celular e projetor no mesmo Wi-Fi. "
+                + "Não precisa digitar nada.");
+        body.setTextSize(20);
+        body.setTextColor(Color.WHITE);
+        body.setPadding(0, dp(14), 0, dp(10));
+        right.addView(body);
+        final TextView status = new TextView(this);
+        status.setTextSize(18);
+        status.setTextColor(Color.rgb(255, 214, 90));
+        status.setText("Esperando o celular… "
+                + "O código é gerado na hora, com o endereço atual "
+                + "do projetor.");
+        right.addView(status);
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setPadding(0, dp(18), 0, 0);
+        Button again = footerButton("Atualizar QR Code",
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        showScreen("connect_phone");
+                    }
+                });
+        again.setTextSize(19);
+        again.setPadding(dp(20), dp(14), dp(20), dp(14));
+        buttons.addView(again);
+        Button back = footerButton("Voltar", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                showScreen(connectPhoneReturn);
+            }
+        });
+        back.setTextSize(19);
+        back.setPadding(dp(20), dp(14), dp(20), dp(14));
+        buttons.addView(back);
+        right.addView(buttons);
+        root.addView(right, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        back.requestFocus();
+
+        // Watch for the connection so the person sees success
+        // here too; if the projector IP changes while this
+        // screen is open, regenerate the QR with the new IP.
+        final Runnable watcher = new Runnable() {
+            @Override public void run() {
+                if (!"connect_phone".equals(currentScreen)) return;
+                if (AgentAccess.remoteLastConnectedAtMs() >= openedAt) {
+                    status.setTextColor(Color.rgb(120, 255, 170));
+                    status.setText("✓ Celular conectado! "
+                            + "O controle já funciona no celular.");
+                    return;
+                }
+                if (!qrIp.equals(LanServer.localIp())) {
+                    showScreen("connect_phone");
+                    return;
+                }
+                if (AgentAccess.pendingRemoteActive()) {
+                    status.setText("Celular leu o código ✓ "
+                            + "Instale e abra o Jarvis Remote: ele se "
+                            + "conecta sozinho.");
+                }
+                handler.postDelayed(this, 1000L);
+            }
+        };
+        handler.postDelayed(watcher, 1000L);
+        return root;
+    }
+
+    /** Renders the QR matrix (with quiet zone) as a crisp bitmap. */
+    private android.graphics.Bitmap qrBitmap(QrCode qr, int px) {
+        int quiet = 4;
+        int cells = qr.size + quiet * 2;
+        android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(
+                px, px, android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas canvas = new android.graphics.Canvas(bmp);
+        canvas.drawColor(Color.WHITE);
+        android.graphics.Paint paint = new android.graphics.Paint();
+        paint.setColor(Color.BLACK);
+        float cell = px / (float) cells;
+        for (int y = 0; y < qr.size; y++) {
+            for (int x = 0; x < qr.size; x++) {
+                if (!qr.module(x, y)) continue;
+                float left = (x + quiet) * cell;
+                float top = (y + quiet) * cell;
+                canvas.drawRect(left, top, left + cell + 0.5f,
+                        top + cell + 0.5f, paint);
+            }
+        }
+        return bmp;
+    }
+
     private View buildSection(String screen) {
         int pad = dp(20);
         LinearLayout root = new LinearLayout(this);
@@ -1372,6 +1809,8 @@ public class MainActivity extends Activity {
     }
 
     private String sectionTitle(String screen) {
+        if ("help".equals(screen)) return "Ajuda / Tutorial";
+        if ("connect_phone".equals(screen)) return "Conectar celular";
         if ("settings".equals(screen)) return "Configurações Jarvis";
         if ("apps".equals(screen)) return "Aplicativos";
         if ("files".equals(screen) || screen.startsWith("dir:")) return "Arquivos Jarvis";
@@ -1870,12 +2309,27 @@ public class MainActivity extends Activity {
             fillDirectory(new File(screen.substring(4)), list);
         } else if (screen.startsWith("app:")) {
             fillAppDetail(screen.substring(4), list);
+        } else if ("help".equals(screen)) {
+            fillHelp(list);
         } else if ("tools".equals(screen)) {
             fillTools(list);
         } else if ("system".equals(screen)) {
             fillSystem(list);
         } else if ("settings".equals(screen)) {
+            addGroup(list, "AJUDA");
+            addNav(list, "Ajuda / Tutorial",
+                    tutorialProgressLabel()
+                            + " • passo a passo para leigos, com prática guiada",
+                    "help");
             addGroup(list, "CONEXÕES");
+            addItem(list, "\uD83D\uDCF7 Conectar celular (QR Code)",
+                    "Aponte a câmera do celular: baixa o controle ou configura sozinho, sem digitar IP nem token",
+                    new ItemAction() {
+                        public void run() {
+                            connectPhoneReturn = "settings";
+                            showScreen("connect_phone");
+                        }
+                    });
             addNav(list, "Rede e Wi-Fi", "Wi-Fi e redes", "network");
             addNav(list, "Bluetooth Jarvis", "Parear, conectar HID e esquecer sem sair do Jarvis", "bluetooth");
             addNav(list, "Acesso remoto", "Jarvis LAN, SSH e RustDesk", "remote");
@@ -2177,6 +2631,14 @@ public class MainActivity extends Activity {
             addItem(list, "Token LAN", State.token(this) + "  •  revogável abaixo", new ItemAction() {
                 public void run() { detail("Token só na LAN doméstica; não exponha a porta."); }
             });
+            addItem(list, "Conectar outra IA", "Gera código de pareamento de 5 minutos", new ItemAction() {
+                public void run() {
+                    try {
+                        org.json.JSONObject r = AgentAccess.startPairing(MainActivity.this, null);
+                        detail("Código: " + r.optString("pairing_code") + "  •  aparelho " + r.optString("device_id"));
+                    } catch (Exception e) { detail("Falha ao gerar código."); }
+                }
+            });
             addItem(list, "Novo token LAN", "O antigo para de valer na hora", new ItemAction() {
                 public void run() {
                     State.rotateToken(MainActivity.this);
@@ -2198,6 +2660,562 @@ public class MainActivity extends Activity {
     }
 
 
+
+    // ------------------------------------------------ Tutorial / Ajuda
+    // Passo a passo para leigos (v4.69). Navegação só com setas/OK/
+    // Voltar, progresso salvo a cada passo, tarefa prática guiada
+    // quando segura e confirmação visual verde. Sair/Home funcionam
+    // em qualquer passo: o tutorial nunca prende a Home nem o
+    // YouTube, e a box do canto não muda de comportamento aqui.
+
+    private final Runnable tutorialPulse = new Runnable() {
+        @Override
+        public void run() {
+            View v = tutorialPulseView;
+            if (v == null || !"tutorial".equals(currentScreen)) return;
+            v.setAlpha(v.getAlpha() > 0.7f ? 0.45f : 1f);
+            handler.postDelayed(this, 550L);
+        }
+    };
+
+    private void startTutorialPulse(View view) {
+        stopTutorialPulse();
+        tutorialPulseView = view;
+        if (view != null) {
+            view.setAlpha(1f);
+            handler.postDelayed(tutorialPulse, 550L);
+        }
+    }
+
+    private void stopTutorialPulse() {
+        handler.removeCallbacks(tutorialPulse);
+        if (tutorialPulseView != null) tutorialPulseView.setAlpha(1f);
+        tutorialPulseView = null;
+    }
+
+    private String tutorialProgressLabel() {
+        if (State.tutorialCompleted(this)) return "Tutorial concluído ✓";
+        int step = Math.min(State.tutorialStep(this),
+                Tutorial.count() - 1);
+        if (step <= 0) return "Tutorial ainda não começado";
+        int pct = step * 100 / Math.max(1, Tutorial.count() - 1);
+        return "Passo " + (step + 1) + " de " + Tutorial.count()
+                + " • " + pct + "%";
+    }
+
+    private void openTutorial(int step, String returnTo) {
+        tutorialReturnTo = returnTo;
+        showScreen("tutorial:" + step);
+    }
+
+    /** Menu da Ajuda: continuar, repetir, tópicos e progresso. */
+    private void fillHelp(LinearLayout list) {
+        final int step = Math.min(State.tutorialStep(this),
+                Tutorial.count() - 1);
+        if (State.tutorialCompleted(this)) {
+            addItem(list, "Repetir o tutorial do início",
+                    "Você já concluiu ✓ • repetir apaga o progresso e as tarefas feitas",
+                    new ItemAction() {
+                        public void run() {
+                            State.resetTutorial(MainActivity.this);
+                            openTutorial(0, "help");
+                        }
+                    });
+        } else if (step > 0) {
+            addItem(list, "Continuar o tutorial",
+                    tutorialProgressLabel() + " • " + Tutorial.step(step).topic
+                            + ": " + Tutorial.step(step).title,
+                    new ItemAction() {
+                        public void run() { openTutorial(step, "help"); }
+                    });
+            addItem(list, "Começar do início (repetir)",
+                    "Apaga o progresso salvo e volta ao primeiro passo",
+                    new ItemAction() {
+                        public void run() {
+                            State.resetTutorial(MainActivity.this);
+                            openTutorial(0, "help");
+                        }
+                    });
+        } else {
+            addItem(list, "Começar o tutorial",
+                    Tutorial.count() + " passos curtos, com prática guiada e saída livre",
+                    new ItemAction() {
+                        public void run() { openTutorial(0, "help"); }
+                    });
+        }
+        addGroup(list, "TÓPICOS (ir direto ao assunto)");
+        for (int i = 0; i < Tutorial.count(); i++) {
+            final int index = i;
+            Tutorial.Step s = Tutorial.step(i);
+            boolean done = s.task != Tutorial.TASK_NONE
+                    && State.tutorialTaskDone(this, s.id);
+            addItem(list, (done ? "✓ " : "") + s.topic,
+                    s.title + (s.task == Tutorial.TASK_NONE
+                            ? "" : " • tem prática guiada"),
+                    new ItemAction() {
+                        public void run() { openTutorial(index, "help"); }
+                    });
+        }
+        addGroup(list, "PROGRESSO");
+        addItem(list, "Apagar progresso do tutorial",
+                tutorialProgressLabel() + " • volta ao início, sem apagar mais nada",
+                new ItemAction() {
+                    public void run() {
+                        State.resetTutorial(MainActivity.this);
+                        detail("Progresso do tutorial apagado.");
+                        showScreen("help");
+                    }
+                });
+    }
+
+    private Button tutorialNavButton(String label, ItemAction action) {
+        final ItemAction a = action;
+        Button b = footerButton(label, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { a.run(); }
+        });
+        b.setTextSize(17);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, dp(56), 1f);
+        lp.rightMargin = dp(8);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private Button tutorialTaskButton(String label, ItemAction action) {
+        final ItemAction a = action;
+        Button b = footerButton(label, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { a.run(); }
+        });
+        b.setTextSize(18);
+        b.setPadding(dp(18), dp(12), dp(18), dp(12));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(56));
+        lp.rightMargin = dp(10);
+        lp.topMargin = dp(10);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    /** Confirmação visual da tarefa prática do passo atual. */
+    private void markTutorialTaskDone(boolean focusNext) {
+        markTutorialTaskDone(focusNext,
+                "✓ Muito bem! Tarefa feita. Aperte Avançar quando quiser.");
+    }
+
+    private void markTutorialTaskDone(boolean focusNext, String message) {
+        Tutorial.Step s = Tutorial.step(tutorialStep);
+        if (s.task == Tutorial.TASK_NONE) return;
+        State.setTutorialTaskDone(this, s.id, true);
+        stopTutorialPulse();
+        if (tutorialBadgeView != null) {
+            tutorialBadgeView.setText("✓ FEITO");
+            tutorialBadgeView.setBackground(rounded(
+                    Color.rgb(20, 90, 45), Color.rgb(80, 220, 140), 2));
+            tutorialBadgeView.setTextColor(Color.WHITE);
+        }
+        if (tutorialConfirmView != null) {
+            tutorialConfirmView.setText(message);
+            tutorialConfirmView.setVisibility(View.VISIBLE);
+        }
+        if (focusNext && tutorialNextButton != null) {
+            tutorialNextButton.requestFocus();
+        }
+    }
+
+    private View buildTutorialScreen(int requestedStep) {
+        final int step = Math.max(0,
+                Math.min(Tutorial.count() - 1, requestedStep));
+        tutorialStep = step;
+        State.setTutorialStep(this, step);
+        final Tutorial.Step s = Tutorial.step(step);
+        final boolean last = step == Tutorial.count() - 1;
+        final boolean taskDone = s.task != Tutorial.TASK_NONE
+                && State.tutorialTaskDone(this, s.id);
+
+        int pad = dp(24);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.rgb(7, 13, 26));
+        root.setPadding(pad, dp(14), pad, dp(12));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView headerTitle = new TextView(this);
+        headerTitle.setText("Ajuda • Tutorial");
+        headerTitle.setTextSize(17);
+        headerTitle.setTextColor(Color.rgb(0, 200, 255));
+        headerTitle.setTypeface(headerTitle.getTypeface(),
+                android.graphics.Typeface.BOLD);
+        header.addView(headerTitle);
+        TextView progressText = new TextView(this);
+        progressText.setText("Passo " + (step + 1) + " de "
+                + Tutorial.count() + "  •  " + s.topic);
+        progressText.setTextSize(15);
+        progressText.setTextColor(Color.rgb(160, 185, 215));
+        progressText.setGravity(Gravity.END);
+        header.addView(progressText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(header);
+
+        // Barra de progresso em segmentos: amarelo = passo atual,
+        // azul = já passou, escuro = falta. Cor só, sem mover nada.
+        LinearLayout segments = new LinearLayout(this);
+        segments.setOrientation(LinearLayout.HORIZONTAL);
+        segments.setPadding(0, dp(8), 0, dp(4));
+        for (int i = 0; i < Tutorial.count(); i++) {
+            View seg = new View(this);
+            seg.setBackgroundColor(i == step
+                    ? Color.rgb(255, 214, 0)
+                    : i < step ? Color.rgb(0, 200, 255)
+                            : Color.rgb(30, 55, 90));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, dp(7), 1f);
+            lp.rightMargin = i == Tutorial.count() - 1 ? 0 : dp(4);
+            segments.addView(seg, lp);
+        }
+        root.addView(segments);
+
+        TextView title = new TextView(this);
+        title.setText(s.title);
+        title.setTextSize(30);
+        title.setTextColor(Color.WHITE);
+        title.setTypeface(title.getTypeface(),
+                android.graphics.Typeface.BOLD);
+        title.setPadding(0, dp(6), 0, dp(4));
+        root.addView(title);
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        TextView body = new TextView(this);
+        body.setText(s.body);
+        body.setTextSize(20);
+        body.setLineSpacing(0f, 1.25f);
+        body.setTextColor(Color.rgb(230, 240, 255));
+        content.addView(body);
+
+        Button firstTaskButton = null;
+        if (s.task != Tutorial.TASK_NONE) {
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setBackground(rounded(Color.rgb(13, 24, 44),
+                    Color.rgb(255, 214, 0), 2));
+            card.setPadding(dp(18), dp(12), dp(18), dp(14));
+            LinearLayout.LayoutParams cardLp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            cardLp.topMargin = dp(14);
+            card.setLayoutParams(cardLp);
+
+            tutorialBadgeView = new TextView(this);
+            tutorialBadgeView.setText(taskDone ? "✓ FEITO" : "● TENTE AGORA");
+            tutorialBadgeView.setTextSize(15);
+            tutorialBadgeView.setTypeface(tutorialBadgeView.getTypeface(),
+                    android.graphics.Typeface.BOLD);
+            tutorialBadgeView.setTextColor(taskDone
+                    ? Color.WHITE : Color.BLACK);
+            tutorialBadgeView.setBackground(rounded(
+                    taskDone ? Color.rgb(20, 90, 45)
+                            : Color.rgb(255, 214, 0),
+                    taskDone ? Color.rgb(80, 220, 140) : Color.WHITE, 2));
+            tutorialBadgeView.setPadding(dp(12), dp(5), dp(12), dp(5));
+            tutorialBadgeView.setLayoutParams(
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT));
+            card.addView(tutorialBadgeView);
+
+            TextView taskText = new TextView(this);
+            taskText.setText(s.taskText);
+            taskText.setTextSize(18);
+            taskText.setLineSpacing(0f, 1.25f);
+            taskText.setTextColor(Color.WHITE);
+            taskText.setPadding(0, dp(8), 0, 0);
+            card.addView(taskText);
+
+            LinearLayout actions = new LinearLayout(this);
+            actions.setOrientation(LinearLayout.HORIZONTAL);
+            actions.setGravity(Gravity.CENTER_VERTICAL);
+            if (s.task == Tutorial.TASK_HOME) {
+                firstTaskButton = tutorialTaskButton(
+                        "⌂ Ir para a Home agora", new ItemAction() {
+                            public void run() {
+                                State.setTutorialTaskDone(
+                                        MainActivity.this, s.id, true);
+                                State.setTutorialStep(
+                                        MainActivity.this, step + 1);
+                                toast("✓ Isso! Você voltou para a Home. "
+                                        + "Continue em Configurações → "
+                                        + "Ajuda / Tutorial.");
+                                showScreen("home");
+                            }
+                        });
+                actions.addView(firstTaskButton);
+            } else if (s.task == Tutorial.TASK_YOUTUBE) {
+                firstTaskButton = tutorialTaskButton(
+                        "▶ Abrir o YouTube agora", new ItemAction() {
+                            public void run() {
+                                AppCatalog.AppEntry app =
+                                        AppCatalog.findByPackage(
+                                                MainActivity.this,
+                                                "com.google.android.youtube.tv");
+                                if (app == null) {
+                                    app = AppCatalog.findByLabelContains(
+                                            MainActivity.this, "youtube");
+                                }
+                                if (app == null) {
+                                    toast("YouTube não encontrado neste "
+                                            + "aparelho. Pode só avançar.");
+                                    return;
+                                }
+                                State.setTutorialTaskDone(
+                                        MainActivity.this, s.id, true);
+                                State.setTutorialStep(
+                                        MainActivity.this, step + 1);
+                                if (dispatchOpenApp(
+                                        MainActivity.this, app) == null) {
+                                    toast("Não abriu: " + app.label
+                                            + ". Pode só avançar.");
+                                }
+                            }
+                        });
+                actions.addView(firstTaskButton);
+            } else if (s.task == Tutorial.TASK_VOLUME) {
+                Button down = tutorialTaskButton("Volume −",
+                        new ItemAction() {
+                            public void run() {
+                                adjustVolume(-1);
+                                markTutorialTaskDone(false);
+                            }
+                        });
+                actions.addView(down);
+                firstTaskButton = tutorialTaskButton("Volume +",
+                        new ItemAction() {
+                            public void run() {
+                                adjustVolume(1);
+                                markTutorialTaskDone(false);
+                            }
+                        });
+                actions.addView(firstTaskButton);
+            } else if (s.task == Tutorial.TASK_BOX) {
+                firstTaskButton = tutorialTaskButton(
+                        "≡ Mostrar a box do canto", new ItemAction() {
+                            public void run() {
+                                if (!Tools.canOverlay(MainActivity.this)) {
+                                    toast("A box precisa da permissão de "
+                                            + "sobreposição: Ferramentas → "
+                                            + "Atalhos / box do canto.");
+                                    return;
+                                }
+                                // Mesmo caminho do botão Atalhos da
+                                // Home: a box não muda de comportamento.
+                                if (OverlayHud.show(MainActivity.this)) {
+                                    markTutorialTaskDone(false,
+                                            "✓ Box aberta no canto superior "
+                                            + "direito. Escolha Ocultar para "
+                                            + "recolher e depois Avançar.");
+                                } else {
+                                    toast("A box não abriu neste "
+                                            + "firmware. Pode só avançar.");
+                                }
+                            }
+                        });
+                actions.addView(firstTaskButton);
+            } else if (s.task == Tutorial.TASK_LASER_DEMO) {
+                final TextView dot = new TextView(this);
+                dot.setText("●");
+                dot.setTextSize(44);
+                dot.setTextColor(Color.rgb(255, 45, 45));
+                dot.setGravity(Gravity.CENTER);
+                dot.setVisibility(View.INVISIBLE);
+                dot.setLayoutParams(new LinearLayout.LayoutParams(
+                        dp(72), dp(56)));
+                firstTaskButton = tutorialTaskButton(
+                        "● Mostrar mira de exemplo", new ItemAction() {
+                            public void run() {
+                                // Só desenho nesta tela: o laser de
+                                // verdade nunca liga pelo tutorial.
+                                dot.setVisibility(View.VISIBLE);
+                                markTutorialTaskDone(false,
+                                        "✓ Essa é a mira. No uso real ela "
+                                        + "segue o celular e clica onde "
+                                        + "está apontando.");
+                                startTutorialPulse(dot);
+                            }
+                        });
+                actions.addView(firstTaskButton);
+                actions.addView(dot);
+            } else if (s.task == Tutorial.TASK_PAIR) {
+                firstTaskButton = tutorialTaskButton(
+                        "Gerar código de pareamento", new ItemAction() {
+                            public void run() {
+                                try {
+                                    org.json.JSONObject r =
+                                            AgentAccess.startPairing(
+                                                    MainActivity.this, null);
+                                    markTutorialTaskDone(false,
+                                            "✓ Código: "
+                                            + r.optString("pairing_code")
+                                            + "  •  vale 5 minutos, uma vez "
+                                            + "só. Informe na IA para "
+                                            + "conectar.");
+                                } catch (Exception e) {
+                                    toast("Não consegui gerar o código "
+                                            + "agora. Pode só avançar.");
+                                }
+                            }
+                        });
+                actions.addView(firstTaskButton);
+            }
+            if (actions.getChildCount() > 0) card.addView(actions);
+            content.addView(card);
+            if (!taskDone) startTutorialPulse(tutorialBadgeView);
+        } else {
+            tutorialBadgeView = null;
+        }
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFocusable(false);
+        scroll.addView(content);
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        tutorialConfirmView = new TextView(this);
+        tutorialConfirmView.setTextSize(17);
+        tutorialConfirmView.setTypeface(
+                tutorialConfirmView.getTypeface(),
+                android.graphics.Typeface.BOLD);
+        tutorialConfirmView.setTextColor(Color.WHITE);
+        tutorialConfirmView.setBackground(rounded(
+                Color.rgb(20, 90, 45), Color.rgb(80, 220, 140), 2));
+        tutorialConfirmView.setPadding(dp(14), dp(9), dp(14), dp(9));
+        LinearLayout.LayoutParams confirmLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        confirmLp.topMargin = dp(8);
+        confirmLp.bottomMargin = dp(8);
+        tutorialConfirmView.setLayoutParams(confirmLp);
+        if (taskDone) {
+            tutorialConfirmView.setText(
+                    "✓ Você já fez esta tarefa. Pode avançar ou repetir.");
+            tutorialConfirmView.setVisibility(View.VISIBLE);
+        } else {
+            tutorialConfirmView.setVisibility(View.GONE);
+        }
+        root.addView(tutorialConfirmView);
+
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        nav.setGravity(Gravity.CENTER_VERTICAL);
+        Button backButton = tutorialNavButton("← Voltar",
+                new ItemAction() {
+                    public void run() {
+                        if (step > 0) showTutorialStep(step - 1);
+                        else showScreen(tutorialReturnTo);
+                    }
+                });
+        nav.addView(backButton);
+        Button skipButton = tutorialNavButton("Pular",
+                new ItemAction() {
+                    public void run() {
+                        if (last) {
+                            State.setTutorialCompleted(
+                                    MainActivity.this, true);
+                            showScreen("home");
+                        } else {
+                            showTutorialStep(step + 1);
+                        }
+                    }
+                });
+        nav.addView(skipButton);
+        Button repeatButton = tutorialNavButton("↺ Repetir",
+                new ItemAction() {
+                    public void run() {
+                        if (last) {
+                            State.resetTutorial(MainActivity.this);
+                            showTutorialStep(0);
+                        } else {
+                            // Repetir o passo: limpa só a confirmação
+                            // desta tarefa para praticar de novo.
+                            State.setTutorialTaskDone(
+                                    MainActivity.this, s.id, false);
+                            showTutorialStep(step);
+                        }
+                    }
+                });
+        nav.addView(repeatButton);
+        Button exitButton = tutorialNavButton("Sair",
+                new ItemAction() {
+                    public void run() {
+                        State.setTutorialStep(MainActivity.this, step);
+                        showScreen(tutorialReturnTo);
+                    }
+                });
+        nav.addView(exitButton);
+        tutorialNextButton = tutorialNavButton(
+                step == 0 ? "Começar →"
+                        : last ? "Concluir ✓" : "Avançar →",
+                new ItemAction() {
+                    public void run() {
+                        if (last) {
+                            State.setTutorialCompleted(
+                                    MainActivity.this, true);
+                            State.setTutorialStep(MainActivity.this, step);
+                            toast("Tutorial concluído ✓ "
+                                    + "Ajuda fica em Configurações.");
+                            showScreen("home");
+                        } else {
+                            showTutorialStep(step + 1);
+                        }
+                    }
+                });
+        tutorialNextButton.setLayoutParams(new LinearLayout.LayoutParams(
+                0, dp(56), 1.25f));
+        nav.addView(tutorialNextButton);
+        root.addView(nav);
+
+        TextView hint = new TextView(this);
+        hint.setText("Setas andam  •  OK confirma  •  Voltar = passo "
+                + "anterior  •  Home sai para a tela inicial");
+        hint.setTextSize(13);
+        hint.setTextColor(Color.rgb(120, 145, 175));
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(0, dp(6), 0, 0);
+        root.addView(hint);
+
+        if (s.task == Tutorial.TASK_FOCUS && !taskDone) {
+            // Prática do primeiro passo: trocar o botão amarelo com
+            // as setas confirma, sem tirar o foco da pessoa.
+            View.OnFocusChangeListener practiced =
+                    new View.OnFocusChangeListener() {
+                        @Override
+                        public void onFocusChange(View v, boolean hasFocus) {
+                            if (hasFocus) markTutorialTaskDone(false);
+                        }
+                    };
+            backButton.setOnFocusChangeListener(practiced);
+            skipButton.setOnFocusChangeListener(practiced);
+            repeatButton.setOnFocusChangeListener(practiced);
+            exitButton.setOnFocusChangeListener(practiced);
+        }
+
+        // Foco inicial: no botão da tarefa quando há prática pendente
+        // (é onde a ação acontece), senão em Avançar/Começar.
+        if (firstTaskButton != null && !taskDone) {
+            firstTaskButton.requestFocus();
+        } else {
+            tutorialNextButton.requestFocus();
+        }
+        return root;
+    }
+
+    private void showTutorialStep(int step) {
+        showScreen("tutorial:" + step);
+    }
 
     // ------------------------------------------------- internal file manager
     // Real Jarvis file manager: roots and folders listed and navigated

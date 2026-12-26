@@ -3,7 +3,11 @@
 Código-fonte do Jarvis que roda no projetor HY320 (Android 11) e do
 controle no celular. Importado para o repositório em 21/12/2026
 (Launcher 4.53 / Remote 4.2) para sair da VM e entrar no CI: a lógica
-pura do Remote roda no pytest (`tests/projector/`).
+pura roda no pytest (`tests/projector/`). Snapshot sincronizado com a
+fonte que buildou o Launcher 4.74 (versionCode 79, embutindo o Remote
+5.3) e o Remote 5.3 (versionCode 53) em 26/12/2026 — fatia (a) de voz,
+abaixo. Build verde não é prova em aparelho: ver "prova física
+pendente".
 
 ## Estrutura
 
@@ -81,12 +85,10 @@ cd remote   && ./build.sh   # roda os testes JVM e gera jarvis-laser-hid.apk
   `"GET /capture.jpg"` (método+path) e os argumentos são
   `{method, path}`. Token do dono e Remote do celular
   (navigate/open/status/message) não precisam de aprovação.
-- Snapshot defasado: este `launcher/` é a base 4.53; o pareamento
-  (4.68+) e o gate por digest (4.73) vivem na fonte atual fora do
-  snapshot, e `AgentAccess/PendingPairSession/DigestApproval` foram
-  trazidos para cá para o CI guardar a lógica. A sincronização completa
-  do Launcher atual para o snapshot é trabalho separado — até lá, o
-  `LanServer` deste snapshot ainda não chama `AgentAccess`.
+- Snapshot sincronizado em 26/12/2026 com a fonte completa do Launcher
+  4.74 / Remote 5.3 (pareamento, gate por digest, QR de conexão,
+  tutorial, automação do YouTube e voz). APKs, chave de assinatura,
+  token e certificado continuam fora, como acima.
 
 ## Testes
 
@@ -95,7 +97,57 @@ pytest tests/projector -q
 ```
 
 Compila e roda os testes JVM puros do Remote (fallback, fila HID,
-touchpad híbrido, matemática do laser, diagnóstico, log de uso),
-confere contratos do Launcher (dedupe, allowlist UDP, comparação de
-token em tempo constante, standby sem `lockNow`) e garante que
-nenhum binário/segredo entrou na árvore.
+touchpad híbrido, matemática do laser, diagnóstico, log de uso e voz)
+e do Launcher (voz/estado do agente), confere contratos do Launcher
+(dedupe, allowlist UDP, comparação de token em tempo constante,
+standby sem `lockNow`, ações/escopos de voz) e garante que nenhum
+binário/segredo entrou na árvore.
+
+## Voz — fatia (a) projetor + celular (26/12/2026)
+
+Frente de voz aprovada pelo Comandante (opção C). Fatia (a)
+implementada e buildada; **não instalada em aparelho** — a tentativa
+de 26/12/2026 não alcançou o Termux (conexão fechada pelo outro lado).
+
+- **Launcher 4.74** (versionCode 79): TTS do sistema em pt-BR,
+  preguiçoso, sem duck/audio focus, `STREAM_MUSIC` no volume atual.
+  Ações LAN `voice_speak`/`voice_stop`/`voice_state` (escopo
+  `message`), `voice_status` (escopo `status`) e `voice_command`
+  (escopo `navigate` + escopo do comando). Nenhum escopo novo de
+  pareamento. Rate limit: fala 12/min, comando 30/min; texto de fala
+  ≤500 chars, comando ≤200 (`VoiceGuard.java`).
+- **Remote 5.3** (versionCode 53): botão 🎤 Voz na barra
+  Teclado|Voz|Atalhos; STT `SpeechRecognizer` pt-BR por toque, com
+  `RECORD_AUDIO` pedida só no toque. Parser determinístico em
+  português (`VoiceCommandParser.java`): home, voltar, volume, mudo,
+  pausar/retomar, setas, OK, abrir app, "músicas boas" (com
+  `playlist_url`), transmitir tela, ditado ("diga/fala …") e "para de
+  falar". Ambíguo ou não reconhecido nunca executa chute — responde
+  falando. Power por voz é recusado (dessincroniza a lâmpada do
+  HY320). Fallback de TTS local no celular.
+- **Contrato de estados** compartilhado e espelhado nos dois apps:
+  `idle/listening/thinking/executing/speaking`, com transições e TTL
+  (`AgentState.java` no Launcher, `VoiceState.java` no Remote).
+- **Builds (26/12/2026, fora do repo):** Launcher
+  `jarvis-launcher-v4.74.apk` sha256
+  `c0e139b8fbc635ce11fb6af7c3cc29674923a96f3e1abeeee95183e4d644d74a`
+  (embute o Remote 5.3); Remote `jarvis-remote-v5.3.apk` sha256
+  `533861cb95e86e332f6c95cb467bc2b5b2a7c73a6106f8ff9b04c477f39ca477`.
+  Testes JVM novos verdes no build: Launcher AgentState (43 checks),
+  VoiceGuard (26), VoiceCommand (43); Remote 13 existentes + 3 novos.
+- **Prova física pendente** (passo exato, com o aparelho livre):
+  1. Instalar o Launcher 4.74 no HY320 pela atualização silenciosa e
+     o Remote 5.3 no Redmi 12; conferir versão instalada nos dois.
+  2. Motor TTS do HY320: `voice_speak` com texto curto e ouvir a fala
+     em pt-BR no volume atual, sem abaixar o conteúdo (sem duck).
+  3. STT no Redmi 12: tocar 🎤 Voz, conceder `RECORD_AUDIO` no toque,
+     dizer um comando de cada família (home, volume, pausar, abrir
+     app, "músicas boas", ditado, "para de falar") e um ambíguo —
+     ambíguo tem que responder falando, sem executar.
+  4. Ponta a ponta: comando falado no celular executando no projetor
+     e estados `listening→thinking→executing→speaking→idle` coerentes
+     nos dois apps (`voice_status`).
+  5. Regressão de botões após a atualização silenciosa (D-pad, OK,
+     touchpad, laser) antes de declarar a fatia funcionando.
+- **Próximas fatias** (não implementadas): wake word local leve,
+  Voice ID fail-closed e loop Pilot.
