@@ -21,6 +21,7 @@ from pydantic import (
 
 from app.domain.intelligence.contracts import (
     IntelligenceObservation,
+    ObservationConfidenceProfile,
     SourceObservationReference,
     semantic_observation_hash,
 )
@@ -251,12 +252,20 @@ class WorldModelProjectionRecord(BaseModel):
 
 
 class WorldModelSnapshotView(BaseModel):
-    """Read model joining immutable source evidence to its active projection."""
+    """Read model joining immutable source evidence to its active projection.
+
+    ``confidence`` is the ADR-007 profile declared by the producer and
+    stored in the evidence payload (ADR-004 snapshot JSONB); it is
+    read back from that payload, never copied into the claim or
+    projection rows. Legacy snapshots stored before the profile
+    existed expose ``None`` (unknown, never backfilled or invented).
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     snapshot: WorldModelSnapshotRecord
     active_projection: WorldModelProjectionRecord
+    confidence: ObservationConfidenceProfile | None = None
 
     @model_validator(mode="after")
     def validate_snapshot_projection_pair(self) -> "WorldModelSnapshotView":
