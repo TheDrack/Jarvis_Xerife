@@ -321,13 +321,12 @@ def test_status_ledger_must_cover_all_roadmap_criteria(tmp_path):
         _selector(root).find_next_mission()
 
 
-def test_real_repository_keeps_c1_pending_but_blocks_auto_generation_until_design_review():
+def test_real_repository_c1_verified_blocks_auto_generation_until_next_design_review():
     selector = RoadmapMissionSelector()
 
     assert selector.find_next_mission() is None
-    assert "canonical identity" in selector.hold_reason
-    assert "confidence semantics" in selector.hold_reason
-    assert "Supabase graph persistence" in selector.hold_reason
+    assert "C1-WORLD-MODEL verified" in selector.hold_reason
+    assert "assertions" in selector.hold_reason
 
 
 def test_c1_mission_requires_all_c0_acceptance_criteria(tmp_path):
@@ -418,7 +417,7 @@ def test_real_repository_status_ledger_covers_production_roadmap_criteria():
         criterion_id: records[criterion_id]["state"]
         for criterion_id in ROADMAP_CRITERIA
     } == {criterion_id: "verified" for criterion_id in ROADMAP_CRITERIA}
-    assert records["C1-WORLD-MODEL"]["state"] == "pending"
+    assert records["C1-WORLD-MODEL"]["state"] == "verified"
 
 
 @pytest.mark.parametrize("criterion_id", ROADMAP_CRITERIA)
@@ -527,7 +526,7 @@ def test_get_progress_counts_blocked_criteria_without_marking_them_complete(tmp_
     assert progress["phase_progress"]["C0"]["blocked"] == 1
 
 
-def test_real_manifest_keeps_c1_pending_and_blocks_unsafe_autonomous_generation():
+def test_real_manifest_c1_verified_and_no_autonomous_generation_without_next_criterion():
     root = Path(__file__).resolve().parents[2]
     selector = RoadmapMissionSelector(repository_root=root)
 
@@ -535,19 +534,19 @@ def test_real_manifest_keeps_c1_pending_and_blocks_unsafe_autonomous_generation(
 
     progress = selector.get_progress()
     assert progress["total_criteria"] == 4
-    assert progress["completed_criteria"] == 3
-    assert progress["pending_criteria"] == 1
-    assert progress["completion_rate"] == 0.75
+    assert progress["completed_criteria"] == 4
+    assert progress["pending_criteria"] == 0
+    assert progress["completion_rate"] == 1.0
     assert progress["phase_progress"]["C0"]["verified"] == 3
-    assert progress["phase_progress"]["C1"]["pending"] == 1
+    assert progress["phase_progress"]["C1"]["verified"] == 1
     assert set(progress["phase_progress"]) == {"C0", "C1"}
     assert progress["next_mission"] is None
     assert progress["status"] == "blocked"
-    assert "canonical identity" in progress["hold_reason"]
+    assert "C1-WORLD-MODEL verified" in progress["hold_reason"]
 
     manifest = json.loads((root / "data" / "roadmap_missions.json").read_text(encoding="utf-8"))
     missions = {mission["criterion_id"]: mission for mission in manifest["missions"]}
-    assert missions["C1-WORLD-MODEL"]["status"] == "blocked"
+    assert missions["C1-WORLD-MODEL"]["status"] == "complete"
     assert missions["C1-WORLD-MODEL"]["risk"] == "high"
     assert set(missions["C1-WORLD-MODEL"]["depends_on"]) == set(ROADMAP_CRITERIA)
     assert len(missions) == 1

@@ -289,3 +289,36 @@ Resolve a decisão 3 da seção 8 para as duas fontes públicas projetadas
   content-addressed): replay com a mesma política é duplicata
   idempotente; mudança de política/completude é novo snapshot, nunca
   conflito de idempotência contra o perfil anterior.
+
+## 13. Fechamento do C1 — decisão aprovada em 2026-12-26
+
+O responsável pelo projeto aprovou em 2026-12-26 o fechamento do critério
+`C1-WORLD-MODEL` sobre o slice identidade + evidência + confiança +
+reconstrução, provado ponta a ponta pelas PRs #958 (perfil de confiança,
+merge `bf40a4e`), #959 (política do produtor USGS/NASA da seção 12, merge
+`f84037f`), #960 (consulta por escopo com proveniência e confiança, merge
+`7c801402`) e #962 (aceitação dos itens 2/5/10/11/12 da seção 5 e
+reconstrução integral determinística, merge `a67ad4ce`), todas com os três
+checks obrigatórios verdes. As evidências imutáveis estão no ledger de
+critérios de `docs/STATUS.md`.
+
+Decisões registradas neste fechamento:
+
+- **Assertions, change events e estado atual por entidade ficam fora do
+  C1** e passam a ser o próximo critério. A projeção do slice atual é link
+  de identidade por snapshot com evidências preservadas; afirmações
+  temporais tipadas, trilha de change events e materialização de estado
+  atual (itens 5, 6 e 13 da seção 5 em leitura literal) são a camada
+  seguinte, com desenho e DDL próprios. Nada disso é declarado como
+  entregue pelo C1.
+- **HMAC de identificadores sensíveis (item 9 da seção 5) é pendência
+  conhecida.** O slice atual não emite claim sensível nem de baixa entropia
+  (fontes públicas USGS/NASA, identidade provider-specific), então o digest
+  SHA-256 simples vigente não protege identificador sensível nenhum. Antes
+  de qualquer fonte com identificador sensível entrar, a fronteira de
+  identidade deve aplicar HMAC com segredo versionado ou encaminhar ao
+  armazenamento sensível, conforme a seção 11.4.
+- A política de confiança aprovada é a da seção 12
+  (`source_reliability = 0.95`, método `official-public-feed`, versão `1`;
+  `observation_confidence` por completude ponderada; identidade e asserção
+  `null`).

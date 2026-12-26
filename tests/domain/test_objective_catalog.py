@@ -143,6 +143,6 @@ def test_roadmap_manifest_uses_canonical_objective_id_without_reclassifying_c1()
     (mission,) = manifest["missions"]
     assert mission["criterion_id"] == "C1-WORLD-MODEL"
     assert mission["legacy_capability_id"] == "objective:CAP-029"
-    # R1 renames the identifier only; eligibility is untouched.
-    assert mission["status"] == "blocked"
+    # R1 renames the identifier only; C1 closed verified em 2026-12-26.
+    assert mission["status"] == "complete"
     assert mission["risk"] == "high"
