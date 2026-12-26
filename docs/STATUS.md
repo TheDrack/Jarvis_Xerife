@@ -576,3 +576,17 @@ ADR-007 ainda sem evidência integrada completa:
 - proveniência/confiança ponta a ponta.
 
 O ledger de critérios cognitivos acima permanece com `C1-WORLD-MODEL` em `pending`.
+
+### Conversa de voz com o agente — endpoint pronto, desligado (2026-12-26)
+
+- `POST /v1/voice/chat` no Jarvis-api: cérebro da fala livre do Remote
+  (parser determinístico segue cobrindo comandos conhecidos). Auth é a
+  sessão mobile existente (`client=jarvis-mobile`, JWT 15 min, refresh
+  revogável só-hash); sem token válido, 401 antes de qualquer modelo.
+- Gemini free primeiro via `AIGateway` (`gemini-2.5-flash`), fallback
+  existente, timeout 12s, teto 220 tokens/600 caracteres, rate limit por
+  principal. Ação só proposta tipada do vocabulário do Remote; arriscada
+  com `requires_confirmation=true` decidido pelo servidor.
+- Nasce desligado (`JARVIS_VOICE_CHAT_ENABLED` ausente = 503 depois da
+  auth): merge/deploy não ativa. Ativação e rollback em
+  `docs/VOICE_CHAT.md`, atrás de aprovação de produção.
