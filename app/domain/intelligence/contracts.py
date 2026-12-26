@@ -8,7 +8,14 @@ from datetime import datetime, timezone
 from math import isfinite
 from typing import Any, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    field_validator,
+    model_validator,
+)
 
 
 class GeoPoint(BaseModel):
@@ -60,6 +67,63 @@ class SourceHealth(BaseModel):
     error_code: Optional[str] = None
 
 
+class ConfidenceDimension(BaseModel):
+    """One ADR-007 confidence dimension; unknown stays null, never 1.0.
+
+    A known value is finite and bounded to [0, 1] and must carry the
+    method and version that produced it. An unknown dimension is fully
+    null (value, method and version), so a half-declared score cannot
+    enter the contract.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    value: Optional[float] = None
+    method: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    version: Optional[str] = Field(default=None, min_length=1, max_length=40)
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def validate_value_type(cls, value: Any) -> Any:
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, (int, float))
+        ):
+            raise ValueError("confidence value must be a number or null")
+        return value
+
+    @model_validator(mode="after")
+    def validate_known_or_unknown(self) -> "ConfidenceDimension":
+        if self.value is None:
+            if self.method is not None or self.version is not None:
+                raise ValueError(
+                    "unknown confidence must keep method and version null"
+                )
+            return self
+        if not isfinite(self.value) or not 0.0 <= self.value <= 1.0:
+            raise ValueError("confidence value must be finite and within [0, 1]")
+        if not (self.method and self.method.strip()):
+            raise ValueError("known confidence requires a method")
+        if not (self.version and self.version.strip()):
+            raise ValueError("known confidence requires a version")
+        return self
+
+
+class ObservationConfidenceProfile(BaseModel):
+    """Versioned ADR-007 section 2.3 confidence profile (four dimensions).
+
+    The dimensions are independent concepts and are never collapsed into
+    one number, nor substituted by the prospecting ConfidenceAssessment
+    (0-100 scale) or by OSINT graph heuristics. Absent profile means the
+    observation declares no confidence at all.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    schema_version: int = Field(default=1, ge=1, le=1)
+    source_reliability: Optional[ConfidenceDimension] = None
+    observation_confidence: Optional[ConfidenceDimension] = None
+    identity_match_confidence: Optional[ConfidenceDimension] = None
+    assertion_confidence: Optional[ConfidenceDimension] = None
+
+
 class IntelligenceObservation(BaseModel):
     """One provider observation of a moving entity or mapped asset."""
 
@@ -74,6 +138,7 @@ class IntelligenceObservation(BaseModel):
         default_factory=dict, max_length=64
     )
     evidence: tuple[IntelligenceEvidence, ...] = Field(min_length=1, max_length=8)
+    confidence: Optional[ObservationConfidenceProfile] = None
 
     @field_validator("attributes")
     @classmethod
@@ -102,6 +167,12 @@ def semantic_observation_hash(observation: IntelligenceObservation) -> str:
     if not isinstance(observation, IntelligenceObservation):
         raise TypeError("observation must be an IntelligenceObservation")
     semantic = observation.model_dump(mode="json")
+    if semantic.get("confidence") is None:
+        # Legacy compatibility: snapshots stored before the ADR-007
+        # confidence profile existed hashed without this key. Omitting a
+        # null profile preserves their content_hash; an explicitly
+        # declared profile is part of the semantic content and changes it.
+        semantic.pop("confidence", None)
     evidence = semantic.get("evidence")
     if isinstance(evidence, list):
         semantic["evidence"] = [
