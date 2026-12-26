@@ -437,3 +437,22 @@ def test_worker_converted_event_quarantines_when_not_allowlisted():
     assert result["world_model"]["quarantined"] == 1
     assert result["world_model"]["inserted"] == 0
     assert repo.writes == []
+
+
+def test_rebuild_replays_evidence_in_deterministic_order():
+    """ADR-007 §5 item 10: rebuild order ignores input order."""
+    repo = FakeRepository()
+    late = observation(entity_id="quake-2").model_copy(
+        update={"observed_at": NOW + timedelta(hours=1)}
+    )
+    early = observation(entity_id="quake-1")
+    metrics = service(repo).rebuild([late, early], now=NOW)
+    assert metrics["inserted"] == 2
+    assert [w.source_snapshot.entity_id for w in repo.writes] == [
+        "quake-1",
+        "quake-2",
+    ]
+    # Integral replay of the same evidence is all duplicates.
+    again = service(repo).rebuild([early, late], now=NOW)
+    assert again["duplicate"] == 2
+    assert again["inserted"] == 0
