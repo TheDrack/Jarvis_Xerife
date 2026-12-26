@@ -30,13 +30,33 @@ javac -encoding UTF-8 -d build/test-classes \
   src/com/thedrackjesus/jarvisremotehid/HybridPad.java \
   src/com/thedrackjesus/jarvisremotehid/HidCommandQueue.java \
   src/com/thedrackjesus/jarvisremotehid/FallbackRouter.java \
-  tests/LaserMathTest.java tests/DiagTest.java tests/UsageLogTest.java tests/HybridPadTest.java tests/HidCommandQueueTest.java tests/FallbackRouterTest.java
+  src/com/thedrackjesus/jarvisremotehid/AppShortcuts.java \
+  src/com/thedrackjesus/jarvisremotehid/RemoteUpdate.java \
+  src/com/thedrackjesus/jarvisremotehid/Tutorial.java \
+  src/com/thedrackjesus/jarvisremotehid/ConnectLink.java \
+  src/com/thedrackjesus/jarvisremotehid/Discovery.java \
+  src/com/thedrackjesus/jarvisremotehid/QrPayload.java \
+  src/com/thedrackjesus/jarvisremotehid/ConnectFlow.java \
+  src/com/thedrackjesus/jarvisremotehid/VoiceState.java \
+  src/com/thedrackjesus/jarvisremotehid/VoiceCommandParser.java \
+  src/com/thedrackjesus/jarvisremotehid/VoiceActions.java \
+  tests/LaserMathTest.java tests/DiagTest.java tests/UsageLogTest.java tests/HybridPadTest.java tests/HidCommandQueueTest.java tests/FallbackRouterTest.java tests/AppShortcutsTest.java tests/RemoteUpdateTest.java tests/TutorialTest.java tests/ConnectLinkTest.java tests/DiscoveryTest.java tests/QrPayloadTest.java tests/ConnectFlowTest.java tests/VoiceStateTest.java tests/VoiceCommandParserTest.java tests/VoiceActionsTest.java
 java -cp build/test-classes com.thedrackjesus.jarvisremotehid.LaserMathTest
 java -cp build/test-classes com.thedrackjesus.jarvisremotehid.DiagTest
 java -cp build/test-classes com.thedrackjesus.jarvisremotehid.UsageLogTest
 java -cp build/test-classes com.thedrackjesus.jarvisremotehid.HybridPadTest
 java -cp build/test-classes com.thedrackjesus.jarvisremotehid.HidCommandQueueTest
 java -cp build/test-classes com.thedrackjesus.jarvisremotehid.FallbackRouterTest
+java -cp build/test-classes com.thedrackjesus.jarvisremotehid.AppShortcutsTest
+java -cp build/test-classes com.thedrackjesus.jarvisremotehid.RemoteUpdateTest
+java -cp build/test-classes com.thedrackjesus.jarvisremotehid.TutorialTest
+java -cp build/test-classes com.thedrackjesus.jarvisremotehid.ConnectLinkTest
+java -cp build/test-classes com.thedrackjesus.jarvisremotehid.DiscoveryTest
+java -cp build/test-classes com.thedrackjesus.jarvisremotehid.QrPayloadTest
+java -cp build/test-classes com.thedrackjesus.jarvisremotehid.ConnectFlowTest
+java -cp build/test-classes com.thedrackjesus.jarvisremotehid.VoiceStateTest
+java -cp build/test-classes com.thedrackjesus.jarvisremotehid.VoiceCommandParserTest
+java -cp build/test-classes com.thedrackjesus.jarvisremotehid.VoiceActionsTest
 
 echo "== aapt2 compile/link =="
 mkdir -p build/classes build/dex build/res
@@ -46,18 +66,20 @@ rm -f build/res/*.flat
   -I "$ANDROID_JAR" \
   --manifest AndroidManifest.xml \
   --min-sdk-version 28 --target-sdk-version 31 \
-  --version-code 42 --version-name 4.2 \
+  --version-code 53 --version-name 5.3 \
   build/res/*.flat
 
 echo "== javac =="
 find src -name '*.java' > build/sources.txt
 javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$ANDROID_JAR" \
+  -cp libs/zxing-core-3.5.3.jar \
   -d build/classes @build/sources.txt
 
 echo "== d8 =="
 rm -rf build/dex && mkdir -p build/dex
 "$BT/d8" --release --min-api 28 --lib "$ANDROID_JAR" \
-  --output build/dex $(find build/classes -name '*.class')
+  --output build/dex $(find build/classes -name '*.class') \
+  libs/zxing-core-3.5.3.jar
 
 echo "== package/align/sign =="
 cp build/unsigned.apk build/with-dex.apk

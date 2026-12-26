@@ -32,6 +32,9 @@ PURE_JVM_SOURCES = [
     "HybridPad.java",
     "HidCommandQueue.java",
     "FallbackRouter.java",
+    "VoiceState.java",
+    "VoiceCommandParser.java",
+    "VoiceActions.java",
 ]
 PURE_JVM_TESTS = [
     "LaserMathTest",
@@ -40,6 +43,9 @@ PURE_JVM_TESTS = [
     "HybridPadTest",
     "HidCommandQueueTest",
     "FallbackRouterTest",
+    "VoiceStateTest",
+    "VoiceCommandParserTest",
+    "VoiceActionsTest",
 ]
 
 FORBIDDEN_SUFFIXES = {
@@ -272,3 +278,54 @@ def test_paired_ai_sensitive_scopes_require_digest_approval():
     assert '"power".equals(scope)' in digest
     assert "approval_digest_mismatch" in digest
     assert "approval_expired" in digest
+
+
+@pytest.mark.skipif(
+    shutil.which("javac") is None or shutil.which("java") is None,
+    reason="JDK ausente neste ambiente; CI ubuntu-latest tem javac",
+)
+def test_launcher_voice_pure_jvm_logic(tmp_path):
+    """Voz fatia (a): estados, guardas e parser do Launcher, JVM puro."""
+    sources = [
+        str(LAUNCHER_PKG / name)
+        for name in ("AgentState.java", "VoiceGuard.java", "VoiceCommand.java")
+    ]
+    tests = ["AgentStateTest", "VoiceGuardTest", "VoiceCommandTest"]
+    sources += [str(LAUNCHER / "tests" / f"{name}.java") for name in tests]
+    compile_run = subprocess.run(
+        ["javac", "-encoding", "UTF-8", "-d", str(tmp_path), *sources],
+        capture_output=True, text=True, timeout=180,
+    )
+    assert compile_run.returncode == 0, compile_run.stderr
+    for name in tests:
+        run = subprocess.run(
+            ["java", "-cp", str(tmp_path),
+             f"com.thedrackjesus.jarvislauncher.{name}"],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert run.returncode == 0, f"{name}:\n{run.stdout}\n{run.stderr}"
+        assert run.stdout.strip(), f"{name} sem saída (checks não rodaram?)"
+
+
+def test_voice_actions_reuse_existing_scopes_and_limits():
+    """Voz não cria escopo novo: fala é message, status é status,
+    comando é navigate (+ escopo do comando no LanServer). Limites
+    de tamanho/rate vivem no VoiceGuard."""
+    access = _read(LAUNCHER_PKG / "AgentAccess.java")
+    assert 'a.equals("voice_speak")' in access
+    assert 'a.equals("voice_stop")' in access
+    assert 'a.equals("voice_state")' in access
+    assert 'return "message"' in access
+    assert 'a.equals("voice_command"))return "navigate"' in access
+    guard = _read(LAUNCHER_PKG / "VoiceGuard.java")
+    assert "MAX_SPEAK_CHARS = 500" in guard
+    assert "MAX_COMMAND_CHARS = 200" in guard
+    assert "SPEAK_PER_MIN = 12" in guard
+    server = _read(LAUNCHER_PKG / "LanServer.java")
+    for action in ("voice_speak", "voice_stop", "voice_state",
+                   "voice_status", "voice_command"):
+        assert action in server
+    # Power por voz recusado nos dois parsers: dessincroniza a lâmpada.
+    assert "power" in _read(REMOTE_PKG / "VoiceCommandParser.java")
+    manifest = _read(REMOTE / "AndroidManifest.xml")
+    assert "RECORD_AUDIO" in manifest

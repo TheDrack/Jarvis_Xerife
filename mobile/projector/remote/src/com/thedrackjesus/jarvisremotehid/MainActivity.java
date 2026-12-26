@@ -1,6 +1,8 @@
 package com.thedrackjesus.jarvisremotehid;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.content.BroadcastReceiver;
@@ -8,7 +10,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.app.PendingIntent;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.provider.Settings;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -26,20 +32,35 @@ import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import android.widget.ProgressBar;
 import android.widget.Toast;
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
@@ -54,7 +75,7 @@ import org.json.JSONObject;
 public class MainActivity extends Activity implements SensorEventListener {
     private static final double SCREEN_W = 1024;
     private static final double SCREEN_H = 600;
-    private static final long REPORT_MIN_INTERVAL_MS = 16; // v3.7 UDP latest-wins ~60/s
+    private static final long REPORT_MIN_INTERVAL_MS = 8; // v4.8 UDP latest-wins ~120/s, sem delay perceptivel
     // v3.4: pointer leaves the screen when unused. After 4s without
     // touchpad/laser/click/scroll the real HID pointer is parked in
     // the bottom-right corner (hotspot on the edge, arrow clipped
@@ -92,7 +113,15 @@ public class MainActivity extends Activity implements SensorEventListener {
     private Button primaryButton;
     private Button pointButton;
     private Button cornerButton;
-    private boolean pointingHeld;
+    private boolean laserOn;
+    // Modo fino: segurar o vermelho = mira lenta detalhada em
+    // volta do alvo onde o segurar comecou; clique = liga/desliga.
+    private boolean fineHeld;
+    private boolean fineWasOn;
+    private long redDownMs;
+    private LaserMath.Calibration fineAnchorCal;
+    private double fineAnchorX = 0.5, fineAnchorY = 0.5;
+    private double laserOffsetX, laserOffsetY;
     private boolean padDown;
     private boolean pointerParked;
     private int pointerEstimateX = (int) (SCREEN_W / 2);
@@ -106,7 +135,79 @@ public class MainActivity extends Activity implements SensorEventListener {
     private LinearLayout settingsPanel;
     private LinearLayout remotePage;
     private LinearLayout settingsPage;
+    private ScrollView settingsScroll;
     private boolean settingsOpen;
+    // v4.3 app shortcuts beside the keyboard bar.
+    private LinearLayout shortcutsPanel;
+    private LinearLayout shortcutsPage;
+    private boolean shortcutsOpen;
+    private LinearLayout shortcutContent;
+    private TextView shortcutStatus;
+    private Button shortcutEditButton;
+    private boolean editingShortcuts;
+    private boolean shortcutsFetchInFlight;
+    private final List<AppShortcuts.Entry> shortcutEntries =
+            new ArrayList<>();
+    private final List<AppShortcuts.Entry> knownApps = new ArrayList<>();
+    private final List<AppShortcuts.LinkEntry> linkEntries =
+            new ArrayList<>();
+    // v4.7 self-update: launcher serves the newest Remote APK on
+    // the authenticated LAN channel; one tap downloads + opens the
+    // Android installer, no folders.
+    // v5.0 tutorial interativo: coach mark sobre a UI real.
+    private Button settingsButton;
+    private Button okButton;
+    private Button homeButton;
+    private LinearLayout volPanel;
+    private Button shortcutsButton;
+    private FrameLayout tutorialOverlay;
+    private View tutorialRing;
+    private TextView tutorialChip;
+    private LinearLayout tutorialCard;
+    private TextView tutorialTitle;
+    private TextView tutorialBody;
+    private TextView tutorialProgressLabel;
+    private ProgressBar tutorialProgress;
+    private Button tutorialPrevButton;
+    private Button tutorialNextButton;
+    private Tutorial.State tutorialState;
+    private boolean tutorialSuccessPending;
+    private ObjectAnimator tutorialPulseX;
+    private ObjectAnimator tutorialPulseY;
+    private ObjectAnimator tutorialChipPulse;
+    private Button tutorialSettingsButton;
+    private Button updateBanner;
+    private Button updateButton;
+    private TextView updateView;
+    private RemoteUpdate.Offer updateOffer;
+    private volatile boolean claimInFlight;
+    private volatile long lastPendingClaimAttemptMs;
+    // v5.1 connection help: instructions + in-app QR scanner.
+    private ConnectFlow.State connectFlowState = ConnectFlow.State.IDLE;
+    private FrameLayout connectHelpOverlay;
+    private LinearLayout connectHelpCard;
+    private FrameLayout scannerBox;
+    private android.view.TextureView scannerPreview;
+    private TextView connectHelpStatus;
+    private QrScanner qrScanner;
+    private volatile long connectHelpDismissedAtMs;
+    private volatile long lastReachabilityCheckMs;
+    private volatile boolean discoveryInFlight;
+    private volatile boolean updateRetriedAfterDiscovery;
+    private boolean updateBusy;
+    // v5.3 voice slice (Remote half): mic button beside the
+    // keyboard bar, system STT on tap only, deterministic pt-BR
+    // parser, voice_command/voice_speak on the projector with
+    // existing-LAN and local-TTS fallbacks. voiceInput stays null
+    // until the first mic tap: opening the app touches no
+    // microphone, Bluetooth or sensor for voice.
+    private Button voiceButton;
+    private TextView voiceChip;
+    private VoiceState.State voiceState = VoiceState.State.IDLE;
+    private VoiceInput voiceInput;
+    private String voiceLastHeard = "";
+    private String voiceLastReply = "";
+    private int voiceGeneration;
 
     private SensorManager sensorManager;
     private Sensor rotationSensor;
@@ -121,6 +222,10 @@ public class MainActivity extends Activity implements SensorEventListener {
     private List<LaserMath.Quat> calSamples;
     private long calStartMs;
     private LaserMath.Quat lastQuat;
+    // v4.8 base pose: ultimas amostras antes de segurar o laser;
+    // a posicao base do celular vira o centro da tela.
+    private final java.util.ArrayDeque<LaserMath.Quat> recentQuats =
+            new java.util.ArrayDeque<>();
     private double acceptedX, acceptedY;
     private long acceptedT;
     private boolean hasAccepted;
@@ -162,6 +267,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         statsWindowStartMs = System.currentTimeMillis();
         handler.postDelayed(statsTick, 500);
         loadCorners();
+        loadLaserBase();
         // v4.0/v4.1: D-pad/OK/clicks are Bluetooth HID first, with
         // Wi-Fi UDP fallback when HID stays down, so opening the
         // remote auto-connects to the already-paired HY320mini. The
@@ -170,6 +276,36 @@ public class MainActivity extends Activity implements SensorEventListener {
         handler.postDelayed(new Runnable() {
             @Override public void run() { autoConnectHid(); }
         }, 350);
+        registerInstallReceiver();
+        handler.postDelayed(new Runnable() {
+            @Override public void run() { checkRemoteUpdate(false); }
+        }, 1200);
+        // v5.0: primeira abertura abre o tutorial sozinho;
+        // depois ele mora em Configuracoes > Ajuda.
+        loadTutorialState();
+        if (tutorialState != null && tutorialState.shouldAutoShow()) {
+            // v5.1: connection first; tutorial waits until the
+            // projector is connected (or help was dismissed).
+            handler.postDelayed(new Runnable() {
+                @Override public void run() { maybeAutoShowTutorial(0); }
+            }, 700);
+        }
+        // v5.1 QR pairing: opened from the projector setup page.
+        handleConnectIntent(getIntent());
+        // v5.1: if the projector IP changed (DHCP), find it again
+        // by device_id without the user typing anything.
+        handler.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (!claimInFlight) ensureProjectorReachable(false);
+            }
+        }, 900);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleConnectIntent(intent);
     }
 
     private void installCrashRecorder() {
@@ -299,6 +435,41 @@ public class MainActivity extends Activity implements SensorEventListener {
                                            String[] permissions,
                                            int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 79) {
+            // v5.3 microphone, requested only on mic tap.
+            if (grantResults.length > 0
+                    && grantResults[0]
+                            == android.content.pm.PackageManager
+                                    .PERMISSION_GRANTED) {
+                startVoiceListening();
+            } else {
+                voiceTransition(VoiceState.Event.LISTEN_FAILED);
+                showVoiceChip("Sem o microfone eu n\u00e3o consigo "
+                        + "ouvir. Toque em \uD83C\uDFA4 Voz e "
+                        + "permita o microfone, ou libere em "
+                        + "Configura\u00e7\u00f5es do celular > "
+                        + "Apps > Jarvis Remote > Permiss\u00f5es.",
+                        8000);
+            }
+            return;
+        }
+        if (requestCode == 78) {
+            if (grantResults.length > 0
+                    && grantResults[0]
+                            == android.content.pm.PackageManager
+                                    .PERMISSION_GRANTED) {
+                startQrScan();
+            } else {
+                connectFlowState = ConnectFlow.next(connectFlowState,
+                        ConnectFlow.Event.CAMERA_DENIED);
+                showConnectHelp(true);
+                setConnectHelpStatus("Sem a câmera eu não consigo "
+                        + "ler o QR Code. Toque em 📷 Ler QR Code e "
+                        + "permita a câmera, ou aponte a câmera do "
+                        + "celular para o QR na tela do projetor.");
+            }
+            return;
+        }
         if (requestCode == 77 && bluetoothStartedByUser) {
             if (bluetoothPermissionsGranted()) {
                 pendingConnect = true;
@@ -374,16 +545,19 @@ public class MainActivity extends Activity implements SensorEventListener {
                 sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
             }
             if (sensorManager != null && rotationSensor == null) {
+                // v4.8: fusao completa giroscopio+acelerometro+
+                // bussola (magnetometro) corrige a deriva do yaw;
+                // game rotation (sem bussola) so como reserva.
                 rotationSensor = sensorManager.getDefaultSensor(
-                        Sensor.TYPE_GAME_ROTATION_VECTOR);
+                        Sensor.TYPE_ROTATION_VECTOR);
                 if (rotationSensor == null) {
                     rotationSensor = sensorManager.getDefaultSensor(
-                            Sensor.TYPE_ROTATION_VECTOR);
+                            Sensor.TYPE_GAME_ROTATION_VECTOR);
                 }
                 if (rotationSensor != null) sensorName = rotationSensor.getName();
             }
             if (sensorManager != null && rotationSensor != null) {
-                sensorManager.registerListener(this, rotationSensor, 10000);
+                sensorManager.registerListener(this, rotationSensor, 8000);
             } else if (statusView != null) {
                 statusView.setText("sensor de rotação indisponível neste celular");
             }
@@ -399,12 +573,30 @@ public class MainActivity extends Activity implements SensorEventListener {
     protected void onResume() {
         super.onResume();
         if (bluetoothStartedByUser) registerBondReceiver();
-        if (sensorStartedByUser) startSensorByUser();
+        startSensorByUser(); // v4.8: base do laser pronta ao segurar
         // Returning to the remote re-asserts the HID connection; the
         // bridge/FGS make this idempotent when already connected.
         handler.postDelayed(new Runnable() {
             @Override public void run() { autoConnectHid(); }
         }, 250);
+        // v5.1: reopening unconfigured after the single QR scan
+        // (install step) claims the pending pairing by itself;
+        // configured but dropped reconnects/rediscoveries, and
+        // only then shows the plain-language help.
+        handler.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (claimInFlight || discoveryInFlight) return;
+                if (Discovery.shouldAutoClaimPending(wifiTokenValue())) {
+                    if (System.currentTimeMillis()
+                            - lastPendingClaimAttemptMs > 20000L) {
+                        autoClaimPending(false);
+                    }
+                } else if (System.currentTimeMillis()
+                        - lastReachabilityCheckMs > 30000L) {
+                    ensureProjectorReachable(false);
+                }
+            }
+        }, 900);
     }
 
     private void autoConnectHid() {
@@ -525,6 +717,20 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     @Override
     protected void onPause() {
+        stopQrScan();
+        // v5.3: leaving the remote stops listening/local speech;
+        // a command already sent keeps its own confirmation path.
+        if (voiceInput != null) {
+            voiceInput.cancelListening();
+            voiceInput.stopSpeaking();
+        }
+        handler.removeCallbacks(voiceWatchdog);
+        handler.removeCallbacks(voiceSpeechEstimateDone);
+        if (voiceState == VoiceState.State.LISTENING
+                || voiceState == VoiceState.State.SPEAKING) {
+            voiceGeneration++;
+            voiceTransition(VoiceState.Event.RESET);
+        }
         // v2.0: minimizing must not drop the pointer. Receiver and
         // sensor stay armed while the foreground service keeps the
         // process resident; only an explicit reset tears HID down.
@@ -535,6 +741,13 @@ public class MainActivity extends Activity implements SensorEventListener {
     protected void onDestroy() {
         handler.removeCallbacks(statsTick);
         handler.removeCallbacks(pointerIdle);
+        handler.removeCallbacks(voiceWatchdog);
+        handler.removeCallbacks(voiceChipHide);
+        handler.removeCallbacks(voiceSpeechEstimateDone);
+        if (voiceInput != null) {
+            voiceInput.shutdown();
+            voiceInput = null;
+        }
         handler.removeCallbacksAndMessages(fallbackToken);
         if (bridgeTouched) {
             try { HidMouseBridge.setListener(null); } catch (Throwable ignored) {}
@@ -552,6 +765,280 @@ public class MainActivity extends Activity implements SensorEventListener {
     private long lastAutoDiagMs;
     private long lastWifiMoveMs;
     private int wifiMoveDx, wifiMoveDy;
+
+
+    // -------------------------------------------------- self-update
+
+    private int ownVersionCode() {
+        try {
+            return getPackageManager().getPackageInfo(
+                    getPackageName(), 0).versionCode;
+        } catch (Throwable t) { return 0; }
+    }
+
+    private String ownVersionName() {
+        try {
+            String n = getPackageManager().getPackageInfo(
+                    getPackageName(), 0).versionName;
+            return n == null ? "?" : n;
+        } catch (Throwable t) { return "?"; }
+    }
+
+    private void setUpdateUi(final String text, final boolean showBanner) {
+        handler.post(new Runnable() { @Override public void run() {
+            if (updateView != null) updateView.setText(text);
+            if (updateBanner != null) {
+                updateBanner.setVisibility(showBanner
+                        ? View.VISIBLE : View.GONE);
+                if (showBanner && updateOffer != null) {
+                    updateBanner.setText(RemoteUpdate.label(
+                            updateOffer, ownVersionCode()));
+                }
+            }
+            if (updateButton != null && updateOffer != null
+                    && RemoteUpdate.isNewer(updateOffer,
+                            ownVersionCode())) {
+                updateButton.setText(RemoteUpdate.label(
+                        updateOffer, ownVersionCode()));
+            }
+        }});
+    }
+
+    private void checkRemoteUpdate(final boolean manual) {
+        final String ip = wifiIpAddr(), token = wifiTokenValue();
+        if (token == null || token.trim().isEmpty()) {
+            if (manual) toast("Conecte pelo QR Code na tela do projetor primeiro");
+            return;
+        }
+        if (updateBusy) return;
+        updateBusy = true;
+        new Thread(new Runnable() { @Override public void run() {
+            try {
+                WifiChannel.Result r = WifiChannel.request(
+                        ip, token, "GET", "/remote/version", null, 15000);
+                if (!r.ok()) {
+                    if (!updateRetriedAfterDiscovery && !claimInFlight) {
+                        updateRetriedAfterDiscovery = true;
+                        ensureProjectorReachable(false);
+                    } else if (manual) {
+                        setUpdateUi("Não consegui verificar "
+                                + "(projetor respondeu " + r.code
+                                + "). Confira se ele está ligado e no "
+                                + "mesmo Wi-Fi, ou conecte pelo QR Code "
+                                + "na tela do projetor.",
+                                false);
+                    }
+                    return;
+                }
+                JSONObject j = r.json();
+                RemoteUpdate.Offer o = new RemoteUpdate.Offer();
+                o.versionCode = j.optInt("version_code", 0);
+                o.versionName = j.optString("version_name", "");
+                o.sha256 = j.optString("sha256", "");
+                o.bytes = j.optLong("bytes", 0);
+                updateOffer = o;
+                updateRetriedAfterDiscovery = false;
+                if (RemoteUpdate.isNewer(o, ownVersionCode())) {
+                    setUpdateUi("Versão nova no projetor: Remote v"
+                            + o.versionName + " (você está na v"
+                            + ownVersionName() + "). Toque em "
+                            + "Atualizar: baixa e abre o instalador.",
+                            true);
+                } else if (manual) {
+                    setUpdateUi("Remote v" + ownVersionName()
+                            + " já é o mais novo que o projetor tem.",
+                            false);
+                }
+            } finally {
+                updateBusy = false;
+            }
+        }}).start();
+    }
+
+    private void startRemoteUpdate() {
+        if (updateOffer == null || !RemoteUpdate.isNewer(
+                updateOffer, ownVersionCode())) {
+            checkRemoteUpdate(true);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 26
+                && !getPackageManager().canRequestPackageInstalls()) {
+            toast("Autorize instalar pelo Jarvis Remote e toque "
+                    + "em Atualizar de novo");
+            try {
+                Intent i = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+            } catch (Throwable t) {
+                toast("Abra Configurações > Apps > Jarvis Remote "
+                        + "> Instalar apps desconhecidos");
+            }
+            return;
+        }
+        if (updateBusy) return;
+        updateBusy = true;
+        final RemoteUpdate.Offer offer = updateOffer;
+        final String ip = wifiIpAddr(), token = wifiTokenValue();
+        setUpdateUi("Baixando Remote v" + offer.versionName
+                + " do projetor…", true);
+        new Thread(new Runnable() { @Override public void run() {
+            try {
+                File dir = new File(getCacheDir(), "updates");
+                if (!dir.exists()) dir.mkdirs();
+                File apk = new File(dir, RemoteUpdate.fileName(offer));
+                downloadRemoteApk(ip, token, apk, offer);
+                String sha = sha256Hex(apk);
+                if (apk.length() != offer.bytes
+                        || !offer.sha256.equalsIgnoreCase(sha)) {
+                    apk.delete();
+                    setUpdateUi("Download não conferiu (hash/"
+                            + "tamanho). Toque em Atualizar de novo.",
+                            true);
+                    return;
+                }
+                setUpdateUi("Baixado e conferido. Abrindo o "
+                        + "instalador do Android…", true);
+                installApk(apk);
+            } catch (Throwable t) {
+                setUpdateUi("Falha ao baixar: "
+                        + t.getClass().getSimpleName()
+                        + ". Toque em Atualizar de novo.", true);
+            } finally {
+                updateBusy = false;
+            }
+        }}).start();
+    }
+
+    private void downloadRemoteApk(String ip, String token, File apk,
+            RemoteUpdate.Offer offer) throws Exception {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(WifiChannel.base(ip) + "/remote/apk");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(30000);
+            conn.setRequestProperty("X-Jarvis-Token", token.trim());
+            int code = conn.getResponseCode();
+            if (code != 200) throw new IllegalStateException(
+                    "HTTP " + code);
+            InputStream in = conn.getInputStream();
+            File tmp = new File(apk.getParentFile(),
+                    apk.getName() + ".part");
+            OutputStream out = new FileOutputStream(tmp);
+            byte[] buf = new byte[16384];
+            long done = 0;
+            int n;
+            try {
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    done += n;
+                    if (done > offer.bytes) throw new IllegalStateException(
+                            "maior que o anunciado");
+                }
+            } finally {
+                out.close();
+                in.close();
+            }
+            if (!tmp.renameTo(apk)) {
+                tmp.delete();
+                throw new IllegalStateException("rename falhou");
+            }
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private String sha256Hex(File f) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        InputStream in = new FileInputStream(f);
+        try {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+        } finally { in.close(); }
+        StringBuilder sb = new StringBuilder();
+        for (byte b : md.digest()) sb.append(String.format("%02x", b));
+        return sb.toString();
+    }
+
+    private void installApk(File apk) throws Exception {
+        PackageInstaller installer =
+                getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams params =
+                new PackageInstaller.SessionParams(
+                        PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(getPackageName());
+        int sessionId = installer.createSession(params);
+        PackageInstaller.Session session =
+                installer.openSession(sessionId);
+        try {
+            OutputStream out = session.openWrite("remote", 0, apk.length());
+            InputStream in = new FileInputStream(apk);
+            try {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                session.fsync(out);
+            } finally {
+                in.close();
+                out.close();
+            }
+            Intent status = new Intent(
+                    getPackageName() + ".INSTALL_STATUS");
+            status.setPackage(getPackageName());
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= 31) {
+                flags |= 0x02000000; // FLAG_MUTABLE (API 31)
+            }
+            PendingIntent pending = PendingIntent.getBroadcast(
+                    this, sessionId, status, flags);
+            session.commit(pending.getIntentSender());
+        } finally {
+            session.close();
+        }
+    }
+
+    private final BroadcastReceiver installReceiver =
+            new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            int status = intent.getIntExtra(
+                    PackageInstaller.EXTRA_STATUS,
+                    PackageInstaller.STATUS_FAILURE);
+            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                Intent confirm = (Intent) intent.getParcelableExtra(
+                        Intent.EXTRA_INTENT);
+                if (confirm != null) {
+                    confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(confirm);
+                }
+            } else if (status == PackageInstaller.STATUS_SUCCESS) {
+                toast("Remote atualizado");
+                if (updateBanner != null) {
+                    updateBanner.setVisibility(View.GONE);
+                }
+            } else {
+                String msg = intent.getStringExtra(
+                        PackageInstaller.EXTRA_STATUS_MESSAGE);
+                setUpdateUi("Instalador recusou"
+                        + (msg == null ? "" : ": " + msg)
+                        + ". Toque em Atualizar de novo.", true);
+            }
+        }
+    };
+
+    private void registerInstallReceiver() {
+        try {
+            IntentFilter filter = new IntentFilter(
+                    getPackageName() + ".INSTALL_STATUS");
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(installReceiver, filter,
+                        4); // RECEIVER_NOT_EXPORTED (API 33)
+            } else {
+                registerReceiver(installReceiver, filter);
+            }
+        } catch (Throwable ignored) {}
+    }
 
     private String wifiIpAddr() {
         if (wifiIpView != null) return wifiIpView.getText().toString().trim();
@@ -581,6 +1068,14 @@ public class MainActivity extends Activity implements SensorEventListener {
             // never token or typed text.
             HidMouseBridge.noteFallback(action, r.ok(), r.code,
                     System.currentTimeMillis() - t0);
+            if (!r.ok() && System.currentTimeMillis()
+                    - lastReachabilityCheckMs > 30000L) {
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        ensureProjectorReachable(false);
+                    }
+                });
+            }
             handler.post(new Runnable() { @Override public void run() {
                 updateHidStatus();
             }});
@@ -599,8 +1094,8 @@ public class MainActivity extends Activity implements SensorEventListener {
     private final Runnable pointerIdle = new Runnable() {
         @Override public void run() {
             if (pointerParked || lastPointerActivityMs == 0) return;
-            if (pointingHeld || padDown) {
-                // Holding the laser / finger on the pad is use, even
+            if (laserOn || fineHeld || padDown) {
+                // Laser on / finger on the pad is use, even
                 // standing still: keep the overlay alive on Wi-Fi
                 // route and check again shortly.
                 wifiCmd(WifiChannel.action("laser_show"));
@@ -735,6 +1230,11 @@ public class MainActivity extends Activity implements SensorEventListener {
      * consumer report, Wi-Fi remote_key fallback when HID is down. */
     private void remoteKey(String name, int usage, boolean consumer) {
         HidMouseBridge.noteUsage("key_" + name);
+        if ("home".equals(name)) {
+            tutorialOnAction(Tutorial.Action.HOME);
+        } else if ("vol_up".equals(name) || "vol_down".equals(name)) {
+            tutorialOnAction(Tutorial.Action.VOLUME);
+        }
         flushQueued();
         dispatchCommand(new HidCommandQueue.Command(
                 consumer ? HidCommandQueue.CONSUMER
@@ -803,16 +1303,1132 @@ public class MainActivity extends Activity implements SensorEventListener {
                 System.currentTimeMillis()));
     }
 
+
+    // ------------------------------------------ v5.3 voice slice
+
+    private final Runnable voiceWatchdog = new Runnable() {
+        @Override public void run() {
+            if (voiceState != VoiceState.State.LISTENING) return;
+            if (voiceInput != null) voiceInput.cancelListening();
+            voiceTransition(VoiceState.Event.LISTEN_FAILED);
+            markProjectorVoiceState("idle", 1000);
+            showVoiceChip("N\u00e3o ouvi nenhum comando. Toca no "
+                    + "microfone e fala logo em seguida.", 6000);
+        }
+    };
+
+    private final Runnable voiceChipHide = new Runnable() {
+        @Override public void run() {
+            if (voiceChip != null
+                    && !VoiceState.isBusy(voiceState)) {
+                voiceChip.setVisibility(View.GONE);
+            }
+        }
+    };
+
+    private final Runnable voiceSpeechEstimateDone = new Runnable() {
+        @Override public void run() {
+            // Projector spoke the reply; it gives no completion
+            // callback, so SPEAKING ends on the duration estimate.
+            if (voiceState == VoiceState.State.SPEAKING) {
+                voiceTransition(VoiceState.Event.SPEECH_DONE);
+                handler.postDelayed(voiceChipHide, 2500);
+            }
+        }
+    };
+
+    private void voiceTransition(VoiceState.Event event) {
+        voiceState = VoiceState.next(voiceState, event);
+        renderVoice();
+    }
+
+    private void renderVoice() {
+        if (voiceButton == null) return;
+        String text;
+        switch (voiceState) {
+            case LISTENING: text = "\uD83D\uDD34 Ouvindo\u2026"; break;
+            case THINKING: text = "\uD83D\uDCAD Pensando\u2026"; break;
+            case EXECUTING:
+                text = "\u2699 Executando\u2026"; break;
+            case SPEAKING: text = "\uD83D\uDD0A Falando\u2026"; break;
+            default: text = "\uD83C\uDFA4 Voz"; break;
+        }
+        voiceButton.setText(text);
+        voiceButton.setTextColor(voiceState.colorArgb);
+        voiceButton.setContentDescription(
+                "Comando de voz: " + voiceState.label);
+    }
+
+    private void showVoiceChip(String text, long autoHideMs) {
+        if (voiceChip == null) return;
+        voiceChip.setText(text);
+        voiceChip.setTextColor(voiceState.colorArgb);
+        voiceChip.setVisibility(View.VISIBLE);
+        handler.removeCallbacks(voiceChipHide);
+        if (autoHideMs > 0) {
+            handler.postDelayed(voiceChipHide, autoHideMs);
+        }
+    }
+
+    /** Created on first mic tap only; never on app open. */
+    private VoiceInput voiceInput() {
+        if (voiceInput == null) {
+            voiceInput = new VoiceInput(this, new VoiceInput.Listener() {
+                @Override public void onPartial(final String text) {
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            if (voiceState
+                                    != VoiceState.State.LISTENING) {
+                                return;
+                            }
+                            voiceTransition(
+                                    VoiceState.Event.PARTIAL_TEXT);
+                            showVoiceChip("\uD83C\uDFA4 " + text, 0);
+                            handler.removeCallbacks(voiceWatchdog);
+                            handler.postDelayed(voiceWatchdog, 8000);
+                        }
+                    });
+                }
+                @Override public void onFinal(
+                        final List<String> alternatives) {
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            handleVoiceFinal(alternatives);
+                        }
+                    });
+                }
+                @Override public void onListenError(
+                        final String message) {
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            handler.removeCallbacks(voiceWatchdog);
+                            if (voiceState
+                                    == VoiceState.State.LISTENING) {
+                                voiceTransition(
+                                        VoiceState.Event.LISTEN_FAILED);
+                                markProjectorVoiceState("idle", 1000);
+                                showVoiceChip(message, 7000);
+                            }
+                        }
+                    });
+                }
+                @Override public void onSpeechDone() {
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            if (voiceState
+                                    == VoiceState.State.SPEAKING) {
+                                voiceTransition(
+                                        VoiceState.Event.SPEECH_DONE);
+                                handler.postDelayed(voiceChipHide,
+                                        2500);
+                            }
+                        }
+                    });
+                }
+                @Override public void onSpeechError(
+                        final String message) {
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            if (voiceState
+                                    == VoiceState.State.SPEAKING) {
+                                voiceTransition(
+                                        VoiceState.Event.SPEECH_FAILED);
+                                showVoiceChip(message, 7000);
+                            }
+                        }
+                    });
+                }
+            });
+        }
+        return voiceInput;
+    }
+
+    private void onVoiceTap() {
+        if (voiceButton != null) {
+            voiceButton.performHapticFeedback(
+                    HapticFeedbackConstants.KEYBOARD_TAP);
+        }
+        switch (voiceState) {
+            case LISTENING:
+                if (voiceInput != null) voiceInput.cancelListening();
+                handler.removeCallbacks(voiceWatchdog);
+                voiceTransition(VoiceState.Event.TAP_CANCEL);
+                markProjectorVoiceState("idle", 1000);
+                showVoiceChip("Escuta cancelada.", 2500);
+                return;
+            case THINKING:
+            case EXECUTING:
+                showVoiceChip("Um instante: "
+                        + voiceState.label.toLowerCase(
+                                java.util.Locale.ROOT), 2500);
+                return;
+            case SPEAKING:
+                // Barge-in: stop local and projector speech,
+                // then listen again.
+                if (voiceInput != null) voiceInput.stopSpeaking();
+                stopProjectorSpeech();
+                handler.removeCallbacks(voiceSpeechEstimateDone);
+                voiceGeneration++;
+                startVoiceListening();
+                return;
+            default:
+                startVoiceListening();
+        }
+    }
+
+    private void startVoiceListening() {
+        if (checkSelfPermission("android.permission.RECORD_AUDIO")
+                != PackageManager.PERMISSION_GRANTED) {
+            showVoiceChip("Vou pedir o microfone: \u00e9 s\u00f3 "
+                    + "para ouvir o comando quando voc\u00ea toca "
+                    + "em \uD83C\uDFA4 Voz.", 8000);
+            requestPermissions(new String[]{
+                    "android.permission.RECORD_AUDIO"}, 79);
+            return;
+        }
+        if (!VoiceInput.recognitionAvailable(this)) {
+            voiceTransition(VoiceState.Event.RESET);
+            showVoiceChip("Este celular n\u00e3o tem servi\u00e7o "
+                    + "de reconhecimento de voz, ent\u00e3o n\u00e3o "
+                    + "consigo ouvir comandos. Os bot\u00f5es "
+                    + "continuam funcionando normalmente.", 9000);
+            return;
+        }
+        voiceGeneration++;
+        voiceTransition(VoiceState.Event.TAP_MIC);
+        if (voiceState != VoiceState.State.LISTENING) {
+            // From SPEAKING barge-in the transition also lands in
+            // LISTENING; anything else means a stale state.
+            voiceState = VoiceState.State.LISTENING;
+            renderVoice();
+        }
+        showVoiceChip("\uD83C\uDFA4 Ouvindo\u2026 fala o comando",
+                0);
+        handler.removeCallbacks(voiceWatchdog);
+        handler.postDelayed(voiceWatchdog, 12000);
+        markProjectorVoiceState("listening", 20000);
+        voiceInput().startListening();
+    }
+
+    private void handleVoiceFinal(List<String> alternatives) {
+        handler.removeCallbacks(voiceWatchdog);
+        if (voiceState != VoiceState.State.LISTENING) return;
+        VoiceActions.TranscriptChoice choice =
+                VoiceActions.chooseTranscript(alternatives);
+        VoiceCommandParser.Result parsed = choice.parsed;
+        voiceLastHeard = parsed.heard;
+        voiceTransition(VoiceState.Event.FINAL_TEXT);
+        markProjectorVoiceState("thinking", 15000);
+        // Usage record: command kind only, never the transcript.
+        HidMouseBridge.noteUsageEvent("voice",
+                "kind=" + parsed.kind
+                        + " recognized=" + parsed.recognized
+                        + " ambiguous=" + parsed.ambiguous);
+        if (!parsed.recognized) {
+            String reply = parsed.ambiguous
+                    ? parsed.clarification
+                    : VoiceActions.notUnderstoodReply(parsed.heard);
+            voiceLastReply = reply;
+            voiceTransition(VoiceState.Event.PARSED_UNRECOGNIZED);
+            showVoiceChip("\uD83C\uDFA4 \u201c" + parsed.heard
+                    + "\u201d", 0);
+            speakVoiceReply(reply, voiceGeneration);
+            return;
+        }
+        voiceTransition(VoiceState.Event.PARSED_RECOGNIZED);
+        showVoiceChip("\u2699 " + parsed.describe() + "\u2026", 0);
+        executeVoiceCommand(parsed, voiceGeneration);
+    }
+
+    private void executeVoiceCommand(
+            final VoiceCommandParser.Result parsed,
+            final int generation) {
+        // Dictated speech / repeat: voice_speak is the execution.
+        if (parsed.kind == VoiceCommandParser.Kind.SPEAK
+                || parsed.kind
+                        == VoiceCommandParser.Kind.REPEAT_LAST) {
+            String text = parsed.kind
+                    == VoiceCommandParser.Kind.SPEAK
+                    ? parsed.argumentDisplay
+                    : (!voiceLastReply.isEmpty() ? voiceLastReply
+                            : voiceLastHeard);
+            if (text == null || text.trim().isEmpty()) {
+                text = "Ainda n\u00e3o tenho nada para repetir.";
+            }
+            voiceLastReply = text;
+            voiceTransition(
+                    VoiceState.Event.EXECUTION_DONE_SPEAKING);
+            showVoiceChip("\uD83D\uDD0A " + text, 0);
+            speakVoiceReply(text, generation);
+            return;
+        }
+
+        // Resolve a spoken app name against the Remote's own
+        // catalog first: two matches is a clarification, never
+        // a guess, and a unique match enables the LAN fallback.
+        String appPackage = null;
+        if (parsed.kind == VoiceCommandParser.Kind.OPEN_APP) {
+            List<String> labels = new ArrayList<>();
+            List<String> packages = new ArrayList<>();
+            for (AppShortcuts.Entry e : knownApps) {
+                if (e.valid() && !packages.contains(e.packageName)) {
+                    labels.add(e.label);
+                    packages.add(e.packageName);
+                }
+            }
+            for (AppShortcuts.Entry e : shortcutEntries) {
+                if (e.valid() && !packages.contains(e.packageName)) {
+                    labels.add(e.label);
+                    packages.add(e.packageName);
+                }
+            }
+            VoiceActions.AppMatch match =
+                    VoiceActions.matchApp(parsed.argument, labels);
+            if (match.ambiguous) {
+                String reply = "Tem mais de um aplicativo "
+                        + "parecido com \u201c"
+                        + parsed.argumentDisplay + "\u201d. Fala "
+                        + "o nome completo dele, por favor.";
+                voiceLastReply = reply;
+                voiceTransition(
+                        VoiceState.Event.EXECUTION_FAILED_SPEAKING);
+                showVoiceChip("\uD83C\uDFA4 \u201c" + parsed.heard
+                        + "\u201d", 0);
+                speakVoiceReply(reply, generation);
+                return;
+            }
+            if (match.index >= 0) {
+                appPackage = packages.get(match.index);
+            }
+        }
+        final String fallbackPayload =
+                VoiceActions.existingActionPayload(parsed, appPackage,
+                        playlistUrl());
+        final String ip = wifiIpAddr(), token = wifiTokenValue();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                WifiChannel.Result r = voiceCmdHttp(ip, token,
+                        VoiceActions.voiceCommandPayload(
+                                parsed.heard,
+                                parsed.kind
+                                        == VoiceCommandParser.Kind
+                                                .MUSIC_GOOD
+                                        ? playlistUrl() : null),
+                        2000, 6000);
+                VoiceActions.Outcome outcome = VoiceActions.decide(
+                        r.code, r.body, r.error);
+                final VoiceActions.Reply reply =
+                        VoiceActions.parseReply(r.body);
+                if (outcome == VoiceActions.Outcome.EXECUTED) {
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            if (generation != voiceGeneration) return;
+                            String understood =
+                                    !reply.understood.isEmpty()
+                                            ? reply.understood
+                                            : parsed.describe();
+                            if (!reply.replyText.isEmpty()) {
+                                voiceLastReply = reply.replyText;
+                                voiceTransition(VoiceState.Event
+                                        .EXECUTION_DONE_SPEAKING);
+                                showVoiceChip("\u2713 " + understood
+                                        + " \u00b7 \uD83D\uDD0A "
+                                        + reply.replyText, 0);
+                                if (reply.spokenReply) {
+                                    // Projector is speaking it
+                                    // (speak_reply); no callback,
+                                    // so end on the estimate.
+                                    handler.removeCallbacks(
+                                            voiceSpeechEstimateDone);
+                                    handler.postDelayed(
+                                            voiceSpeechEstimateDone,
+                                            VoiceActions
+                                                    .speechEstimateMs(
+                                                            reply.replyText));
+                                } else {
+                                    speakVoiceReply(reply.replyText,
+                                            generation);
+                                }
+                            } else {
+                                voiceTransition(VoiceState.Event
+                                        .EXECUTION_DONE);
+                                showVoiceChip("\u2713 Entendi: "
+                                        + understood, 4500);
+                            }
+                        }
+                    });
+                    return;
+                }
+                if (outcome == VoiceActions.Outcome.AMBIGUOUS) {
+                    // May have executed: never re-execute, and
+                    // explain locally (projector may be speaking).
+                    final String text = VoiceActions
+                            .ambiguousTransportReply(parsed);
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            if (generation != voiceGeneration) return;
+                            voiceLastReply = text;
+                            voiceTransition(VoiceState.Event
+                                    .EXECUTION_FAILED_SPEAKING);
+                            showVoiceChip("\u26A0 " + text, 0);
+                            voiceInput().speakLocal(text);
+                        }
+                    });
+                    return;
+                }
+                if (outcome == VoiceActions.Outcome.REJECTED) {
+                    // Ambiguous app / scope / rate limit on the
+                    // projector: speak its reply, never bypass it
+                    // through the fallback action.
+                    final String text = !reply.replyText.isEmpty()
+                            ? reply.replyText
+                            : VoiceActions.executionFailedReply(
+                                    parsed);
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            if (generation != voiceGeneration) return;
+                            voiceLastReply = text;
+                            voiceTransition(VoiceState.Event
+                                    .EXECUTION_FAILED_SPEAKING);
+                            showVoiceChip("\u26A0 " + text, 0);
+                            speakVoiceReply(text, generation);
+                        }
+                    });
+                    return;
+                }
+                // FALLBACK_SAFE: projector definitively did not
+                // execute (older build, not recognized there, or
+                // unreachable). Run the pre-existing LAN action.
+                boolean fallbackOk = false;
+                if (fallbackPayload != null) {
+                    int repeats = parsed.kind
+                            == VoiceCommandParser.Kind.VOLUME_UP
+                            || parsed.kind
+                                    == VoiceCommandParser.Kind
+                                            .VOLUME_DOWN
+                            ? parsed.count : 1;
+                    fallbackOk = true;
+                    for (int i = 0; i < repeats; i++) {
+                        WifiChannel.Result fr = voiceCmdHttp(ip,
+                                token, fallbackPayload, 2000, 6000);
+                        VoiceActions.Reply freply =
+                                VoiceActions.parseReply(fr.body);
+                        if (!fr.ok()
+                                || (freply.hasOk && !freply.ok)) {
+                            fallbackOk = false;
+                            break;
+                        }
+                    }
+                }
+                final boolean ok = fallbackOk;
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        if (generation != voiceGeneration) return;
+                        if (ok) {
+                            voiceTransition(
+                                    VoiceState.Event.EXECUTION_DONE);
+                            showVoiceChip("\u2713 Entendi: "
+                                    + parsed.describe(), 4500);
+                            return;
+                        }
+                        String text;
+                        if ("app_not_found".equals(reply.error)
+                                && !reply.replyText.isEmpty()) {
+                            text = reply.replyText;
+                        } else if (parsed.kind
+                                == VoiceCommandParser.Kind.MUSIC_GOOD
+                                && playlistUrl().isEmpty()) {
+                            text = "Entendi M\u00fasicas boas, mas "
+                                    + "a playlist ainda n\u00e3o "
+                                    + "est\u00e1 configurada no "
+                                    + "Remote. Configura uma vez em "
+                                    + "Atalhos e depois \u00e9 "
+                                    + "s\u00f3 pedir por voz.";
+                        } else {
+                            text = VoiceActions
+                                    .executionFailedReply(parsed);
+                        }
+                        voiceLastReply = text;
+                        voiceTransition(VoiceState.Event
+                                .EXECUTION_FAILED_SPEAKING);
+                        showVoiceChip("\u26A0 " + text, 0);
+                        speakVoiceReply(text, generation);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    /**
+     * Speak a reply on the projector (voice_speak); when the
+     * projector is unreachable or its build has no voice yet,
+     * speak on the phone. Caller has already moved the state
+     * machine to SPEAKING.
+     */
+    private void speakVoiceReply(final String text,
+                                 final int generation) {
+        final String ip = wifiIpAddr(), token = wifiTokenValue();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                WifiChannel.Result r = voiceCmdHttp(ip, token,
+                        VoiceActions.voiceSpeakPayload(text),
+                        1500, 3000);
+                VoiceActions.Reply reply =
+                        VoiceActions.parseReply(r.body);
+                final boolean projectorSpeaking = r.ok()
+                        && !(reply.hasOk && !reply.ok);
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        if (generation != voiceGeneration) return;
+                        if (voiceState
+                                != VoiceState.State.SPEAKING) return;
+                        if (projectorSpeaking) {
+                            handler.removeCallbacks(
+                                    voiceSpeechEstimateDone);
+                            handler.postDelayed(
+                                    voiceSpeechEstimateDone,
+                                    VoiceActions.speechEstimateMs(
+                                            text));
+                        } else {
+                            voiceInput().speakLocal(text);
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    /**
+     * Mark listening/thinking/idle on the projector so its agent
+     * state tells the whole story (voice_state contract; speaking
+     * is TTS-owned there). Fire-and-forget: a marking failure
+     * never blocks or breaks the command itself.
+     */
+    private void markProjectorVoiceState(final String state,
+                                         final long ttlMs) {
+        final String ip = wifiIpAddr(), token = wifiTokenValue();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                voiceCmdHttp(ip, token,
+                        VoiceActions.voiceStatePayload(state, ttlMs),
+                        1200, 2000);
+            }
+        }).start();
+    }
+
+    private void stopProjectorSpeech() {
+        final String ip = wifiIpAddr(), token = wifiTokenValue();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                voiceCmdHttp(ip, token,
+                        VoiceActions.voiceStopPayload(), 1200, 2000);
+            }
+        }).start();
+    }
+
+    private WifiChannel.Result voiceCmdHttp(String ip, String token,
+                                            String payloadJson,
+                                            int connectMs,
+                                            int readMs) {
+        try {
+            return WifiChannel.request(ip, WifiChannel.PORT, token,
+                    "POST", "/cmd", new JSONObject(payloadJson),
+                    connectMs, readMs);
+        } catch (Exception e) {
+            WifiChannel.Result r = new WifiChannel.Result();
+            r.error = e.getClass().getSimpleName();
+            return r;
+        }
+    }
+
+
+    // ------------------------------------------ v4.3 app shortcuts
+
+    private void loadShortcuts() {
+        SharedPreferences prefs =
+                getSharedPreferences("shortcuts", MODE_PRIVATE);
+        shortcutEntries.clear();
+        knownApps.clear();
+        linkEntries.clear();
+        linkEntries.addAll(AppShortcuts.decodeLinks(
+                prefs.getString("links", "")));
+        knownApps.addAll(AppShortcuts.decode(
+                prefs.getString("known", "")));
+        if (prefs.getBoolean("initialized", false)) {
+            shortcutEntries.addAll(AppShortcuts.decode(
+                    prefs.getString("items", "")));
+        } else {
+            shortcutEntries.addAll(AppShortcuts.defaultsFrom(knownApps));
+        }
+    }
+
+    private void saveShortcuts() {
+        getSharedPreferences("shortcuts", MODE_PRIVATE).edit()
+                .putBoolean("initialized", true)
+                .putString("items", AppShortcuts.encode(shortcutEntries))
+                .putString("known", AppShortcuts.encode(knownApps))
+                .putString("links", AppShortcuts.encodeLinks(linkEntries))
+                .apply();
+    }
+
+    private void openShortcut(final AppShortcuts.Entry entry) {
+        HidMouseBridge.noteUsageEvent("shortcut_open", entry.packageName);
+        if (shortcutStatus != null) {
+            shortcutStatus.setText("Abrindo " + entry.label + "\u2026");
+        }
+        final String ip = wifiIpAddr(), token = wifiTokenValue();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                JSONObject payload = WifiChannel.action("open_app");
+                try { payload.put("package", entry.packageName); }
+                catch (Exception ignored) {}
+                WifiChannel.Result r = WifiChannel.cmd(ip, token, payload);
+                JSONObject json = r.json();
+                final boolean ok = r.ok() && json.optBoolean("ok", false);
+                final String err = json.optString("error",
+                        r.error.isEmpty() ? ("HTTP " + r.code) : r.error);
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        if (shortcutStatus != null) {
+                            shortcutStatus.setText(ok
+                                    ? entry.label + " aberto no projetor"
+                                    : "N\u00e3o abriu " + entry.label
+                                            + " (" + err + ")");
+                        }
+                        if (!ok) toast("N\u00e3o abriu " + entry.label);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private String playlistUrl() {
+        return AppShortcuts.normalizeYoutubePlaylistUrl(
+                getSharedPreferences("shortcuts", MODE_PRIVATE)
+                        .getString("playlist_url", ""));
+    }
+
+    private void editPlaylistUrl() {
+        final EditText input = new EditText(this);
+        input.setHint("Cole o link de compartilhar da playlist");
+        input.setSingleLine(true);
+        input.setText(playlistUrl());
+        new AlertDialog.Builder(this)
+                .setTitle("\uD83C\uDFB5 M\u00fasicas boas")
+                .setMessage("No YouTube do celular: playlist "
+                        + "\u201cm\u00fasicas boas\u201d \u2192 Compartilhar "
+                        + "\u2192 Copiar link, e cole aqui uma vez. "
+                        + "Depois o atalho abre direto no projetor.")
+                .setView(input)
+                .setPositiveButton("Salvar e abrir",
+                        new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        String url = AppShortcuts
+                                .normalizeYoutubePlaylistUrl(
+                                        input.getText().toString());
+                        if (url.isEmpty()) {
+                            toast("Link inv\u00e1lido: precisa ser o link "
+                                    + "da playlist (com list=)");
+                            return;
+                        }
+                        getSharedPreferences("shortcuts", MODE_PRIVATE)
+                                .edit().putString("playlist_url", url)
+                                .apply();
+                        renderShortcuts();
+                        openPlaylist(url);
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void openPlaylist(final String url) {
+        HidMouseBridge.noteUsageEvent("shortcut_playlist", "musicas_boas");
+        if (shortcutStatus != null) {
+            shortcutStatus.setText("Abrindo M\u00fasicas boas\u2026");
+        }
+        final String ip = wifiIpAddr(), token = wifiTokenValue();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                JSONObject payload =
+                        WifiChannel.action("open_youtube_playlist");
+                try { payload.put("url", url); } catch (Exception ignored) {}
+                WifiChannel.Result r = WifiChannel.cmd(ip, token, payload);
+                JSONObject json = r.json();
+                final boolean ok = r.ok() && json.optBoolean("ok", false);
+                final String err = json.optString("error",
+                        r.error.isEmpty() ? ("HTTP " + r.code) : r.error);
+                if (!ok) {
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            if (shortcutStatus != null) {
+                                shortcutStatus.setText(
+                                        "N\u00e3o abriu a playlist (" + err
+                                        + "); atualize o Jarvis do projetor");
+                            }
+                            toast("N\u00e3o abriu a playlist");
+                        }
+                    });
+                    return;
+                }
+                // Automacao no projetor: mostra o progresso honesto
+                // (abrindo / trocando de perfil / tocando) ate concluir.
+                for (int i = 0; i < 45; i++) {
+                    try { Thread.sleep(2000L); }
+                    catch (InterruptedException e) { return; }
+                    WifiChannel.Result st = WifiChannel.request(
+                            ip, token, "GET", "/status?lite=1", null);
+                    if (!st.ok()) continue;
+                    JSONObject sj = st.json();
+                    final String msg = sj.optString(
+                            "youtube_auto_message", "");
+                    final String state = sj.optString(
+                            "youtube_auto_state", "");
+                    if (!msg.isEmpty()) {
+                        handler.post(new Runnable() {
+                            @Override public void run() {
+                                if (shortcutStatus != null) {
+                                    shortcutStatus.setText(msg);
+                                }
+                            }
+                        });
+                    }
+                    if ("tocando".equals(state)
+                            || "erro".equals(state)) return;
+                }
+            }
+        }).start();
+    }
+
+    private void openLink(final AppShortcuts.LinkEntry entry) {
+        HidMouseBridge.noteUsageEvent("shortcut_link", entry.name);
+        if (shortcutStatus != null) {
+            shortcutStatus.setText("Abrindo " + entry.name + "\u2026");
+        }
+        final String ip = wifiIpAddr(), token = wifiTokenValue();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                JSONObject payload = WifiChannel.action("open_link");
+                try {
+                    payload.put("url", entry.url);
+                    payload.put("label", entry.name);
+                    payload.put("package", entry.chooser()
+                            ? "" : entry.appPackage);
+                    payload.put("query", entry.query);
+                    payload.put("chooser", entry.chooser());
+                } catch (Exception ignored) {}
+                WifiChannel.Result r = WifiChannel.cmd(ip, token, payload);
+                JSONObject json = r.json();
+                final boolean ok = r.ok() && json.optBoolean("ok", false);
+                final String err = json.optString("error",
+                        r.error.isEmpty() ? ("HTTP " + r.code) : r.error);
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        if (shortcutStatus != null) {
+                            shortcutStatus.setText(ok
+                                    ? (entry.chooser()
+                                            ? "Escolha o app no projetor"
+                                            : entry.name
+                                                    + " aberto no projetor")
+                                    : "N\u00e3o abriu " + entry.name
+                                            + " (" + err + ")");
+                        }
+                        if (!ok) toast("N\u00e3o abriu " + entry.name);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    /** Create/edit a custom link shortcut: any name, emoji and link.
+     *  Examples: videos da filha, musiquinhas, series, historico. */
+    private void editLinkShortcut(final int index) {
+        final AppShortcuts.LinkEntry existing =
+                index >= 0 && index < linkEntries.size()
+                        ? linkEntries.get(index) : null;
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(16), dp(8), dp(16), dp(8));
+        final EditText emoji = new EditText(this);
+        emoji.setHint("Emoji (ex.: \uD83C\uDFB6 \uD83D\uDC67 \uD83C\uDFAC)");
+        emoji.setSingleLine(true);
+        if (existing != null) emoji.setText(existing.emoji);
+        final EditText name = new EditText(this);
+        name.setHint("Nome (ex.: Musiquinhas da filha)");
+        name.setSingleLine(true);
+        if (existing != null) name.setText(existing.name);
+        final EditText url = new EditText(this);
+        url.setHint("Link ou deep link (https://\u2026, opcional se tiver app+busca)");
+        url.setSingleLine(true);
+        if (existing != null) url.setText(existing.url);
+        final EditText app = new EditText(this);
+        app.setHint("App alvo (ex.: YouCine, Cinegato, YouTube) ou marque Abrir com");
+        app.setSingleLine(true);
+        if (existing != null && !existing.chooser()) {
+            app.setText(existing.appPackage);
+        }
+        final CheckBox chooser = new CheckBox(this);
+        chooser.setText("Perguntar no projetor (Abrir com\u2026)");
+        chooser.setChecked(existing != null && existing.chooser());
+        final EditText query = new EditText(this);
+        query.setHint("Busca no app (ex.: nome da s\u00e9rie)");
+        query.setSingleLine(true);
+        if (existing != null) query.setText(existing.query);
+        form.addView(emoji);
+        form.addView(name);
+        form.addView(url);
+        form.addView(app);
+        form.addView(chooser);
+        form.addView(query);
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(existing == null
+                        ? "Novo atalho de link" : "Editar atalho")
+                .setMessage("Qualquer link ou app: v\u00eddeos, playlist, "
+                        + "s\u00e9rie, hist\u00f3rico\u2026 "
+                        + "Segurar um atalho edita ou remove.")
+                .setView(form)
+                .setPositiveButton("Salvar",
+                        new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        String appText = app.getText().toString().trim();
+                        String pkg = chooser.isChecked()
+                                ? AppShortcuts.CHOOSER_PACKAGE : appText;
+                        for (AppShortcuts.Entry known : knownApps) {
+                            if (AppShortcuts.matches(known, appText)
+                                    && !appText.isEmpty()) {
+                                pkg = known.packageName;
+                                break;
+                            }
+                        }
+                        AppShortcuts.LinkEntry entry =
+                                new AppShortcuts.LinkEntry(
+                                        name.getText().toString(),
+                                        emoji.getText().toString(),
+                                        url.getText().toString(),
+                                        pkg,
+                                        query.getText().toString());
+                        if (!entry.valid()) {
+                            toast("Preencha nome e link v\u00e1lido, ou app+busca");
+                            return;
+                        }
+                        if (existing == null) linkEntries.add(entry);
+                        else linkEntries.set(index, entry);
+                        saveShortcuts();
+                        renderShortcuts();
+                        toast(entry.display() + " salvo");
+                    }
+                })
+                .setNegativeButton("Cancelar", null);
+        if (existing != null) {
+            builder.setNeutralButton("Remover",
+                    new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int w) {
+                    linkEntries.remove(index);
+                    saveShortcuts();
+                    renderShortcuts();
+                    toast(existing.name + " removido");
+                }
+            });
+        }
+        builder.show();
+    }
+
+    private void fetchKnownApps() {
+        if (shortcutsFetchInFlight) return;
+        shortcutsFetchInFlight = true;
+        if (shortcutStatus != null) {
+            shortcutStatus.setText("Buscando apps do projetor\u2026");
+        }
+        final String ip = wifiIpAddr(), token = wifiTokenValue();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                // Dedicated lite catalog first. The old route read the
+                // full /status (projector + bluetooth + catalog), which
+                // on the HY320 can exceed the phone read timeout and
+                // leave Editar with an empty list.
+                WifiChannel.Result r = WifiChannel.request(
+                        ip, token, "GET", "/apps?lite=1", null, 20000);
+                List<AppShortcuts.Entry> found = parseCatalog(r.json());
+                if (found.isEmpty()) {
+                    WifiChannel.Result fallback = WifiChannel.request(
+                            ip, token, "GET", "/status", null, 30000);
+                    List<AppShortcuts.Entry> alt =
+                            parseCatalog(fallback.json());
+                    if (!alt.isEmpty()) { r = fallback; found = alt; }
+                    else if (!fallback.ok()) r = fallback;
+                }
+                final WifiChannel.Result result = r;
+                final List<AppShortcuts.Entry> catalog = found;
+                final boolean ok = result.ok() && !catalog.isEmpty();
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        shortcutsFetchInFlight = false;
+                        if (ok) {
+                            boolean firstCatalog = knownApps.isEmpty()
+                                    && !getSharedPreferences("shortcuts",
+                                            MODE_PRIVATE)
+                                            .getBoolean("initialized", false);
+                            knownApps.clear();
+                            knownApps.addAll(catalog);
+                            if (firstCatalog) {
+                                shortcutEntries.clear();
+                                shortcutEntries.addAll(
+                                        AppShortcuts.defaultsFrom(knownApps));
+                            }
+                            saveShortcuts();
+                            if (shortcutStatus != null) {
+                                shortcutStatus.setText(knownApps.size()
+                                        + " apps no projetor \u00b7 toque abre"
+                                        + " \u00b7 Editar escolhe");
+                            }
+                        } else if (shortcutStatus != null) {
+                            String detail = !result.error.isEmpty()
+                                    ? result.error
+                                    : result.ok()
+                                            ? "cat\u00e1logo vazio"
+                                            : "HTTP " + result.code;
+                            shortcutStatus.setText(
+                                    "N\u00e3o busquei os apps (" + detail
+                                    + "); toque em Atualizar");
+                        }
+                        renderShortcuts();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private static List<AppShortcuts.Entry> parseCatalog(JSONObject json) {
+        List<AppShortcuts.Entry> found = new ArrayList<>();
+        if (json == null) return found;
+        JSONArray apps = json.optJSONArray("apps");
+        if (apps != null) {
+            for (int i = 0; i < apps.length(); i++) {
+                JSONObject app = apps.optJSONObject(i);
+                if (app == null) continue;
+                AppShortcuts.Entry e = new AppShortcuts.Entry(
+                        app.optString("label", ""),
+                        app.optString("package", ""));
+                if (e.valid()
+                        && !AppShortcuts.contains(found, e.packageName)) {
+                    found.add(e);
+                }
+            }
+        }
+        if (!found.isEmpty()) return found;
+        JSONArray labels = json.optJSONArray("app_labels");
+        JSONArray packages = json.optJSONArray("app_packages");
+        if (labels != null && packages != null) {
+            int n = Math.min(labels.length(), packages.length());
+            for (int i = 0; i < n; i++) {
+                AppShortcuts.Entry e = new AppShortcuts.Entry(
+                        labels.optString(i, ""),
+                        packages.optString(i, ""));
+                if (e.valid()
+                        && !AppShortcuts.contains(found, e.packageName)) {
+                    found.add(e);
+                }
+            }
+        }
+        return found;
+    }
+
+    private void renderShortcuts() {
+        if (shortcutContent == null) return;
+        shortcutContent.removeAllViews();
+        if (shortcutEditButton != null) {
+            shortcutEditButton.setText(editingShortcuts
+                    ? "\u2713 Pronto" : "\u270e Editar");
+        }
+        if (!editingShortcuts) {
+            final String playlist = playlistUrl();
+            Button music = button(playlist.isEmpty()
+                    ? "\uD83C\uDFB5 M\u00fasicas boas (colar link)"
+                    : "\uD83C\uDFB5 M\u00fasicas boas",
+                    new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (playlist.isEmpty()) editPlaylistUrl();
+                    else openPlaylist(playlist);
+                }
+            });
+            music.setSingleLine(true);
+            music.setMinHeight(dp(56));
+            music.setOnLongClickListener(new View.OnLongClickListener() {
+                @Override public boolean onLongClick(View v) {
+                    editPlaylistUrl();
+                    return true;
+                }
+            });
+            shortcutContent.addView(music);
+            LinearLayout linkRow = null;
+            for (int i = 0; i < linkEntries.size(); i++) {
+                if (i % 2 == 0) {
+                    linkRow = new LinearLayout(this);
+                    linkRow.setOrientation(LinearLayout.HORIZONTAL);
+                    shortcutContent.addView(linkRow);
+                }
+                final int index = i;
+                final AppShortcuts.LinkEntry entry = linkEntries.get(i);
+                Button b = button(entry.display(),
+                        new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        openLink(entry);
+                    }
+                });
+                b.setSingleLine(true);
+                b.setMinHeight(dp(52));
+                b.setOnLongClickListener(new View.OnLongClickListener() {
+                    @Override public boolean onLongClick(View v) {
+                        editLinkShortcut(index);
+                        return true;
+                    }
+                });
+                linkRow.addView(b, weight());
+            }
+            if (linkEntries.size() % 2 == 1 && linkRow != null) {
+                linkRow.addView(spacer(), weight());
+            }
+            Button addLink = button(
+                    "\u2795 Novo atalho de link",
+                    new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    editLinkShortcut(-1);
+                }
+            });
+            addLink.setSingleLine(true);
+            addLink.setMinHeight(dp(52));
+            shortcutContent.addView(addLink);
+            if (shortcutEntries.isEmpty()) {
+                shortcutContent.addView(label(
+                        "Nenhum atalho. Toque em Editar e marque os apps.",
+                        15, Color.rgb(160, 185, 215)));
+                return;
+            }
+            LinearLayout row = null;
+            for (int i = 0; i < shortcutEntries.size(); i++) {
+                if (i % 2 == 0) {
+                    row = new LinearLayout(this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    shortcutContent.addView(row);
+                }
+                final AppShortcuts.Entry entry = shortcutEntries.get(i);
+                Button b = button(entry.label, new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        openShortcut(entry);
+                    }
+                });
+                b.setSingleLine(true);
+                b.setMinHeight(dp(52));
+                b.setOnLongClickListener(new View.OnLongClickListener() {
+                    @Override public boolean onLongClick(View v) {
+                        AppShortcuts.toggle(shortcutEntries, entry);
+                        saveShortcuts();
+                        renderShortcuts();
+                        toast(entry.label + " removido dos atalhos");
+                        return true;
+                    }
+                });
+                row.addView(b, weight());
+            }
+            if (shortcutEntries.size() % 2 == 1 && row != null) {
+                row.addView(spacer(), weight());
+            }
+            return;
+        }
+        final EditText search = new EditText(this);
+        search.setHint("Buscar app do projetor");
+        search.setTextColor(Color.WHITE);
+        search.setHintTextColor(Color.rgb(120, 145, 175));
+        search.setSingleLine(true);
+        search.setBackground(rounded(Color.rgb(10, 24, 44),
+                Color.rgb(38, 68, 110), 14));
+        search.setPadding(dp(14), dp(10), dp(14), dp(10));
+        shortcutContent.addView(search);
+        final LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        shortcutContent.addView(list);
+        renderShortcutEditList(list, "");
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s,
+                    int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s,
+                    int start, int before, int count) {
+                renderShortcutEditList(list, s.toString());
+            }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+    }
+
+    private void renderShortcutEditList(LinearLayout list, String filter) {
+        list.removeAllViews();
+        final String needle = filter == null ? "" : filter;
+        int shown = 0;
+        for (final AppShortcuts.Entry entry : knownApps) {
+            if (!AppShortcuts.matches(entry, needle)) continue;
+            boolean chosen = AppShortcuts.contains(
+                    shortcutEntries, entry.packageName);
+            Button b = button((chosen ? "\u2605 " : "\u2606 ")
+                    + entry.label, new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    boolean added = AppShortcuts.toggle(
+                            shortcutEntries, entry);
+                    saveShortcuts();
+                    renderShortcutEditList(list, needle);
+                    if (shortcutStatus != null) {
+                        shortcutStatus.setText(entry.label + (added
+                                ? " virou atalho" : " saiu dos atalhos"));
+                    }
+                }
+            });
+            b.setSingleLine(true);
+            b.setMinHeight(dp(48));
+            b.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+            list.addView(b);
+            shown++;
+        }
+        if (shown == 0) {
+            list.addView(label(knownApps.isEmpty()
+                    ? "Lista vazia: toque em Atualizar com o projetor ligado."
+                    : "Nenhum app com esse nome.",
+                    15, Color.rgb(160, 185, 215)));
+        }
+    }
+
     @Override public void onBackPressed() {
+        if (tutorialVisible()) { closeTutorial(true); return; }
         if (settingsOpen) { showSettings(false); return; }
+        if (shortcutsOpen) { showShortcuts(false); return; }
         super.onBackPressed();
+    }
+
+    private void showShortcuts(boolean open) {
+        shortcutsOpen = open;
+        if (remotePage != null) remotePage.setVisibility(
+                open ? View.GONE : View.VISIBLE);
+        if (shortcutsPage != null) shortcutsPage.setVisibility(
+                open ? View.VISIBLE : View.GONE);
+        if (open) {
+            if (settingsScroll != null) {
+                settingsScroll.setVisibility(View.GONE);
+            }
+            settingsOpen = false;
+            // Atalhos abre tambem a box do projetor.
+            wifiCmd(WifiChannel.action("hud_show"));
+            tutorialOnAction(Tutorial.Action.SHORTCUTS);
+            renderShortcuts();
+            if (knownApps.isEmpty()) fetchKnownApps();
+        } else {
+            wifiCmd(WifiChannel.action("hud_hide"));
+        }
     }
 
     private void showSettings(boolean open) {
         settingsOpen = open;
         if (remotePage != null) remotePage.setVisibility(
                 open ? View.GONE : View.VISIBLE);
-        if (settingsPage != null) settingsPage.setVisibility(
+        if (settingsScroll != null) settingsScroll.setVisibility(
+                open ? View.VISIBLE : View.GONE);
+        else if (settingsPage != null) settingsPage.setVisibility(
                 open ? View.VISIBLE : View.GONE);
     }
 
@@ -852,8 +2468,11 @@ public class MainActivity extends Activity implements SensorEventListener {
         root.addView(remotePage);
         settingsPage = new LinearLayout(this);
         settingsPage.setOrientation(LinearLayout.VERTICAL);
-        settingsPage.setVisibility(View.GONE);
-        root.addView(settingsPage);
+        settingsScroll = new ScrollView(this);
+        settingsScroll.addView(settingsPage);
+        settingsScroll.setVisibility(View.GONE);
+        root.addView(settingsScroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // v3.1 header: conectar canto superior esquerdo, status no
         // meio, 3 pontos (configuracoes) canto superior direito.
@@ -862,24 +2481,45 @@ public class MainActivity extends Activity implements SensorEventListener {
         primaryButton = button("\uD83D\uDD35 Bluetooth", new View.OnClickListener() {
             @Override public void onClick(View v) { primaryAction(); }
         });
-        primaryButton.setTextSize(18);
-        header.addView(primaryButton, weight());
-        statusView = label("\u25CF desconectado", 15, Color.rgb(140, 220, 180));
+        // v4.3 header: three cells, same height, one line each.
+        primaryButton.setTextSize(15);
+        primaryButton.setSingleLine(true);
+        primaryButton.setPadding(dp(4), 0, dp(4), 0);
+        LinearLayout.LayoutParams primaryLp = new LinearLayout.LayoutParams(
+                0, dp(56), 1.15f);
+        primaryLp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        header.addView(primaryButton, primaryLp);
+        statusView = label("\u25CF desconectado", 13, Color.rgb(140, 220, 180));
         statusView.setGravity(Gravity.CENTER);
         statusView.setTypeface(Typeface.DEFAULT_BOLD);
-        statusView.setPadding(dp(10), dp(10), dp(10), dp(10));
+        statusView.setSingleLine(true);
+        statusView.setPadding(dp(6), 0, dp(6), 0);
         statusView.setBackground(rounded(Color.rgb(10, 28, 48),
                 Color.rgb(38, 68, 110), 20));
-        header.addView(statusView, new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.6f));
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
+                0, dp(56), 1.55f);
+        statusLp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        header.addView(statusView, statusLp);
         Button settingsBtn = button("\u22EE", new View.OnClickListener() {
             @Override public void onClick(View v) {
                 showSettings(true);
             }
         });
-        settingsBtn.setTextSize(26);
-        header.addView(settingsBtn, weight());
+        settingsBtn.setTextSize(24);
+        settingsBtn.setSingleLine(true);
+        settingsBtn.setPadding(0, 0, 0, 0);
+        LinearLayout.LayoutParams settingsLp = new LinearLayout.LayoutParams(
+                0, dp(56), 0.55f);
+        settingsLp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        settingsButton = settingsBtn;
+        settingsBtn.setContentDescription("Configurações e ajuda");
+        header.addView(settingsBtn, settingsLp);
         remotePage.addView(header);
+        updateBanner = bigButton("", new View.OnClickListener() {
+            @Override public void onClick(View v) { startRemoteUpdate(); }
+        });
+        updateBanner.setVisibility(View.GONE);
+        remotePage.addView(updateBanner);
         remotePage.addView(buildRemotePanel());
         // Pagina separada de configuracoes: controle nao aparece.
         LinearLayout setHeader = new LinearLayout(this);
@@ -898,33 +2538,106 @@ public class MainActivity extends Activity implements SensorEventListener {
         setHeader.addView(spacer(), weight());
         settingsPage.addView(setHeader);
         statsView = label("", 13, Color.rgb(160, 185, 215));
-        settingsPage.addView(statsView);
         diagView = label("", 12, Color.rgb(255, 170, 140));
-        settingsPage.addView(diagView);
         settingsPanel = new LinearLayout(this);
         settingsPanel.setOrientation(LinearLayout.VERTICAL);
         settingsPage.addView(settingsPanel);
+        // Grupos: Atualizacao / Laser / Conexao visiveis;
+        // Avancado escondido atras de um toque.
+        final LinearLayout laserPanel = new LinearLayout(this);
+        laserPanel.setOrientation(LinearLayout.VERTICAL);
+        final LinearLayout connPanel = new LinearLayout(this);
+        connPanel.setOrientation(LinearLayout.VERTICAL);
+        final LinearLayout advPanel = new LinearLayout(this);
+        advPanel.setOrientation(LinearLayout.VERTICAL);
+        advPanel.setVisibility(View.GONE);
 
-        // Laser/calibracao em configuracoes, sem poluir o controle.
-        settingsPanel.addView(label("Laser: segure o ponto vermelho ao lado de Home/Voltar; soltar nao clica. Ponteiro some sozinho apos 4s sem touchpad/laser/clique e volta ao mover, sem desconectar.", 16,
+        // v5.0 Ajuda: tutorial interativo acessivel sempre.
+        settingsPanel.addView(label("Ajuda", 16,
                 Color.rgb(0, 200, 255)));
-        cornerButton = button("Calibrar cantos da proje\\u00E7\\u00E3o",
+        tutorialSettingsButton = bigButton("\u25B6 Tutorial interativo",
                 new View.OnClickListener() {
-            @Override public void onClick(View v) { cornerAction(); }
+            @Override public void onClick(View v) {
+                showSettings(false);
+                startTutorial(false);
+            }
         });
-        settingsPanel.addView(cornerButton);
-        settingsPanel.addView(bigButton("Re-parear com o projetor", new View.OnClickListener() {
+        settingsPanel.addView(tutorialSettingsButton);
+        settingsPanel.addView(button(
+                "\u21BA Repetir tutorial do início",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                showSettings(false);
+                startTutorial(true);
+            }
+        }));
+        settingsPanel.addView(label(
+                "Guia passo a passo para quem está começando: "
+                + "ligar, YouTube, volume, atalhos, laser, Home, "
+                + "problemas comuns e segurança. Pode pular "
+                + "qualquer passo.",
+                13, Color.rgb(160, 185, 215)));
+        settingsPanel.addView(label(
+                "\uD83C\uDFA4 Voz: no controle, toque em Voz e fala "
+                + "um comando: voltar, home, volume mais/menos, "
+                + "mudo, pausar, retomar, abre o YouTube, "
+                + "m\u00fasicas boas, transmitir tela, ou "
+                + "\u201cdiga \u2026\u201d para o Jarvis falar. "
+                + "O microfone s\u00f3 liga nesse toque.",
+                13, Color.rgb(160, 185, 215)));
+        updateTutorialSettingsLabel();
+        settingsPanel.addView(label("Atualização",
+                16, Color.rgb(0, 200, 255)));
+        updateView = label("Remote v" + ownVersionName()
+                + " · um toque instala a versão nova.",
+                13, Color.rgb(160, 185, 215));
+        settingsPanel.addView(updateView);
+        updateButton = bigButton("Verificar atualização",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (updateOffer != null && RemoteUpdate.isNewer(
+                        updateOffer, ownVersionCode())) {
+                    startRemoteUpdate();
+                } else {
+                    checkRemoteUpdate(true);
+                }
+            }
+        });
+        settingsPanel.addView(updateButton);
+
+        settingsPanel.addView(laserPanel);
+        laserPanel.addView(label("Laser", 16,
+                Color.rgb(0, 200, 255)));
+        laserPanel.addView(label(
+                "Clique no vermelho: liga/desliga · Segurar: modo fino",
+                13, Color.rgb(160, 185, 215)));
+        cornerButton = button("Definir posicao base do laser (uma vez)",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                startSensorByUser();
+                if (defineLaserBase()) {
+                    toast("Posicao base definida: esta pose e o centro");
+                } else {
+                    toast("Sensor ligando; mexa o celular e toque de novo");
+                }
+            }
+        });
+        laserPanel.addView(cornerButton);
+        settingsPanel.addView(connPanel);
+        connPanel.addView(label("Conexão", 16,
+                Color.rgb(0, 200, 255)));
+        connPanel.addView(bigButton("Re-parear com o projetor", new View.OnClickListener() {
             @Override public void onClick(View v) { repairViaWifi(); }
         }));
-        settingsPanel.addView(button("Registrar HID", new View.OnClickListener() {
+        advPanel.addView(button("Registrar HID", new View.OnClickListener() {
             @Override public void onClick(View v) { ensurePermissionsThenStart(); }
         }));
 
         // v1.6 dual channel: Wi-Fi panel. Bluetooth carries the
         // pointer; Wi-Fi coordinates pairing/diagnostics with the
         // projector Jarvis so setup problems fix themselves.
-        settingsPanel.addView(label("Canal Wi-Fi com o projetor (coordenação)",
-                16, Color.rgb(0, 200, 255)));
+        advPanel.addView(label("Wi-Fi do projetor", 14,
+                Color.rgb(0, 200, 255)));
         SharedPreferences wifiPrefs = getSharedPreferences("wifi", MODE_PRIVATE);
         wifiIpView = new EditText(this);
         wifiIpView.setText(wifiPrefs.getString("ip", "192.168.0.6"));
@@ -932,40 +2645,50 @@ public class MainActivity extends Activity implements SensorEventListener {
         wifiIpView.setTextColor(Color.WHITE);
         wifiIpView.setHintTextColor(Color.rgb(120, 145, 175));
         wifiIpView.setSingleLine(true);
-        settingsPanel.addView(wifiIpView);
+        advPanel.addView(wifiIpView);
         wifiTokenView = new EditText(this);
         wifiTokenView.setText(wifiPrefs.getString("token", ""));
-        wifiTokenView.setHint("Token do Jarvis (digite uma vez)");
+        wifiTokenView.setHint("Token (só manual/avançado; o normal é o QR Code)");
         wifiTokenView.setTextColor(Color.WHITE);
         wifiTokenView.setHintTextColor(Color.rgb(120, 145, 175));
         wifiTokenView.setSingleLine(true);
         wifiTokenView.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        settingsPanel.addView(wifiTokenView);
+        advPanel.addView(wifiTokenView);
         wifiView = label("Wi-Fi: não testado nesta sessão", 13,
                 Color.rgb(160, 185, 215));
-        settingsPanel.addView(wifiView);
+        advPanel.addView(wifiView);
         bondView = label("Pareamento dos dois lados: toque em TESTAR WI-FI",
                 13, Color.rgb(255, 210, 140));
-        settingsPanel.addView(bondView);
-        settingsPanel.addView(label("Se o celular não mostrar o HY320mini pareado: "
-                + "Configurações do celular > Bluetooth > HY320mini > "
-                + "Esquecer/Desparear (se ele aparecer). Se não aparecer "
-                + "lá, é assimetria de bond: use PEDIR RE-PAREAMENTO AO "
-                + "PROJETOR, que esquece os dois lados e re-pareia "
-                + "coordenado pelo Wi-Fi.",
+        advPanel.addView(bondView);
+        advPanel.addView(label(
+                "HY320mini sumiu? Re-parear resolve os dois lados.",
                 12, Color.rgb(120, 145, 175)));
-        settingsPanel.addView(bigButton("TESTAR WI-FI", new View.OnClickListener() {
+        connPanel.addView(bigButton("Testar Wi-Fi", new View.OnClickListener() {
             @Override public void onClick(View v) { testWifi(); }
         }));
-        settingsPanel.addView(bigButton("PEDIR RE-PAREAMENTO AO PROJETOR",
+        connPanel.addView(bigButton("📷 Ler QR Code do projetor",
                 new View.OnClickListener() {
-            @Override public void onClick(View v) { repairViaWifi(); }
+            @Override public void onClick(View v) {
+                showConnectHelp(true);
+                startQrScan();
+            }
         }));
-        settingsPanel.addView(button("Enviar diagnóstico", new View.OnClickListener() {
+        connPanel.addView(label(
+                "Trocar de projetor ou reconectar: no projetor, "
+                + "Home → 📷 Conectar celular; deixe o QR grande "
+                + "na tela e toque em Ler QR Code aqui.",
+                13, Color.rgb(160, 185, 215)));
+        connPanel.addView(bigButton("Procurar projetor na rede",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                ensureProjectorReachable(true);
+            }
+        }));
+        advPanel.addView(button("Enviar diagnóstico", new View.OnClickListener() {
             @Override public void onClick(View v) { sendDiagnostic(); }
         }));
-        settingsPanel.addView(button("Ficar visível para parear", new View.OnClickListener() {
+        advPanel.addView(button("Ficar visível para parear", new View.OnClickListener() {
             @Override public void onClick(View v) {
                 bluetoothStartedByUser = true;
                 try {
@@ -980,7 +2703,7 @@ public class MainActivity extends Activity implements SensorEventListener {
                 }
             }
         }));
-        settingsPanel.addView(button("Limpar estado HID", new View.OnClickListener() {
+        advPanel.addView(button("Limpar estado HID", new View.OnClickListener() {
             @Override public void onClick(View v) {
                 try {
                     bridgeTouched = true;
@@ -1003,23 +2726,23 @@ public class MainActivity extends Activity implements SensorEventListener {
         row.addView(button("Centrar ponteiro", new View.OnClickListener() {
             @Override public void onClick(View v) { centerPointer(); }
         }), weight());
-        settingsPanel.addView(row);
+        laserPanel.addView(row);
 
         sensLabel = label("", 14, Color.WHITE);
-        settingsPanel.addView(sensLabel);
+        laserPanel.addView(sensLabel);
         sensBar = new SeekBar(this);
         sensBar.setMax(50); // 10..60 degrees across the screen
         sensBar.setProgress(14); // 24 graus: alcança bordas sem girar demais
         sensBar.setOnSeekBarChangeListener(simpleListener());
-        settingsPanel.addView(sensBar);
+        laserPanel.addView(sensBar);
 
         smoothLabel = label("", 14, Color.WHITE);
-        settingsPanel.addView(smoothLabel);
+        laserPanel.addView(smoothLabel);
         smoothBar = new SeekBar(this);
         smoothBar.setMax(90);
         smoothBar.setProgress(35); // menos delay, filtro adaptativo segura jitter
         smoothBar.setOnSeekBarChangeListener(simpleListener());
-        settingsPanel.addView(smoothBar);
+        laserPanel.addView(smoothBar);
         updateSliderLabels();
 
         LinearLayout invRow = new LinearLayout(this);
@@ -1040,7 +2763,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         });
         invRow.addView(invXBtn, weight());
         invRow.addView(invYBtn, weight());
-        settingsPanel.addView(invRow);
+        advPanel.addView(invRow);
         final Button postureBtn = button(postureLying
                 ? "Postura: deitado" : "Postura: sentado", null);
         postureBtn.setOnClickListener(new View.OnClickListener() {
@@ -1053,18 +2776,66 @@ public class MainActivity extends Activity implements SensorEventListener {
                         + "; recalibre os cantos nessa postura");
             }
         });
-        settingsPanel.addView(postureBtn);
+        advPanel.addView(postureBtn);
 
-        settingsPanel.addView(label("Sensor: " + sensorName
-                + ". Sem calibração o ponteiro não se move. "
-                + "Centrar ponteiro joga o cursor no canto e volta "
-                + "metade da tela (a aceleração do Android pode "
-                + "desviar; calibre com o ponteiro no centro).",
+        advPanel.addView(label("Sensor: " + sensorName,
                 12, Color.rgb(120, 145, 175)));
+        advPanel.addView(statsView);
+        advPanel.addView(diagView);
+        final Button advToggle = button("Avançado \u25B8", null);
+        advToggle.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean show = advPanel.getVisibility() != View.VISIBLE;
+                advPanel.setVisibility(show ? View.VISIBLE : View.GONE);
+                advToggle.setText(show ? "Avançado \u25BE" : "Avançado \u25B8");
+            }
+        });
+        settingsPanel.addView(advToggle);
+        settingsPanel.addView(advPanel);
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(root);
-        return scroll;
+        loadShortcuts();
+        // Pagina separada de Atalhos, igual Configuracoes: o
+        // controle nao aparece atras.
+        shortcutsPage = new LinearLayout(this);
+        shortcutsPage.setOrientation(LinearLayout.VERTICAL);
+        shortcutsPage.setVisibility(View.GONE);
+        LinearLayout scHeader = new LinearLayout(this);
+        scHeader.setOrientation(LinearLayout.HORIZONTAL);
+        scHeader.setGravity(Gravity.CENTER_VERTICAL);
+        Button scBack = button("\u2190 Controle",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) { showShortcuts(false); }
+        });
+        scBack.setSingleLine(true);
+        scHeader.addView(scBack, weight());
+        TextView scTitle = label("Atalhos", 22, Color.rgb(0, 200, 255));
+        scTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        scTitle.setGravity(Gravity.CENTER);
+        scTitle.setSingleLine(true);
+        scHeader.addView(scTitle, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f));
+        scHeader.addView(spacer(), weight());
+        shortcutsPage.addView(scHeader);
+        shortcutsPage.addView(shortcutsPanel,
+                new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(shortcutsPage, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        // v5.0: overlay do tutorial por cima da UI real, sem
+        // bloquear os botoes (so o cartao recebe toques).
+        FrameLayout outer = new FrameLayout(this);
+        outer.addView(root, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        outer.addView(buildConnectHelpOverlay(),
+                new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT));
+        outer.addView(buildTutorialOverlay(),
+                new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT));
+        return outer;
     }
 
     // v3.1 controle portrait, layout pedido pelo Comandante.
@@ -1088,6 +2859,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         LinearLayout d2 = new LinearLayout(this);
         d2.addView(remoteBtn("\u25C0", "left", HidMouseBridge.KEY_LEFT, false), weight());
         Button ok = remoteBtn("OK", "ok", HidMouseBridge.KEY_ENTER, false);
+        okButton = ok;
         ok.setTextSize(24);
         d2.addView(ok, weight());
         d2.addView(remoteBtn("\u25B6", "right", HidMouseBridge.KEY_RIGHT, false), weight());
@@ -1100,6 +2872,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         top.addView(dpad, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 3f));
         LinearLayout vol = new LinearLayout(this);
+        volPanel = vol;
         vol.setOrientation(LinearLayout.VERTICAL);
         vol.addView(remoteBtn("\uD83D\uDD0A +", "vol_up", HidMouseBridge.CONSUMER_VOL_UP, true));
         vol.addView(remoteBtn("\uD83D\uDD09 \u2212", "vol_down", HidMouseBridge.CONSUMER_VOL_DOWN, true));
@@ -1110,41 +2883,35 @@ public class MainActivity extends Activity implements SensorEventListener {
         // Home e Voltar.
         LinearLayout hv = new LinearLayout(this);
         hv.setOrientation(LinearLayout.HORIZONTAL);
-        hv.addView(remoteBtn("\u2302 Home", "home", HidMouseBridge.CONSUMER_AC_HOME, true), weight());
-        // Ponto vermelho estilo laser: segurar direciona o mouse
-        // conforme move o celular; soltar NAO clica, so para.
+        homeButton = remoteBtn("\u2302 Home", "home",
+                HidMouseBridge.CONSUMER_AC_HOME, true);
+        hv.addView(homeButton, weight());
+        // Ponto vermelho estilo laser: clique liga/desliga a
+        // mira na base fixa; segurar = modo fino lento detalhado.
+        // A posicao base e definida uma vez (Configuracoes, ou no
+        // primeiro uso) e nunca recalibra ao ligar/desligar.
         pointButton = button("\u25CF", null);
-        pointButton.setTextColor(Color.rgb(255, 40, 40));
-        pointButton.setTextSize(34);
-        pointButton.setMinHeight(dp(56));
-        pointButton.setBackground(rounded(Color.rgb(48, 10, 16),
-                Color.rgb(255, 40, 40), 28));
         pointButton.setOnTouchListener(new View.OnTouchListener() {
             @Override public boolean onTouch(View v, MotionEvent e) {
                 if (e.getAction() == MotionEvent.ACTION_DOWN) {
-                    if (calibration == null) { startCornerCalibration(); return true; }
-                    startSensorByUser();
-                    pointingHeld = true;
-                    HidMouseBridge.noteUsageEvent("laser_start", "");
-                    restorePointerIfParked();
-                    notePointerActivity();
-                    oneEuro.reset();
-                    if (statusView != null) statusView.setText(
-                            "laser ativo \u2014 aponte onde quer");
+                    redDownMs = System.currentTimeMillis();
+                    handler.postDelayed(fineHoldRunnable, 320);
                 } else if (e.getAction() == MotionEvent.ACTION_UP
                         || e.getAction() == MotionEvent.ACTION_CANCEL) {
-                    pointingHeld = false;
-                    HidMouseBridge.noteUsageEvent("laser_end", "");
-                    flushQueued();
-                    pointerEstimateX = (int) Math.round(frozenX * 1023);
-                    pointerEstimateY = (int) Math.round(frozenY * 599);
-                    notePointerActivity();
-                    if (statusView != null) statusView.setText(
-                            "laser parado \u2014 OK/clique clica onde esta");
+                    handler.removeCallbacks(fineHoldRunnable);
+                    if (fineHeld) {
+                        exitFineMode();
+                    } else if (e.getAction() == MotionEvent.ACTION_UP
+                            && System.currentTimeMillis() - redDownMs < 320) {
+                        toggleLaser(); // clique: liga/desliga a mira
+                    }
                 }
                 return true;
             }
         });
+        pointButton.setTextSize(34);
+        pointButton.setMinHeight(dp(50));
+        updateLaserButton();
         hv.addView(pointButton, weight());
         hv.addView(remoteBtn("\u21A9 Voltar", "back", HidMouseBridge.CONSUMER_AC_BACK, true), weight());
         panel.addView(hv);
@@ -1184,26 +2951,129 @@ public class MainActivity extends Activity implements SensorEventListener {
             }
         }), weight());
         keyboardPanel.addView(kbRow);
-        panel.addView(button("\u2328 Teclado", new View.OnClickListener() {
+        keyboardPanel.setBackground(rounded(Color.rgb(8, 18, 38),
+                Color.rgb(0, 140, 190), 18));
+        keyboardPanel.setPadding(dp(8), dp(8), dp(8), dp(8));
+
+        // v4.3 shortcuts panel: tap opens the app on the projector,
+        // Editar chooses from the projector catalog, long-press on a
+        // shortcut removes it. Choices persist on the phone.
+        shortcutsPanel = new LinearLayout(this);
+        shortcutsPanel.setOrientation(LinearLayout.VERTICAL);
+        shortcutsPanel.setBackground(rounded(Color.rgb(8, 18, 38),
+                Color.rgb(0, 200, 255), 18));
+        shortcutsPanel.setPadding(dp(8), dp(6), dp(8), dp(8));
+        LinearLayout shortcutHeader = new LinearLayout(this);
+        shortcutHeader.setOrientation(LinearLayout.HORIZONTAL);
+        TextView shortcutTitle = label("\u26a1 Atalhos", 18,
+                Color.rgb(0, 200, 255));
+        shortcutTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        shortcutHeader.addView(shortcutTitle, weight());
+        shortcutEditButton = button("\u270e Editar",
+                new View.OnClickListener() {
             @Override public void onClick(View v) {
-                keyboardPanel.setVisibility(
-                        keyboardPanel.getVisibility() == View.VISIBLE
-                                ? View.GONE : View.VISIBLE);
+                editingShortcuts = !editingShortcuts;
+                if (editingShortcuts) fetchKnownApps();
+                renderShortcuts();
             }
-        }));
-        panel.addView(keyboardPanel);
+        });
+        shortcutEditButton.setSingleLine(true);
+        shortcutEditButton.setMinHeight(dp(44));
+        shortcutHeader.addView(shortcutEditButton, weight());
+        Button shortcutRefresh = button("\u21bb Atualizar",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) { fetchKnownApps(); }
+        });
+        shortcutRefresh.setSingleLine(true);
+        shortcutRefresh.setMinHeight(dp(44));
+        shortcutHeader.addView(shortcutRefresh, weight());
+        shortcutsPanel.addView(shortcutHeader);
+        shortcutStatus = label("Toque abre no projetor \u00b7 segurar remove",
+                13, Color.rgb(140, 220, 180));
+        shortcutStatus.setSingleLine(true);
+        shortcutsPanel.addView(shortcutStatus);
+        // Mini D-pad para navegar a box do projetor sem fechar os
+        // Atalhos; os botoes de apps ficam logo abaixo.
+        LinearLayout boxPad = new LinearLayout(this);
+        boxPad.setOrientation(LinearLayout.HORIZONTAL);
+        boxPad.addView(remoteBtn("\u25C0", "left",
+                HidMouseBridge.KEY_LEFT, false), weight());
+        boxPad.addView(remoteBtn("\u25B2", "up",
+                HidMouseBridge.KEY_UP, false), weight());
+        Button boxOk = remoteBtn("OK", "ok",
+                HidMouseBridge.KEY_ENTER, false);
+        boxOk.setTextSize(17);
+        boxPad.addView(boxOk, weight());
+        boxPad.addView(remoteBtn("\u25BC", "down",
+                HidMouseBridge.KEY_DOWN, false), weight());
+        boxPad.addView(remoteBtn("\u25B6", "right",
+                HidMouseBridge.KEY_RIGHT, false), weight());
+        boxPad.addView(remoteBtn("\u21A9", "back",
+                HidMouseBridge.CONSUMER_AC_BACK, true), weight());
+        shortcutsPanel.addView(boxPad);
+        shortcutsPanel.addView(label(
+                "Apps \u2014 toque abre \u00b7 segurar remove \u00b7 Editar escolhe",
+                13, Color.rgb(160, 185, 215)));
+        ScrollView shortcutScroll = new ScrollView(this);
+        shortcutContent = new LinearLayout(this);
+        shortcutContent.setOrientation(LinearLayout.VERTICAL);
+        shortcutScroll.addView(shortcutContent);
+        shortcutsPanel.addView(shortcutScroll,
+                new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Keyboard and Atalhos side by side; panels overlay the
+        // touchpad so the control never scrolls or shifts.
+        LinearLayout kbShortRow = new LinearLayout(this);
+        kbShortRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button keyboardBtn = button("\u2328 Teclado",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean show = keyboardPanel.getVisibility() != View.VISIBLE;
+                keyboardPanel.setVisibility(show ? View.VISIBLE : View.GONE);
+            }
+        });
+        keyboardBtn.setSingleLine(true);
+        kbShortRow.addView(keyboardBtn, weight());
+        // v5.3 mic: voice is an input method like the keyboard,
+        // so it shares the keyboard/shortcuts bar instead of
+        // adding a row -- D-pad, Home/Voltar, touchpad and clicks
+        // keep their exact places and sizes.
+        voiceButton = button("\uD83C\uDFA4 Voz",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) { onVoiceTap(); }
+        });
+        voiceButton.setSingleLine(true);
+        renderVoice();
+        kbShortRow.addView(voiceButton, weight());
+        Button shortcutsBtn = button("\u26a1 Atalhos",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                keyboardPanel.setVisibility(View.GONE);
+                showShortcuts(true);
+            }
+        });
+        shortcutsBtn.setSingleLine(true);
+        shortcutsButton = shortcutsBtn;
+        kbShortRow.addView(shortcutsBtn, weight());
+        panel.addView(kbShortRow);
 
         // Touchpad quadrado completo + barra de scroll vertical
         // no lado direito dele.
         LinearLayout padRow = new LinearLayout(this);
         padRow.setOrientation(LinearLayout.HORIZONTAL);
         final TextView pad = new TextView(this);
-        pad.setText("TOUCHPAD\narraste no centro\nsegure as setas");
+        pad.setText("\uD83D\uDDB1\uFE0F TOUCHPAD\narraste no centro\nsegure as setas");
         pad.setTextSize(16);
         pad.setTextColor(Color.rgb(140, 220, 180));
         pad.setGravity(Gravity.CENTER);
         pad.setBackground(rounded(Color.rgb(10, 24, 44), Color.rgb(0, 140, 190), 22));
-        int side = getResources().getDisplayMetrics().widthPixels - dp(14)*2 - dp(52) - dp(10);
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int widthDp = Math.round(dm.widthPixels / dm.density);
+        int heightDp = Math.round(dm.heightPixels / dm.density);
+        int sideDp = Math.min(widthDp - 28 - 52 - 14, heightDp - 438);
+        sideDp = Math.max(226, Math.min(340, sideDp));
+        int side = dp(sideDp);
         final HybridPad hybrid = new HybridPad();
         final float density = getResources().getDisplayMetrics().density;
         pad.setOnTouchListener(new View.OnTouchListener() {
@@ -1300,34 +3170,50 @@ public class MainActivity extends Activity implements SensorEventListener {
         LinearLayout.LayoutParams padLp = new LinearLayout.LayoutParams(side, side);
         padLp.setMargins(0, 6, 6, 6);
         padRow.addView(padFrame, padLp);
-        final TextView scrollBar = new TextView(this);
-        scrollBar.setText("\u21C5");
-        scrollBar.setTextSize(22);
-        scrollBar.setTextColor(Color.rgb(140, 220, 180));
-        scrollBar.setGravity(Gravity.CENTER);
-        scrollBar.setBackground(rounded(Color.rgb(16, 34, 60), Color.rgb(38, 68, 110), 18));
-        final float[] lastScroll = new float[1];
-        scrollBar.setOnTouchListener(new View.OnTouchListener() {
-            @Override public boolean onTouch(View v, MotionEvent e) {
-                if (e.getAction() == MotionEvent.ACTION_DOWN) {
-                    HidMouseBridge.noteUsageEvent("scroll_start", "");
-                    restorePointerIfParked();
-                    notePointerActivity();
-                    lastScroll[0] = e.getY();
-                } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
-                    float dy = e.getY() - lastScroll[0];
-                    if (Math.abs(dy) >= 28f) {
-                        remoteScroll(dy > 0 ? -1 : 1);
-                        lastScroll[0] = e.getY();
-                    }
-                }
-                return true;
-            }
-        });
+        // v4.3 scroll: two buttons, up and down. Tap = one step,
+        // hold = repeats, accelerating.
+        LinearLayout scrollCol = new LinearLayout(this);
+        scrollCol.setOrientation(LinearLayout.VERTICAL);
+        scrollCol.addView(scrollButton("\u25B2", 3),
+                new LinearLayout.LayoutParams(dp(52), 0, 1f));
+        scrollCol.addView(scrollButton("\u25BC", -3),
+                new LinearLayout.LayoutParams(dp(52), 0, 1f));
         LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(dp(52), side);
         scrollLp.setMargins(0, 6, 0, 6);
-        padRow.addView(scrollBar, scrollLp);
-        panel.addView(padRow);
+        padRow.addView(scrollCol, scrollLp);
+        FrameLayout padArea = new FrameLayout(this);
+        padArea.addView(padRow, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT));
+        FrameLayout.LayoutParams kbLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT);
+        kbLp.gravity = Gravity.BOTTOM;
+        kbLp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        padArea.addView(keyboardPanel, kbLp);
+        // v5.3 voice status chip: overlay on the touchpad top,
+        // visible only while listening/thinking/executing/
+        // speaking or briefly with the result. Overlay, like the
+        // keyboard panel, so nothing in the layout ever shifts.
+        voiceChip = label("", 14, Color.rgb(191, 233, 255));
+        voiceChip.setGravity(Gravity.CENTER);
+        voiceChip.setTypeface(Typeface.DEFAULT_BOLD);
+        voiceChip.setMaxLines(2);
+        voiceChip.setEllipsize(android.text.TextUtils
+                .TruncateAt.END);
+        voiceChip.setPadding(dp(12), dp(8), dp(12), dp(8));
+        voiceChip.setBackground(rounded(Color.argb(225, 8, 24, 48),
+                Color.rgb(0, 160, 210), 16));
+        voiceChip.setClickable(false);
+        voiceChip.setFocusable(false);
+        voiceChip.setVisibility(View.GONE);
+        FrameLayout.LayoutParams chipLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT);
+        chipLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        chipLp.setMargins(dp(8), dp(8), dp(8), dp(8));
+        padArea.addView(voiceChip, chipLp);
+        panel.addView(padArea);
 
         // Cliques esquerdo e direito abaixo do touchpad.
         LinearLayout clicks = new LinearLayout(this);
@@ -1335,20 +3221,68 @@ public class MainActivity extends Activity implements SensorEventListener {
         Button left = button("\uD83D\uDDB1 Esquerdo", new View.OnClickListener() {
             @Override public void onClick(View v) { remoteClick(1); }
         });
-        left.setMinHeight(dp(64));
+        left.setMinHeight(dp(54));
         clicks.addView(left, weight());
         Button right = button("\uD83D\uDDB1 Direito", new View.OnClickListener() {
             @Override public void onClick(View v) { remoteClick(2); }
         });
-        right.setMinHeight(dp(64));
+        right.setMinHeight(dp(54));
         clicks.addView(right, weight());
         panel.addView(clicks);
         return panel;
     }
 
+
+    private Button scrollButton(String text, final int ticks) {
+        Button b = button(text, null);
+        b.setTextSize(22);
+        b.setSingleLine(true);
+        b.setPadding(0, 0, 0, 0);
+        b.setMinWidth(0);
+        b.setMinHeight(0);
+        final boolean[] held = new boolean[1];
+        final long[] heldSince = new long[1];
+        final Runnable[] loop = new Runnable[1];
+        b.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                    held[0] = true;
+                    heldSince[0] = android.os.SystemClock.uptimeMillis();
+                    v.setPressed(true);
+                    v.performHapticFeedback(
+                            HapticFeedbackConstants.KEYBOARD_TAP);
+                    HidMouseBridge.noteUsageEvent("scroll_button",
+                            ticks > 0 ? "up" : "down");
+                    remoteScroll(ticks);
+                    loop[0] = new Runnable() {
+                        @Override public void run() {
+                            if (!held[0]) return;
+                            remoteScroll(ticks > 0 ? 1 : -1);
+                            long heldMs = android.os.SystemClock
+                                    .uptimeMillis() - heldSince[0];
+                            long next = heldMs < 700 ? 170
+                                    : heldMs < 1600 ? 100 : 60;
+                            handler.postDelayed(this, next);
+                        }
+                    };
+                    handler.postDelayed(loop[0], 380);
+                } else if (e.getAction() == MotionEvent.ACTION_UP
+                        || e.getAction() == MotionEvent.ACTION_CANCEL) {
+                    held[0] = false;
+                    v.setPressed(false);
+                    if (loop[0] != null) {
+                        handler.removeCallbacks(loop[0]);
+                    }
+                }
+                return true;
+            }
+        });
+        return b;
+    }
+
     private View spacer() {
         TextView t = new TextView(this);
-        t.setMinHeight(dp(58));
+        t.setMinHeight(dp(50));
         return t;
     }
 
@@ -1359,8 +3293,9 @@ public class MainActivity extends Activity implements SensorEventListener {
                 remoteKey(name, usage, consumer);
             }
         });
-        b.setTextSize(20);
-        b.setMinHeight(dp(58));
+        b.setTextSize(19);
+        b.setSingleLine(true);
+        b.setMinHeight(dp(50));
         return b;
     }
 
@@ -1655,6 +3590,623 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
     }
 
+    // ---------------- v5.1 connection help + in-app QR scanner
+
+    private View buildConnectHelpOverlay() {
+        connectHelpOverlay = new FrameLayout(this);
+        connectHelpOverlay.setVisibility(View.GONE);
+        connectHelpOverlay.setBackgroundColor(Color.argb(245, 5, 10, 22));
+        connectHelpOverlay.setClickable(true);
+
+        ScrollView scroll = new ScrollView(this);
+        connectHelpCard = new LinearLayout(this);
+        connectHelpCard.setOrientation(LinearLayout.VERTICAL);
+        connectHelpCard.setPadding(dp(22), dp(26), dp(22), dp(26));
+        scroll.addView(connectHelpCard);
+        connectHelpOverlay.addView(scroll, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+
+        TextView title = label("Não consegui conectar ao projetor", 26,
+                Color.rgb(0, 200, 255));
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        connectHelpCard.addView(title);
+        TextView body = label(
+                "Sem problema: leva menos de um minuto.\n\n"
+                + "1. Confira se o projetor está ligado (luz azul) e "
+                + "o celular no mesmo Wi-Fi de casa.\n\n"
+                + "2. No projetor, aperte Home e toque em "
+                + "📷 Conectar celular\n"
+                + "(ou Configurações → 📷 Conectar celular (QR Code)).\n\n"
+                + "3. Deixe o QR Code grande na tela do projetor.\n\n"
+                + "4. Toque no botão abaixo e aponte a câmera do "
+                + "celular para o código. Conecta sozinho, sem "
+                + "digitar nada.",
+                18, Color.WHITE);
+        body.setLineSpacing(0, 1.2f);
+        body.setPadding(0, dp(14), 0, dp(10));
+        connectHelpCard.addView(body);
+
+        connectHelpStatus = label("", 16, Color.rgb(255, 214, 90));
+        connectHelpStatus.setPadding(0, dp(4), 0, dp(8));
+        connectHelpCard.addView(connectHelpStatus);
+
+        Button scanBtn = bigButton("📷 Ler QR Code",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) { startQrScan(); }
+        });
+        scanBtn.setTextSize(22);
+        scanBtn.setMinHeight(dp(72));
+        connectHelpCard.addView(scanBtn);
+
+        scannerBox = new FrameLayout(this);
+        scannerBox.setVisibility(View.GONE);
+        scannerPreview = new android.view.TextureView(this);
+        scannerBox.addView(scannerPreview, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, dp(340)));
+        TextView hint = label("Aponte para o QR Code na tela "
+                + "do projetor", 16, Color.WHITE);
+        hint.setGravity(Gravity.CENTER);
+        hint.setBackgroundColor(Color.argb(160, 0, 0, 0));
+        hint.setPadding(dp(10), dp(8), dp(10), dp(8));
+        FrameLayout.LayoutParams hintLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT);
+        hintLp.gravity = Gravity.BOTTOM;
+        scannerBox.addView(hint, hintLp);
+        connectHelpCard.addView(scannerBox);
+
+        Button retryBtn = bigButton("Tentar conectar de novo",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                setConnectHelpStatus("Procurando o projetor na rede…");
+                ensureProjectorReachable(true);
+            }
+        });
+        connectHelpCard.addView(retryBtn);
+        Button closeBtn = bigButton("Agora não",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                hideConnectHelp(true);
+            }
+        });
+        connectHelpCard.addView(closeBtn);
+        return connectHelpOverlay;
+    }
+
+    private void setConnectHelpStatus(final String text) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (connectHelpStatus != null) {
+                    connectHelpStatus.setText(text);
+                }
+            }
+        });
+    }
+
+    /**
+     * Plain-language instructions when silent rediscovery could
+     * not reconnect. Auto-shown at most once per dismissal
+     * window so closing it is respected; manual always shows.
+     */
+    private void showConnectHelp(final boolean manual) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (connectHelpOverlay == null) return;
+                if (!manual && System.currentTimeMillis()
+                        - connectHelpDismissedAtMs < 5L * 60L * 1000L) {
+                    return;
+                }
+                if (connectFlowState != ConnectFlow.State.SCANNING
+                        && connectFlowState
+                                != ConnectFlow.State.VALIDATING) {
+                    connectFlowState = ConnectFlow.State.INSTRUCTIONS;
+                }
+                connectHelpOverlay.setVisibility(View.VISIBLE);
+                connectHelpOverlay.bringToFront();
+            }
+        });
+    }
+
+    private void hideConnectHelp(boolean dismissed) {
+        stopQrScan();
+        if (dismissed) {
+            connectHelpDismissedAtMs = System.currentTimeMillis();
+            connectFlowState = ConnectFlow.next(connectFlowState,
+                    ConnectFlow.Event.DISMISSED);
+        }
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (connectHelpOverlay != null) {
+                    connectHelpOverlay.setVisibility(View.GONE);
+                }
+                if (scannerBox != null) {
+                    scannerBox.setVisibility(View.GONE);
+                }
+            }
+        });
+    }
+
+    private void startQrScan() {
+        if (checkSelfPermission("android.permission.CAMERA")
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            setConnectHelpStatus("Vou pedir a câmera: é só para ler "
+                    + "o QR Code do projetor, aqui dentro do app.");
+            requestPermissions(
+                    new String[]{"android.permission.CAMERA"}, 78);
+            return;
+        }
+        showConnectHelp(true);
+        connectFlowState = ConnectFlow.next(
+                ConnectFlow.State.INSTRUCTIONS,
+                ConnectFlow.Event.SCAN_TAPPED);
+        setConnectHelpStatus("Aponte a câmera para o QR Code "
+                + "na tela do projetor…");
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (scannerBox != null) {
+                    scannerBox.setVisibility(View.VISIBLE);
+                }
+            }
+        });
+        stopQrScan();
+        qrScanner = new QrScanner(this, scannerPreview,
+                new QrScanner.Callback() {
+            @Override public void onQrText(String text) {
+                onScannedQr(text);
+            }
+            @Override public void onError(String message) {
+                connectFlowState = ConnectFlow.next(connectFlowState,
+                        ConnectFlow.Event.SCAN_CANCELLED);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (scannerBox != null) {
+                            scannerBox.setVisibility(View.GONE);
+                        }
+                    }
+                });
+                setConnectHelpStatus(message
+                        + " Toque em 📷 Ler QR Code para tentar de novo.");
+            }
+        });
+        qrScanner.start();
+    }
+
+    private void stopQrScan() {
+        if (qrScanner != null) {
+            qrScanner.stop();
+            qrScanner = null;
+        }
+    }
+
+    private void onScannedQr(String text) {
+        ConnectLink.Target target = QrPayload.parse(text);
+        if (target == null) {
+            connectFlowState = ConnectFlow.next(connectFlowState,
+                    ConnectFlow.Event.QR_INVALID);
+            setConnectHelpStatus("Esse QR Code não é do projetor "
+                    + "Jarvis. Aponte para o código grande na tela "
+                    + "do projetor (Home → 📷 Conectar celular).");
+            // Keep scanning: restart the camera for another try.
+            handler.postDelayed(new Runnable() {
+                @Override public void run() {
+                    if (connectHelpOverlay != null
+                            && connectHelpOverlay.getVisibility()
+                                    == View.VISIBLE) {
+                        startQrScan();
+                    }
+                }
+            }, 600);
+            return;
+        }
+        connectFlowState = ConnectFlow.next(connectFlowState,
+                ConnectFlow.Event.QR_READ);
+        setConnectHelpStatus("QR Code lido ✓ Conectando…");
+        validateAndSaveTarget(target, true);
+    }
+
+    /**
+     * Validates a scanned/deep-linked projector BEFORE saving:
+     * if the new QR is old or from another device, the previous
+     * good configuration stays untouched.
+     */
+    private void validateAndSaveTarget(final ConnectLink.Target target,
+                                       final boolean fromScan) {
+        if (claimInFlight) return;
+        claimInFlight = true;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    WifiChannel.Result st = WifiChannel.request(
+                            target.ip, target.port, target.token, "GET",
+                            "/status?lite=1", null, 4000, 8000);
+                    if (!st.ok()) {
+                        connectFlowState = ConnectFlow.next(
+                                connectFlowState,
+                                ConnectFlow.Event.VALIDATE_FAIL);
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() {
+                                if (scannerBox != null) {
+                                    scannerBox.setVisibility(View.GONE);
+                                }
+                                showConnectHelp(true);
+                                setConnectHelpStatus(
+                                        "Li o QR Code, mas o projetor "
+                                        + "não aceitou: ele pode estar "
+                                        + "antigo. No projetor, abra "
+                                        + "Home → 📷 Conectar celular "
+                                        + "para gerar um novo e toque "
+                                        + "em 📷 Ler QR Code.");
+                                toast("QR Code antigo ou de outro "
+                                        + "aparelho");
+                            }
+                        });
+                        return;
+                    }
+                    WifiChannel.Result health = WifiChannel.request(
+                            target.ip, target.port, null, "GET",
+                            "/health", null, 4000, 8000);
+                    applyProjectorConfig(target.ip, target.token,
+                            health.json().optString("device_id", ""));
+                    WifiChannel.connected(target.ip, target.port,
+                            target.token);
+                    connectFlowState = ConnectFlow.next(connectFlowState,
+                            ConnectFlow.Event.VALIDATE_OK);
+                    hideConnectHelp(false);
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            toast("Conectado ao projetor ✓");
+                            if (statusView != null) statusView.setText(
+                                    "● Conectado ao projetor ✓");
+                            wifiShow("Wi-Fi OK · conectado pelo QR Code");
+                            showSettings(false);
+                            updatePrimary();
+                        }
+                    });
+                    checkRemoteUpdate(false);
+                } finally {
+                    claimInFlight = false;
+                }
+            }
+        }).start();
+    }
+
+    // ------------------------------------------ v5.1 QR pairing
+
+    private void rememberDeviceId(String deviceId) {
+        if (deviceId == null || deviceId.trim().isEmpty()) return;
+        getSharedPreferences("wifi", MODE_PRIVATE).edit()
+                .putString("device_id", deviceId.trim()).apply();
+    }
+
+    private String knownDeviceId() {
+        return getSharedPreferences("wifi", MODE_PRIVATE)
+                .getString("device_id", "");
+    }
+
+    private void applyProjectorConfig(final String ip,
+                                      final String token,
+                                      final String deviceId) {
+        SharedPreferences.Editor e = getSharedPreferences(
+                "wifi", MODE_PRIVATE).edit().putString("ip", ip);
+        if (token != null && !token.trim().isEmpty()) {
+            e.putString("token", token.trim());
+        }
+        if (deviceId != null && !deviceId.trim().isEmpty()) {
+            e.putString("device_id", deviceId.trim());
+        }
+        e.apply();
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (wifiIpView != null) wifiIpView.setText(ip);
+                if (wifiTokenView != null && token != null
+                        && !token.trim().isEmpty()) {
+                    wifiTokenView.setText(token.trim());
+                }
+            }
+        });
+    }
+
+    /**
+     * Opened from the projector QR setup page (app already
+     * installed): the dynamic QR carries current IP + token, so
+     * save both at once and prove the connection. One scan,
+     * nothing typed.
+     */
+    private void handleConnectIntent(Intent intent) {
+        if (intent == null || intent.getData() == null) return;
+        final ConnectLink.Target target =
+                ConnectLink.parse(intent.getData().toString());
+        if (target == null) return;
+        toast("Conectando ao projetor…");
+        if (statusView != null) {
+            statusView.setText("● Conectando ao projetor pelo QR Code…");
+        }
+        connectFlowState = ConnectFlow.State.VALIDATING;
+        validateAndSaveTarget(target, false);
+    }
+
+    /**
+     * Single-scan, no-app path: the setup page left a pending
+     * pairing bound to this phone's address. On first open
+     * (no saved token) discover the projector on the LAN and
+     * claim it automatically: IP+token saved, connected, no
+     * second QR read. Only the honest fallback (pending expired
+     * after ~10 min, or phone address changed) asks for a new
+     * scan, in plain language.
+     */
+    private void autoClaimPending(final boolean manual) {
+        if (claimInFlight || discoveryInFlight) return;
+        if (!Discovery.shouldAutoClaimPending(wifiTokenValue())) return;
+        claimInFlight = true;
+        lastPendingClaimAttemptMs = System.currentTimeMillis();
+        final boolean firstTry = !getSharedPreferences("wifi",
+                MODE_PRIVATE).getBoolean("pending_claim_tried", false);
+        getSharedPreferences("wifi", MODE_PRIVATE).edit()
+                .putBoolean("pending_claim_tried", true).apply();
+        if (statusView != null) {
+            statusView.setText("● Procurando o projetor…");
+        }
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    String seed = localIpv4();
+                    if (seed == null) seed = wifiIpAddr();
+                    List<Discovery.Candidate> found =
+                            discoverCandidates(seed);
+                    for (Discovery.Candidate c : found) {
+                        WifiChannel.Result r = WifiChannel.claimPending(
+                                c.ip, c.port);
+                        JSONObject j = r.json();
+                        if (!r.ok() || !j.optBoolean("ok", false)) {
+                            continue;
+                        }
+                        String token = j.optString("token", "");
+                        if (token.isEmpty()) continue;
+                        connectFlowState = ConnectFlow.State.CONNECTED;
+                        hideConnectHelp(false);
+                        applyProjectorConfig(c.ip, token,
+                                j.optString("device_id", c.deviceId));
+                        WifiChannel.Result st = WifiChannel.request(
+                                c.ip, c.port, token, "GET",
+                                "/status?lite=1", null, 4000, 8000);
+                        final boolean proven = st.ok();
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() {
+                                toast(proven
+                                        ? "Conectado ao projetor ✓"
+                                        : "Pareado ✓ (projetor "
+                                                + "ocupado; toque em "
+                                                + "Reconectar)");
+                                if (statusView != null) {
+                                    statusView.setText(
+                                            "● Conectado ao projetor ✓");
+                                }
+                                wifiShow("Wi-Fi OK · conectado "
+                                        + "pelo QR Code");
+                                updatePrimary();
+                            }
+                        });
+                        checkRemoteUpdate(false);
+                        return;
+                    }
+                    // No pending session: plain instructions +
+                    // in-app scanner, never a dead screen.
+                    connectFlowState = ConnectFlow.next(
+                            ConnectFlow.State.REDISCOVERING,
+                            ConnectFlow.Event.REDISCOVERY_FAIL);
+                    if (statusView != null) {
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() {
+                                statusView.setText("● Ainda não "
+                                        + "conectado — leia o QR Code "
+                                        + "do projetor");
+                            }
+                        });
+                    }
+                    showConnectHelp(manual || firstTry);
+                } finally {
+                    claimInFlight = false;
+                }
+            }
+        }).start();
+    }
+
+    /** This phone's Wi-Fi IPv4, to seed projector discovery. */
+    private String localIpv4() {
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> ifs =
+                    java.net.NetworkInterface.getNetworkInterfaces();
+            String fallback = null;
+            while (ifs != null && ifs.hasMoreElements()) {
+                java.net.NetworkInterface ni = ifs.nextElement();
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                java.util.Enumeration<java.net.InetAddress> addrs =
+                        ni.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    java.net.InetAddress a = addrs.nextElement();
+                    if (!(a instanceof java.net.Inet4Address)) continue;
+                    String ip = a.getHostAddress();
+                    if (!Discovery.isPrivateIpv4(ip)) continue;
+                    if (ni.getName() != null
+                            && ni.getName().startsWith("wlan")) return ip;
+                    if (fallback == null) fallback = ip;
+                }
+            }
+            return fallback;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * If the saved IP stops answering (DHCP change), find the same
+     * projector by device_id via UDP discovery and update the
+     * saved IP silently. Legacy installs without a device_id may
+     * adopt a single candidate only after the saved token proves
+     * it is really our projector.
+     */
+    private void ensureProjectorReachable(final boolean manual) {
+        if (discoveryInFlight || claimInFlight) return;
+        final String savedIp = wifiIpAddr();
+        final String token = wifiTokenValue();
+        if (Discovery.shouldAutoClaimPending(token)) {
+            autoClaimPending(manual);
+            return;
+        }
+        discoveryInFlight = true;
+        lastReachabilityCheckMs = System.currentTimeMillis();
+        connectFlowState = ConnectFlow.next(connectFlowState,
+                ConnectFlow.Event.OPEN);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    WifiChannel.Result health = WifiChannel.request(
+                            savedIp, WifiChannel.PORT, null, "GET",
+                            "/health", null, 1500, 2500);
+                    if (health.ok()) {
+                        rememberDeviceId(health.json()
+                                .optString("device_id", ""));
+                        // Token refused (rotated) also needs help,
+                        // even though the projector answered.
+                        WifiChannel.Result st0 = WifiChannel.request(
+                                savedIp, WifiChannel.PORT, token, "GET",
+                                "/status?lite=1", null, 2000, 4000);
+                        if (st0.code == 401 || st0.code == 403) {
+                            connectFlowState = ConnectFlow.next(
+                                    ConnectFlow.State.REDISCOVERING,
+                                    ConnectFlow.Event.REDISCOVERY_FAIL);
+                            showConnectHelp(manual);
+                            setConnectHelpStatus("O projetor está na "
+                                    + "rede, mas a conexão salva ficou "
+                                    + "antiga. Leia o QR Code novo "
+                                    + "para reconectar.");
+                            return;
+                        }
+                        connectFlowState = ConnectFlow.next(
+                                connectFlowState,
+                                ConnectFlow.Event.CHECK_OK);
+                        hideConnectHelp(false);
+                        if (manual) {
+                            runOnUiThread(new Runnable() {
+                                @Override public void run() {
+                                    toast("Projetor encontrado ✓");
+                                }
+                            });
+                        }
+                        return;
+                    }
+                    // Silent rediscovery first (IP may have changed).
+                    connectFlowState = ConnectFlow.next(connectFlowState,
+                            ConnectFlow.Event.CHECK_FAIL);
+                    if (manual) wifiShow("Procurando o projetor "
+                            + "na rede…");
+                    List<Discovery.Candidate> found =
+                            discoverCandidates(savedIp);
+                    Discovery.Candidate chosen = Discovery.choose(
+                            found, knownDeviceId());
+                    if (chosen == null && knownDeviceId().isEmpty()
+                            && !found.isEmpty()) {
+                        // Legacy: prove identity with the saved token.
+                        for (Discovery.Candidate c : found) {
+                            WifiChannel.Result st = WifiChannel.request(
+                                    c.ip, c.port, token, "GET",
+                                    "/status?lite=1", null, 2000, 4000);
+                            if (st.ok()) { chosen = c; break; }
+                        }
+                    }
+                    if (chosen == null) {
+                        connectFlowState = ConnectFlow.next(
+                                connectFlowState,
+                                ConnectFlow.Event.REDISCOVERY_FAIL);
+                        wifiShow("Projetor não encontrado na rede. "
+                                + "Confira se está ligado e no "
+                                + "mesmo Wi-Fi, ou conecte pelo "
+                                + "QR Code na tela dele.");
+                        showConnectHelp(manual);
+                        return;
+                    }
+                    final Discovery.Candidate found2 = chosen;
+                    connectFlowState = ConnectFlow.next(connectFlowState,
+                            ConnectFlow.Event.REDISCOVERY_OK);
+                    hideConnectHelp(false);
+                    applyProjectorConfig(found2.ip, null,
+                            found2.deviceId);
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            toast("Projetor encontrado no novo "
+                                    + "endereço ✓");
+                            if (statusView != null) statusView.setText(
+                                    "● Projetor reencontrado ✓");
+                        }
+                    });
+                    wifiShow("Wi-Fi OK · projetor reencontrado em "
+                            + found2.ip);
+                    checkRemoteUpdate(false);
+                } finally {
+                    discoveryInFlight = false;
+                }
+            }
+        }).start();
+    }
+
+    /** UDP broadcast + /24 unicast probes; collects Jarvis replies. */
+    private List<Discovery.Candidate> discoverCandidates(String savedIp) {
+        List<Discovery.Candidate> out = new ArrayList<>();
+        java.net.DatagramSocket socket = null;
+        try {
+            socket = new java.net.DatagramSocket();
+            socket.setBroadcast(true);
+            byte[] payload = "{\"action\":\"discover\",\"v\":1}"
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            List<String> targets = new ArrayList<>();
+            targets.add("255.255.255.255");
+            String bcast = Discovery.subnetBroadcast(savedIp);
+            if (bcast != null) targets.add(bcast);
+            targets.addAll(Discovery.subnetHosts(savedIp));
+            for (String host : targets) {
+                try {
+                    socket.send(new java.net.DatagramPacket(payload,
+                            payload.length,
+                            java.net.InetAddress.getByName(host),
+                            UdpChannel.PORT));
+                } catch (Throwable ignored) {}
+            }
+            long deadline = System.currentTimeMillis() + 1800L;
+            byte[] buf = new byte[1024];
+            while (System.currentTimeMillis() < deadline) {
+                int wait = (int) Math.max(50L,
+                        deadline - System.currentTimeMillis());
+                socket.setSoTimeout(wait);
+                java.net.DatagramPacket pkt =
+                        new java.net.DatagramPacket(buf, buf.length);
+                try {
+                    socket.receive(pkt);
+                } catch (Throwable timeout) {
+                    break;
+                }
+                String from = pkt.getAddress() == null ? ""
+                        : pkt.getAddress().getHostAddress();
+                String json = new String(pkt.getData(), pkt.getOffset(),
+                        pkt.getLength(),
+                        java.nio.charset.StandardCharsets.UTF_8);
+                Discovery.Candidate c = Discovery.parseReply(from, json);
+                if (c != null) {
+                    boolean dup = false;
+                    for (Discovery.Candidate e : out) {
+                        if (e.deviceId.equals(c.deviceId)
+                                && e.ip.equals(c.ip)) dup = true;
+                    }
+                    if (!dup) out.add(c);
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (socket != null) socket.close();
+        }
+        return out;
+    }
+
     private void testWifi() {
         saveWifiPrefs();
         final String ip = wifiIp(), token = wifiToken();
@@ -1664,11 +4216,13 @@ public class MainActivity extends Activity implements SensorEventListener {
                 WifiChannel.Result health = WifiChannel.request(
                         ip, null, "GET", "/health", null);
                 if (!health.ok()) {
-                    wifiShow("Wi-Fi ERRO health HTTP " + health.code
-                            + " " + health.error);
+                    wifiShow("Wi-Fi: projetor não respondeu em " + ip
+                            + "; procurando na rede…");
+                    ensureProjectorReachable(true);
                     return;
                 }
                 JSONObject h = health.json();
+                rememberDeviceId(h.optString("device_id", ""));
                 WifiChannel.Result st = WifiChannel.request(
                         ip, token, "GET", "/status?lite=1", null);
                 if (!st.ok()) {
@@ -1898,11 +4452,609 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
     }
 
+    // ------------------------------------- v5.0 tutorial interativo
+    // Coach mark sobre a UI real: anel pulsante no botao certo +
+    // cartao com explicacao curta. O overlay nao bloqueia toques
+    // (so o cartao recebe), entao as tarefas praticas sao feitas
+    // nos botoes de verdade e nenhum botao existente muda.
+
+    private void loadTutorialState() {
+        if (tutorialState != null) return;
+        try {
+            SharedPreferences prefs =
+                    getSharedPreferences("tutorial", MODE_PRIVATE);
+            tutorialState = new Tutorial.State(
+                    prefs.getInt("step", 0),
+                    prefs.getBoolean("seen", false),
+                    prefs.getBoolean("done", false));
+        } catch (Throwable t) {
+            tutorialState = new Tutorial.State();
+        }
+    }
+
+    private void saveTutorialState() {
+        if (tutorialState == null) return;
+        try {
+            getSharedPreferences("tutorial", MODE_PRIVATE).edit()
+                    .putInt("step", tutorialState.index)
+                    .putBoolean("seen", tutorialState.seen)
+                    .putBoolean("done", tutorialState.done)
+                    .apply();
+        } catch (Throwable ignored) {}
+        updateTutorialSettingsLabel();
+    }
+
+    private void updateTutorialSettingsLabel() {
+        if (tutorialSettingsButton == null) return;
+        loadTutorialState();
+        if (tutorialState.inProgress()) {
+            tutorialSettingsButton.setText(
+                    "▶ Continuar tutorial (passo "
+                    + (tutorialState.index + 1) + " de "
+                    + Tutorial.stepCount() + ")");
+        } else if (tutorialState.done) {
+            tutorialSettingsButton.setText(
+                    "▶ Tutorial interativo (rever)");
+        } else {
+            tutorialSettingsButton.setText("▶ Tutorial interativo");
+        }
+    }
+
+    private boolean tutorialVisible() {
+        return tutorialOverlay != null
+                && tutorialOverlay.getVisibility() == View.VISIBLE;
+    }
+
+    private View buildTutorialOverlay() {
+        tutorialOverlay = new FrameLayout(this);
+        tutorialOverlay.setVisibility(View.GONE);
+        tutorialOverlay.setClickable(false);
+        tutorialOverlay.setFocusable(false);
+
+        tutorialRing = new View(this);
+        tutorialRing.setClickable(false);
+        tutorialRing.setFocusable(false);
+        GradientDrawable ringBg = new GradientDrawable();
+        ringBg.setColor(Color.TRANSPARENT);
+        ringBg.setCornerRadius(dp(18));
+        ringBg.setStroke(dp(3), Color.rgb(255, 210, 60));
+        tutorialRing.setBackground(ringBg);
+        tutorialRing.setVisibility(View.GONE);
+        tutorialOverlay.addView(tutorialRing,
+                new FrameLayout.LayoutParams(dp(60), dp(60)));
+
+        tutorialChip = new TextView(this);
+        tutorialChip.setText("👇 toque aqui");
+        tutorialChip.setTextSize(15);
+        tutorialChip.setTypeface(Typeface.DEFAULT_BOLD);
+        tutorialChip.setTextColor(Color.rgb(20, 16, 0));
+        tutorialChip.setBackground(rounded(
+                Color.rgb(255, 210, 60), Color.rgb(255, 240, 180), 14));
+        tutorialChip.setPadding(dp(10), dp(5), dp(10), dp(5));
+        tutorialChip.setClickable(false);
+        tutorialChip.setFocusable(false);
+        tutorialChip.setVisibility(View.GONE);
+        tutorialOverlay.addView(tutorialChip,
+                new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT));
+
+        tutorialCard = new LinearLayout(this);
+        tutorialCard.setOrientation(LinearLayout.VERTICAL);
+        tutorialCard.setBackground(rounded(Color.argb(242, 8, 22, 44),
+                Color.rgb(0, 200, 255), 20));
+        tutorialCard.setPadding(dp(16), dp(12), dp(16), dp(12));
+        tutorialCard.setClickable(true);
+        tutorialCard.setContentDescription("Tutorial do Jarvis");
+
+        tutorialProgressLabel = label("", 13,
+                Color.rgb(140, 220, 180));
+        tutorialCard.addView(tutorialProgressLabel);
+        tutorialProgress = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        tutorialProgress.setMax(100);
+        tutorialCard.addView(tutorialProgress,
+                new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dp(8)));
+        tutorialTitle = label("", 21, Color.rgb(0, 220, 255));
+        tutorialTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        tutorialTitle.setAccessibilityLiveRegion(
+                View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        tutorialCard.addView(tutorialTitle);
+        tutorialBody = label("", 17, Color.WHITE);
+        tutorialBody.setLineSpacing(0, 1.15f);
+        tutorialCard.addView(tutorialBody);
+
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        tutorialPrevButton = button("◀ Voltar",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (tutorialSuccessPending) return;
+                tutorialState.prev();
+                saveTutorialState();
+                renderTutorialStep();
+            }
+        });
+        tutorialPrevButton.setContentDescription(
+                "Voltar ao passo anterior do tutorial");
+        nav.addView(tutorialPrevButton, weight());
+        Button repeatBtn = button("↺ Repetir",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (tutorialSuccessPending) return;
+                tutorialState.restart();
+                saveTutorialState();
+                renderTutorialStep();
+            }
+        });
+        repeatBtn.setContentDescription(
+                "Repetir o tutorial do início");
+        nav.addView(repeatBtn, weight());
+        tutorialNextButton = button("Avançar ▶",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (tutorialSuccessPending) return;
+                tutorialState.next();
+                saveTutorialState();
+                if (tutorialState.done) {
+                    closeTutorial(false);
+                    toast("Tutorial concluído. Bom filme! 🎉");
+                } else {
+                    renderTutorialStep();
+                }
+            }
+        });
+        tutorialNextButton.setContentDescription(
+                "Avançar no tutorial");
+        nav.addView(tutorialNextButton, weight());
+        tutorialCard.addView(nav);
+
+        Button skipBtn = button("Pular tutorial (continuo depois em Ajuda)",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (tutorialSuccessPending) return;
+                closeTutorial(true);
+            }
+        });
+        skipBtn.setTextSize(14);
+        skipBtn.setContentDescription(
+                "Pular o tutorial e usar o controle");
+        tutorialCard.addView(skipBtn);
+
+        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT);
+        cardLp.gravity = Gravity.BOTTOM;
+        cardLp.setMargins(dp(10), dp(10), dp(10), dp(10));
+        tutorialOverlay.addView(tutorialCard, cardLp);
+        return tutorialOverlay;
+    }
+
+    private void maybeAutoShowTutorial(final int attempt) {
+        loadTutorialState();
+        if (tutorialState == null || !tutorialState.shouldAutoShow()) {
+            return;
+        }
+        boolean busy = claimInFlight || discoveryInFlight
+                || (connectHelpOverlay != null
+                        && connectHelpOverlay.getVisibility()
+                                == View.VISIBLE);
+        if (busy && attempt < 15) {
+            handler.postDelayed(new Runnable() {
+                @Override public void run() {
+                    maybeAutoShowTutorial(attempt + 1);
+                }
+            }, 2000);
+            return;
+        }
+        if (!busy) startTutorial(false);
+    }
+
+    private void startTutorial(boolean restart) {
+        loadTutorialState();
+        if (tutorialOverlay == null) return;
+        if (restart || tutorialState.done) tutorialState.restart();
+        tutorialState.seen = true;
+        tutorialSuccessPending = false;
+        saveTutorialState();
+        tutorialOverlay.setVisibility(View.VISIBLE);
+        renderTutorialStep();
+    }
+
+    private void closeTutorial(boolean skipped) {
+        loadTutorialState();
+        if (skipped) tutorialState.skipTutorial();
+        tutorialSuccessPending = false;
+        stopTutorialPulse();
+        if (tutorialOverlay != null) {
+            tutorialOverlay.setVisibility(View.GONE);
+        }
+        saveTutorialState();
+    }
+
+    private View tutorialTargetView(Tutorial.Target target) {
+        switch (target) {
+            case PRIMARY: return primaryButton;
+            case SHORTCUTS: return shortcutsButton;
+            case OK: return okButton;
+            case VOLUME: return volPanel;
+            case LASER: return pointButton;
+            case HOME: return homeButton;
+            case SETTINGS: return settingsButton;
+            default: return null;
+        }
+    }
+
+    private void renderTutorialStep() {
+        if (!tutorialVisible() || tutorialState == null) return;
+        // Coach marks apontam para a tela do controle.
+        if (settingsOpen) showSettings(false);
+        if (shortcutsOpen) showShortcuts(false);
+        Tutorial.Step step = tutorialState.step();
+        tutorialCard.setBackground(rounded(
+                Color.argb(242, 8, 22, 44),
+                Color.rgb(0, 200, 255), 20));
+        tutorialProgressLabel.setText("Tutorial · passo "
+                + (tutorialState.index + 1) + " de "
+                + Tutorial.stepCount());
+        tutorialProgress.setProgress(tutorialState.progressPercent());
+        tutorialTitle.setText(step.title);
+        tutorialTitle.setTextColor(Color.rgb(0, 220, 255));
+        tutorialBody.setText(step.body);
+        tutorialPrevButton.setEnabled(!tutorialState.isFirst());
+        tutorialPrevButton.setAlpha(tutorialState.isFirst() ? 0.4f : 1f);
+        tutorialNextButton.setText(tutorialState.isLast()
+                ? "Concluir ✓"
+                : step.isPractice() ? "Pular tarefa ▶" : "Avançar ▶");
+        tutorialCard.setAlpha(0f);
+        tutorialCard.setTranslationY(dp(24));
+        tutorialCard.animate().alpha(1f).translationY(0)
+                .setDuration(260).start();
+        try {
+            tutorialTitle.announceForAccessibility(
+                    step.title + ". " + step.body);
+        } catch (Throwable ignored) {}
+        final View target = tutorialTargetView(step.target);
+        tutorialOverlay.post(new Runnable() {
+            @Override public void run() {
+                positionTutorialRing(target);
+            }
+        });
+    }
+
+    private void positionTutorialRing(View target) {
+        stopTutorialPulse();
+        if (!tutorialVisible()) return;
+        FrameLayout.LayoutParams cardLp =
+                (FrameLayout.LayoutParams) tutorialCard.getLayoutParams();
+        if (target == null || !target.isShown()
+                || target.getWidth() == 0) {
+            tutorialRing.setVisibility(View.GONE);
+            tutorialChip.setVisibility(View.GONE);
+            cardLp.gravity = Gravity.BOTTOM;
+            tutorialCard.setLayoutParams(cardLp);
+            return;
+        }
+        int[] overlayLoc = new int[2];
+        int[] targetLoc = new int[2];
+        tutorialOverlay.getLocationOnScreen(overlayLoc);
+        target.getLocationOnScreen(targetLoc);
+        int pad = dp(7);
+        int x = targetLoc[0] - overlayLoc[0] - pad;
+        int y = targetLoc[1] - overlayLoc[1] - pad;
+        int w = target.getWidth() + pad * 2;
+        int h = target.getHeight() + pad * 2;
+        FrameLayout.LayoutParams ringLp =
+                new FrameLayout.LayoutParams(w, h);
+        ringLp.setMargins(x, y, 0, 0);
+        tutorialRing.setLayoutParams(ringLp);
+        tutorialRing.setVisibility(View.VISIBLE);
+
+        tutorialChip.measure(
+                View.MeasureSpec.makeMeasureSpec(0,
+                        View.MeasureSpec.UNSPECIFIED),
+                View.MeasureSpec.makeMeasureSpec(0,
+                        View.MeasureSpec.UNSPECIFIED));
+        int chipW = tutorialChip.getMeasuredWidth();
+        int chipH = tutorialChip.getMeasuredHeight();
+        int overlayW = tutorialOverlay.getWidth();
+        int overlayH = tutorialOverlay.getHeight();
+        int chipX = Math.max(dp(6), Math.min(
+                x + w / 2 - chipW / 2, overlayW - chipW - dp(6)));
+        int chipY = y + h + dp(6);
+        if (chipY + chipH > overlayH - dp(6)) chipY = y - chipH - dp(6);
+        FrameLayout.LayoutParams chipLp =
+                new FrameLayout.LayoutParams(chipW, chipH);
+        chipLp.setMargins(chipX, Math.max(dp(6), chipY), 0, 0);
+        tutorialChip.setLayoutParams(chipLp);
+        tutorialChip.setVisibility(View.VISIBLE);
+
+        // Cartao longe do alvo: se o cartao embaixo cobriria o
+        // botao destacado, ele sobe para o topo.
+        int cardH = tutorialCard.getHeight();
+        cardLp.gravity = (cardH > 0
+                && y + h > overlayH - cardH - dp(20))
+                ? Gravity.TOP : Gravity.BOTTOM;
+        tutorialCard.setLayoutParams(cardLp);
+        startTutorialPulse();
+    }
+
+    private void startTutorialPulse() {
+        stopTutorialPulse();
+        tutorialPulseX = ObjectAnimator.ofFloat(
+                tutorialRing, "scaleX", 1f, 1.07f);
+        tutorialPulseY = ObjectAnimator.ofFloat(
+                tutorialRing, "scaleY", 1f, 1.07f);
+        tutorialChipPulse = ObjectAnimator.ofFloat(
+                tutorialChip, "alpha", 1f, 0.45f);
+        ObjectAnimator[] all = {tutorialPulseX, tutorialPulseY,
+                tutorialChipPulse};
+        for (ObjectAnimator a : all) {
+            a.setDuration(520);
+            a.setRepeatCount(ValueAnimator.INFINITE);
+            a.setRepeatMode(ValueAnimator.REVERSE);
+            a.start();
+        }
+    }
+
+    private void stopTutorialPulse() {
+        ObjectAnimator[] all = {tutorialPulseX, tutorialPulseY,
+                tutorialChipPulse};
+        for (ObjectAnimator a : all) {
+            if (a != null) a.cancel();
+        }
+        tutorialPulseX = null;
+        tutorialPulseY = null;
+        tutorialChipPulse = null;
+        if (tutorialRing != null) {
+            tutorialRing.setScaleX(1f);
+            tutorialRing.setScaleY(1f);
+        }
+        if (tutorialChip != null) tutorialChip.setAlpha(1f);
+    }
+
+    /** Tarefa pratica feita no botao real: confirma e avanca. */
+    private void tutorialOnAction(final Tutorial.Action action) {
+        if (!tutorialVisible() || tutorialSuccessPending
+                || tutorialState == null) {
+            return;
+        }
+        if (tutorialState.step().action != action) return;
+        tutorialSuccessPending = true;
+        stopTutorialPulse();
+        tutorialRing.setVisibility(View.GONE);
+        tutorialChip.setVisibility(View.GONE);
+        tutorialCard.setBackground(rounded(
+                Color.argb(245, 8, 44, 28),
+                Color.rgb(60, 220, 130), 20));
+        tutorialTitle.setText("✓ Isso! Você conseguiu!");
+        tutorialTitle.setTextColor(Color.rgb(120, 255, 180));
+        tutorialBody.setText("Muito bem. Vamos ao próximo passo…");
+        tutorialCard.performHapticFeedback(
+                HapticFeedbackConstants.KEYBOARD_TAP);
+        try {
+            tutorialTitle.announceForAccessibility(
+                    "Isso! Você conseguiu!");
+        } catch (Throwable ignored) {}
+        handler.postDelayed(new Runnable() {
+            @Override public void run() {
+                tutorialSuccessPending = false;
+                if (!tutorialVisible()) return;
+                tutorialState.onAction(action);
+                saveTutorialState();
+                if (tutorialState.done) {
+                    closeTutorial(false);
+                } else {
+                    renderTutorialStep();
+                }
+            }
+        }, 1200);
+    }
+
     private void toast(String text) {
         Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
     }
 
     // --------------------------------------------------------- sensor
+
+    /** Posicao base do laser, definida UMA vez: a pose do
+     *  celular apontando para o centro da tela. Fica salva e
+     *  sobrevive a fechar o app; ligar/desligar a mira nunca
+     *  recalibra. So redefine pelo botao em Configuracoes. */
+    private boolean defineLaserBase() {
+        LaserMath.Quat base;
+        if (recentQuats.size() >= 3) {
+            base = LaserMath.Calibration.fromSamples(
+                    new ArrayList<>(recentQuats)).q0;
+        } else if (lastQuat != null) {
+            base = lastQuat;
+        } else {
+            return false;
+        }
+        calibration = new LaserMath.Calibration(base);
+        try {
+            getSharedPreferences("laser", MODE_PRIVATE).edit()
+                    .putFloat("base_x", (float) base.x)
+                    .putFloat("base_y", (float) base.y)
+                    .putFloat("base_z", (float) base.z)
+                    .putFloat("base_w", (float) base.w)
+                    .putBoolean("base_ok", true)
+                    .apply();
+        } catch (Throwable ignored) {}
+        hasAccepted = false;
+        pendingCount = 0;
+        oneEuro.reset();
+        laserOffsetX = 0; laserOffsetY = 0;
+        if (laserOn) syncLaserToCurrentPose();
+        return true;
+    }
+
+    private void loadLaserBase() {
+        try {
+            SharedPreferences prefs =
+                    getSharedPreferences("laser", MODE_PRIVATE);
+            if (!prefs.getBoolean("base_ok", false)) return;
+            calibration = new LaserMath.Calibration(new LaserMath.Quat(
+                    prefs.getFloat("base_x", 0),
+                    prefs.getFloat("base_y", 0),
+                    prefs.getFloat("base_z", 0),
+                    prefs.getFloat("base_w", 1)));
+        } catch (Throwable ignored) {}
+    }
+
+    /** Aponta ja para onde o celular esta em relacao a base,
+     *  sem salto no acumulador HID. */
+    private void syncLaserToCurrentPose() {
+        if (calibration == null || lastQuat == null
+                || sensBar == null) return;
+        double[] yp = LaserMath.yawPitch(calibration, lastQuat);
+        double sens = sensBar.getProgress() + 10;
+        double[] target = normalLaserTarget(yp[0], yp[1], sens);
+        frozenX = target[0]; frozenY = target[1];
+        accumulator.syncTo(frozenX, frozenY);
+        queuedDx = queuedDy = 0;
+        pointerParked = false;
+        pointerEstimateX = (int) Math.round(frozenX * 1023);
+        pointerEstimateY = (int) Math.round(frozenY * 599);
+        JSONObject o = WifiChannel.action("laser_move");
+        try {
+            o.put("x", frozenX); o.put("y", frozenY);
+            o.put("smooth", 0);
+        } catch (Exception ignored) {}
+        wifiCmd(o);
+    }
+
+    private void updateLaserButton() {
+        if (pointButton == null) return;
+        if (fineHeld) {
+            pointButton.setTextColor(Color.rgb(255, 210, 60));
+            pointButton.setBackground(rounded(
+                    Color.rgb(70, 45, 5),
+                    Color.rgb(255, 210, 60), 28));
+        } else if (laserOn) {
+            pointButton.setTextColor(Color.WHITE);
+            pointButton.setBackground(rounded(
+                    Color.rgb(220, 30, 30),
+                    Color.rgb(255, 120, 120), 28));
+        } else {
+            pointButton.setTextColor(Color.rgb(255, 40, 40));
+            pointButton.setBackground(rounded(
+                    Color.rgb(48, 10, 16),
+                    Color.rgb(255, 40, 40), 28));
+        }
+    }
+
+    /** Toque no vermelho: liga a mira sem segurar; toque de
+     *  novo desliga e congela onde esta. Nunca clica e nunca
+     *  redefine a base (exceto a primeira vez, sem base). */
+    private void toggleLaser() {
+        startSensorByUser();
+        if (laserOn) {
+            laserOn = false;
+            HidMouseBridge.noteUsageEvent("laser_end", "");
+            flushQueued();
+            pointerEstimateX = (int) Math.round(frozenX * 1023);
+            pointerEstimateY = (int) Math.round(frozenY * 599);
+            notePointerActivity();
+            updateLaserButton();
+            if (statusView != null) statusView.setText(
+                    "laser desligado \u2014 ponteiro congelado onde esta");
+            tutorialOnAction(Tutorial.Action.LASER);
+            return;
+        }
+        if (calibration == null) {
+            // Primeira vez: a pose atual vira a base (uma vez).
+            if (!defineLaserBase()) {
+                toast("Sensor ligando; mexa o celular e toque de novo");
+                return;
+            }
+            toast("Posicao base definida: esta pose e o centro");
+        }
+        laserOn = true;
+        HidMouseBridge.noteUsageEvent("laser_start", "");
+        restorePointerIfParked();
+        notePointerActivity();
+        oneEuro.reset();
+        hasAccepted = false;
+        pendingCount = 0;
+        syncLaserToCurrentPose();
+        updateLaserButton();
+        if (statusView != null) statusView.setText(
+                "laser ligado \u2014 mova o celular, toque no vermelho para congelar");
+        tutorialOnAction(Tutorial.Action.LASER);
+    }
+
+    /** Alvo normal: pose relativa a base fixa + offset que o
+     *  modo fino deixou (para soltar o fino sem pulo). */
+    private double[] normalLaserTarget(double yawDeg, double pitchDeg,
+                                       double sens) {
+        double[] t = LaserMath.laserTarget(
+                yawDeg, pitchDeg, sens, invX, invY);
+        return new double[]{
+                LaserMath.clamp01(t[0] + laserOffsetX),
+                LaserMath.clamp01(t[1] + laserOffsetY)};
+    }
+
+    private final Runnable fineHoldRunnable = new Runnable() {
+        @Override public void run() { enterFineMode(); }
+    };
+
+    /** Segurar o vermelho: modo fino lento em volta do alvo
+     *  atual, para acertar detalhe dificil. Funciona com a mira
+     *  ligada ou desligada; soltar congela/volta sem pulo. */
+    private void enterFineMode() {
+        startSensorByUser();
+        if (calibration == null && !defineLaserBase()) {
+            toast("Sensor ligando; mexa o celular e segure de novo");
+            return;
+        }
+        if (lastQuat == null) {
+            toast("Sensor ligando; mexa o celular e segure de novo");
+            return;
+        }
+        fineWasOn = laserOn;
+        fineHeld = true;
+        fineAnchorCal = new LaserMath.Calibration(lastQuat);
+        fineAnchorX = frozenX;
+        fineAnchorY = frozenY;
+        oneEuro.reset();
+        hasAccepted = false;
+        pendingCount = 0;
+        restorePointerIfParked();
+        notePointerActivity();
+        updateLaserButton();
+        HidMouseBridge.noteUsageEvent("laser_fine_start", "");
+        if (statusView != null) statusView.setText(
+                "modo fino \u2014 mova devagar, solte para congelar aqui");
+    }
+
+    private void exitFineMode() {
+        fineHeld = false;
+        flushQueued();
+        oneEuro.reset();
+        hasAccepted = false;
+        pendingCount = 0;
+        // Offset: a mira normal continua de onde o fino parou,
+        // sem pular de volta para a pose absoluta.
+        if (calibration != null && lastQuat != null
+                && sensBar != null) {
+            double[] yp = LaserMath.yawPitch(calibration, lastQuat);
+            double sens = sensBar.getProgress() + 10;
+            double[] normal = LaserMath.laserTarget(
+                    yp[0], yp[1], sens, invX, invY);
+            laserOffsetX = frozenX - normal[0];
+            laserOffsetY = frozenY - normal[1];
+        }
+        pointerEstimateX = (int) Math.round(frozenX * 1023);
+        pointerEstimateY = (int) Math.round(frozenY * 599);
+        notePointerActivity();
+        updateLaserButton();
+        HidMouseBridge.noteUsageEvent("laser_fine_end", "");
+        if (statusView != null) statusView.setText(fineWasOn
+                ? "laser ligado \u2014 mova o celular, toque no vermelho para congelar"
+                : "laser desligado \u2014 ponteiro congelado onde esta");
+    }
 
     private void startCalibration() {
         if (!sensorStartedByUser) startSensorByUser();
@@ -1945,6 +5097,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
         LaserMath.Quat q = new LaserMath.Quat(x, y, z, w);
         lastQuat = q;
+        recentQuats.addLast(q);
+        while (recentQuats.size() > 12) recentQuats.removeFirst();
         sensorEvents++;
         long now = System.currentTimeMillis();
 
@@ -1964,7 +5118,7 @@ public class MainActivity extends Activity implements SensorEventListener {
             return;
         }
         if (calibration == null) return;
-        if (!pointingHeld) return; // soltou, congela
+        if (!laserOn && !fineHeld) return; // desligado, congela
 
         double[] yp = LaserMath.yawPitch(calibration, q);
         double dxDeg = yp[0], dyDeg = yp[1];
@@ -1994,24 +5148,26 @@ public class MainActivity extends Activity implements SensorEventListener {
         acceptedX = dxDeg; acceptedY = dyDeg; acceptedT = now;
         hasAccepted = true;
 
-        double[] f = oneEuro.filter(dxDeg, dyDeg, now, smoothBar.getProgress());
-        double normX, normY;
-        if (corners != null && corners.valid()) {
-            // Absolute pointing: where you aim is where it lands.
-            double[] dz = LaserMath.dead2d(f[0], f[1]);
-            double[] mapped = corners.map(dz[0], dz[1]);
-            normX = LaserMath.snap(mapped[0]);
-            normY = LaserMath.snap(mapped[1]);
-            if (invX < 0) normX = 1 - normX;
-            if (invY < 0) normY = 1 - normY;
+        double sens = sensBar.getProgress() + 10;
+        double[] target;
+        if (fineHeld && fineAnchorCal != null) {
+            // Modo fino: delta lento a partir da pose onde o
+            // segurar comecou, em volta do alvo ancorado.
+            double[] dyp = LaserMath.yawPitch(fineAnchorCal, q);
+            double[] f = oneEuro.filter(dyp[0], dyp[1], now,
+                    smoothBar.getProgress());
+            target = LaserMath.fineTarget(fineAnchorX, fineAnchorY,
+                    f[0], f[1], invX, invY);
         } else {
-            double sens = sensBar.getProgress() + 10;
-            double[] dz = LaserMath.dead2d(f[0], f[1]);
-            normX = LaserMath.clamp01(
-                    0.5 + invX * LaserMath.curve(dz[0], sens));
-            normY = LaserMath.clamp01(
-                    0.5 + invY * LaserMath.curve(dz[1], sens * 0.75));
+            double[] f = oneEuro.filter(dxDeg, dyDeg, now,
+                    smoothBar.getProgress());
+            // Mira normal: pose atual relativa a base fixa.
+            // v4.9: ganho horizontal maior (yaw borda em
+            // sens*0.55, zona morta yaw menor).
+            target = normalLaserTarget(f[0], f[1], sens);
         }
+        double normX = target[0];
+        double normY = target[1];
         frozenX = normX; frozenY = normY;
         int[] delta = accumulator.deltaTo(normX, normY);
         queuedDx += delta[0];
@@ -2047,7 +5203,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         notePointerActivity();
         JSONObject o = WifiChannel.action("laser_move");
         try {
-            o.put("x", frozenX); o.put("y", frozenY); o.put("smooth", 20);
+            o.put("x", frozenX); o.put("y", frozenY); o.put("smooth", 0);
         } catch (Exception ignored) {}
         HidMouseBridge.noteUsage("laser_move");
         wifiCmd(o);

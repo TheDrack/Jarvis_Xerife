@@ -19,6 +19,7 @@ public class KeepAliveJobService extends JobService {
     public boolean onStartJob(JobParameters params) {
         State.log(this, "keepalive job run id=" + params.getJobId());
         LauncherService.start(this, "job-" + params.getJobId());
+        InputHelperBootstrap.ensureWatching(this);
         LauncherService.armKeepAlive(this, "job");
         return false;
     }
