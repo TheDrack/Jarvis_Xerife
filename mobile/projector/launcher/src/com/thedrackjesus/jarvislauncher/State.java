@@ -51,6 +51,8 @@ final class State {
     private static final String KEY_STANDBY_SAVED_TIMEOUT =
             "standby_saved_screen_off_timeout";
     private static final String KEY_LOG = "agent_log";
+    private static final String KEY_ADB_CLOSE_KILLS_HELPER =
+            "adb_close_kills_helper";
     private static final String KEY_PROJ_PRESET = "projector_preset";
     private static final String KEY_PROJ_ZOOM = "projector_zoom";
     private static final String KEY_PROJ_OX = "projector_offset_x";
@@ -109,6 +111,42 @@ final class State {
             prefs(ctx).edit().putString(KEY_HELPER_SECRET, s).commit();
         }
         return s;
+    }
+
+    /** Proven on this firmware 21/12/2026: closing ADB kills the
+     *  shell helper. Remember it so bootstrap never repeats the
+     *  close test and buttons never die for that experiment again. */
+    static boolean adbCloseKillsHelper(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_ADB_CLOSE_KILLS_HELPER, true);
+    }
+
+    static void setAdbCloseKillsHelper(Context ctx, boolean v) {
+        prefs(ctx).edit().putBoolean(KEY_ADB_CLOSE_KILLS_HELPER, v).commit();
+    }
+
+    /** Last helper bootstrap outcome, persisted so status after a
+     *  reboot/update/process death still says what happened instead
+     *  of not_checked. */
+    static void setHelperBootstrap(Context ctx, String result, long ts,
+            int attempts) {
+        prefs(ctx).edit()
+                .putString("helper_bootstrap_result", result)
+                .putLong("helper_bootstrap_ts", ts)
+                .putInt("helper_bootstrap_attempts", attempts)
+                .commit();
+    }
+
+    static String helperBootstrapResult(Context ctx) {
+        return prefs(ctx).getString("helper_bootstrap_result",
+                "not_checked");
+    }
+
+    static long helperBootstrapTs(Context ctx) {
+        return prefs(ctx).getLong("helper_bootstrap_ts", 0L);
+    }
+
+    static int helperBootstrapAttempts(Context ctx) {
+        return prefs(ctx).getInt("helper_bootstrap_attempts", 0);
     }
 
     static boolean tokenMatches(Context ctx, String presented) {
@@ -494,6 +532,81 @@ final class State {
 
     static int projectorBrightness(Context ctx) {
         return prefs(ctx).getInt(KEY_PROJ_BRIGHT, -1);
+    }
+
+    /**
+     * Tutorial/Ajuda para leigos (v4.69): passo atual, se a primeira
+     * abertura já ofereceu o tutorial (para nunca prender a Home de
+     * novo), conclusão e tarefas práticas já confirmadas (ids
+     * separados por vírgula). Progresso local, sem segredos; apagar o
+     * progresso não rearma a oferta automática da primeira abertura.
+     */
+    static int tutorialStep(Context ctx) {
+        return Math.max(0, prefs(ctx).getInt("tutorial_step", 0));
+    }
+
+    static void setTutorialStep(Context ctx, int step) {
+        prefs(ctx).edit()
+                .putInt("tutorial_step", Math.max(0, step))
+                .putLong("tutorial_updated_ts", System.currentTimeMillis())
+                .apply();
+    }
+
+    static boolean tutorialOffered(Context ctx) {
+        return prefs(ctx).getBoolean("tutorial_offered", false);
+    }
+
+    static void setTutorialOffered(Context ctx) {
+        prefs(ctx).edit().putBoolean("tutorial_offered", true).commit();
+    }
+
+    static boolean tutorialCompleted(Context ctx) {
+        return prefs(ctx).getBoolean("tutorial_completed", false);
+    }
+
+    static void setTutorialCompleted(Context ctx, boolean done) {
+        prefs(ctx).edit().putBoolean("tutorial_completed", done).apply();
+    }
+
+    static boolean tutorialTaskDone(Context ctx, String stepId) {
+        if (stepId == null || stepId.isEmpty()) return false;
+        String all = prefs(ctx).getString("tutorial_tasks_done", "");
+        for (String id : all.split(",")) {
+            if (stepId.equals(id)) return true;
+        }
+        return false;
+    }
+
+    static void setTutorialTaskDone(Context ctx, String stepId,
+                                    boolean done) {
+        if (stepId == null || stepId.isEmpty()) return;
+        String all = prefs(ctx).getString("tutorial_tasks_done", "");
+        StringBuilder sb = new StringBuilder();
+        for (String id : all.split(",")) {
+            if (id.isEmpty() || stepId.equals(id)) continue;
+            if (sb.length() > 0) sb.append(',');
+            sb.append(id);
+        }
+        if (done) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(stepId);
+        }
+        prefs(ctx).edit()
+                .putString("tutorial_tasks_done", sb.toString())
+                .putLong("tutorial_updated_ts", System.currentTimeMillis())
+                .apply();
+    }
+
+    /** Repetir/apagar progresso: volta ao passo 0 sem reoferecer
+     *  sozinho na próxima abertura da Home. */
+    static void resetTutorial(Context ctx) {
+        prefs(ctx).edit()
+                .putInt("tutorial_step", 0)
+                .putBoolean("tutorial_completed", false)
+                .putString("tutorial_tasks_done", "")
+                .putBoolean("tutorial_offered", true)
+                .putLong("tutorial_updated_ts", System.currentTimeMillis())
+                .commit();
     }
 
     private static String safe(String s) {

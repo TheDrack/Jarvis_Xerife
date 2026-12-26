@@ -177,6 +177,92 @@ public class LaserMathTest {
                 "tiny quad rejected");
         near(LaserMath.snap(0.503), 0.5, 0.001, "snap center");
         near(LaserMath.snap(0.53), 0.53, 0.001, "snap leaves deliberate");
+                // v4.8 base = centro: pose base (qualquer orientacao
+        // absoluta, bussola inclusa) mapeia para o centro; girar
+        // a partir dela move proporcional, voltar recentra.
+        for (double[] p0 : new double[][]{{0,0,0},{120,-30,10},{-75,15,-20}}) {
+            LaserMath.Quat baseQ = pose(p0[0], p0[1], p0[2]);
+            List<LaserMath.Quat> ring = new ArrayList<>();
+            for (int i = 0; i < 12; i++) ring.add(baseQ);
+            LaserMath.Calibration baseCal =
+                    LaserMath.Calibration.fromSamples(ring);
+            double[] atBase = LaserMath.yawPitch(baseCal, baseQ);
+            near(atBase[0], 0, 0.01, "base yaw zero");
+            near(atBase[1], 0, 0.01, "base pitch zero");
+            double nx = 0.5 + LaserMath.curve(
+                    LaserMath.dead2d(atBase[0], atBase[1])[0], 24);
+            near(nx, 0.5, 0.001, "base = centro da tela");
+        }
+        // v4.9 horizontal gain: at default sens=24, a modest wrist
+        // turn must travel far sideways, while pitch keeps the exact
+        // v4.8 course (sens*0.75, 0.35-degree dead-zone).
+        double[] yaw5 = LaserMath.laserTarget(5, 0, 24, 1, 1);
+        double[] yaw10 = LaserMath.laserTarget(10, 0, 24, 1, 1);
+        double[] yawEdge = LaserMath.laserTarget(13.2, 0, 24, 1, 1);
+        double[] yawLeft = LaserMath.laserTarget(-10, 0, 24, 1, 1);
+        System.out.printf("laser target yaw 5/10/13.2 deg: x=%.3f %.3f %.3f%n",
+                yaw5[0], yaw10[0], yawEdge[0]);
+        check(yaw5[0] > 0.64, "yaw 5deg travels: " + yaw5[0]);
+        check(yaw10[0] > 0.84, "yaw 10deg travels: " + yaw10[0]);
+        near(yawEdge[0], 1.0, 0.01, "yaw edge at 13.2deg");
+        near(yawLeft[0], 1.0 - yaw10[0], 0.001, "yaw symmetric");
+        near(yaw10[1], 0.5, 0.001, "yaw does not move y");
+        double pitchOld = 0.5 + LaserMath.curve(
+                LaserMath.dead2d(0, 10)[1], 24 * 0.75);
+        near(LaserMath.laserTarget(0, 10, 24, 1, 1)[1], pitchOld, 0.001,
+                "pitch course unchanged");
+        // Smaller yaw dead-zone, still hand still stays put.
+        check(LaserMath.dead2d(0.5, 0, 0.18, 0.35)[0]
+                        > LaserMath.dead2d(0.5, 0)[0] + 0.1,
+                "yaw dead-zone relieved");
+        near(LaserMath.laserTarget(0.05, 0.05, 24, 1, 1)[0], 0.5, 0.01,
+                "still hand x stays");
+        near(LaserMath.laserTarget(0.05, 0.05, 24, 1, 1)[1], 0.5, 0.01,
+                "still hand y stays");
+        // Toggle model: base defined once (and persisted as a
+        // quaternion), aiming is current pose relative to that
+        // fixed base; off/on at the same pose lands on the same
+        // target, never recenters.
+        LaserMath.Quat fixedBase = pose(35, -12, 8);
+        LaserMath.Quat restoredBase = new LaserMath.Quat(
+                (float) fixedBase.x, (float) fixedBase.y,
+                (float) fixedBase.z, (float) fixedBase.w);
+        LaserMath.Calibration fixedCal =
+                new LaserMath.Calibration(restoredBase);
+        LaserMath.Quat aimed = LaserMath.Quat.axisAngle(0, 0, 1, -10)
+                .mul(fixedBase);
+        double[] aimedYp = LaserMath.yawPitch(fixedCal, aimed);
+        near(aimedYp[0], 10, 0.01, "fixed base yaw survives restore");
+        double[] onTarget = LaserMath.laserTarget(
+                aimedYp[0], aimedYp[1], 24, 1, 1);
+        double[] reOnTarget = LaserMath.laserTarget(
+                aimedYp[0], aimedYp[1], 24, 1, 1);
+        near(reOnTarget[0], onTarget[0], 0.0001,
+                "toggle off/on same target x");
+        check(onTarget[0] > 0.84,
+                "toggle on aims relative to base, not center");
+        LaserMath.DeltaAccumulator sync =
+                new LaserMath.DeltaAccumulator(1024, 600);
+        sync.syncTo(onTarget[0], onTarget[1]);
+        int[] noJump = sync.deltaTo(onTarget[0], onTarget[1]);
+        check(noJump[0] == 0 && noJump[1] == 0,
+                "syncTo emits no jump on toggle on");
+        // Fine mode: slow detailed movement around the anchor.
+        double[] fine0 = LaserMath.fineTarget(0.7, 0.3, 0, 0, 1, 1);
+        near(fine0[0], 0.7, 0.001, "fine anchor x");
+        near(fine0[1], 0.3, 0.001, "fine anchor y");
+        double[] fine5 = LaserMath.fineTarget(0.5, 0.5, 5, 0, 1, 1);
+        double[] fine10 = LaserMath.fineTarget(0.5, 0.5, 10, 0, 1, 1);
+        System.out.printf("fine target yaw 5/10 deg: x=%.3f %.3f%n",
+                fine5[0], fine10[0]);
+        check(fine5[0] > 0.52 && fine5[0] < 0.56,
+                "fine 5deg slow: " + fine5[0]);
+        check(fine10[0] > 0.56 && fine10[0] < 0.62,
+                "fine 10deg slow: " + fine10[0]);
+        check(fine10[0] - 0.5 < (yaw10[0] - 0.5) / 3.0,
+                "fine much slower than normal");
+        near(LaserMath.fineTarget(0.5, 0.5, -10, 0, 1, 1)[0],
+                1.0 - fine10[0], 0.001, "fine symmetric");
         System.out.println("ALL " + checks + " CHECKS PASSED");
     }
 }

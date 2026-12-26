@@ -119,11 +119,17 @@ final class LaserMath {
     /** Radial soft dead-zone: still hand stays put, diagonal moves
      *  are not flattened axis-by-axis. Returns {x, y} degrees. */
     static double[] dead2d(double x, double y) {
-        double dz = 0.35;
-        double mag = Math.hypot(x, y);
-        if (mag < 1e-9) return new double[]{0, 0};
-        double shrunk = mag - dz * Math.tanh(mag / dz);
-        double scale = shrunk / mag;
+        return dead2d(x, y, 0.35, 0.35);
+    }
+
+    /** Elliptical soft dead-zone. The laser uses a smaller yaw
+     *  dead-zone than pitch: turning the wrist sideways produces a
+     *  smaller useful excursion than nodding it, so the old equal
+     *  0.35-degree zone ate proportionally more horizontal motion. */
+    static double[] dead2d(double x, double y, double dzX, double dzY) {
+        double r = Math.hypot(x / dzX, y / dzY);
+        if (r < 1e-9) return new double[]{0, 0};
+        double scale = 1.0 - Math.tanh(r) / r;
         return new double[]{x * scale, y * scale};
     }
 
@@ -135,6 +141,27 @@ final class LaserMath {
 
     static double clamp01(double v) { return Math.max(0, Math.min(1, v)); }
 
+    /**
+     * Base-pose yaw/pitch degrees -> normalized laser target.
+     *
+     * Horizontal gain is deliberately much higher than vertical:
+     * at the default sensitivity (24), yaw reaches a screen edge at
+     * 13.2 degrees while pitch keeps the proven 18-degree course.
+     * The previous 24-degree yaw course made sideways aiming feel
+     * like it needed a whole-arm turn even though the quaternion
+     * yaw itself was exact and leak-free. Pitch mapping is
+     * unchanged from v4.8.
+     */
+    static double[] laserTarget(double yawDeg, double pitchDeg,
+                                double sens, int invX, int invY) {
+        double[] dz = dead2d(yawDeg, pitchDeg, 0.18, 0.35);
+        double normX = snap(clamp01(
+                0.5 + invX * curve(dz[0], sens * 0.55)));
+        double normY = snap(clamp01(
+                0.5 + invY * curve(dz[1], sens * 0.75)));
+        return new double[]{normX, normY};
+    }
+
     /** Light magnetic snapping (AirTV): pull to center/grid only
      *  when already very close, so it steadies icons without
      *  fighting deliberate movement. */
@@ -142,6 +169,23 @@ final class LaserMath {
         double[] targets = {0.0, 0.25, 0.5, 0.75, 1.0};
         for (double t : targets) if (Math.abs(v - t) < 0.008) return t;
         return v;
+    }
+
+    /**
+     * Fine mode (hold the red button): slow, detailed aiming
+     * around the anchor target where the hold started. A 5-degree
+     * wrist turn moves only ~3.6% of the screen (~37 px on the
+     * HY320) instead of the normal mode's ~15%, so small targets
+     * can be hit without overshoot. Release returns to normal
+     * aiming with an offset, never a jump.
+     */
+    static double[] fineTarget(double anchorX, double anchorY,
+                               double deltaYawDeg, double deltaPitchDeg,
+                               int invX, int invY) {
+        double[] dz = dead2d(deltaYawDeg, deltaPitchDeg, 0.08, 0.08);
+        double normX = clamp01(anchorX + invX * curve(dz[0], 45));
+        double normY = clamp01(anchorY + invY * curve(dz[1], 45));
+        return new double[]{normX, normY};
     }
 
     /**
@@ -193,7 +237,8 @@ final class LaserMath {
         }
     }
 
-    /** One Euro filter, same parameters as the v4.24/v4.25 web page. */
+    /** One Euro filter. v4.8: cutoff/beta maiores = suaviza o
+     *  jitter parado sem o delay do filtro antigo ao mover. */
     static final class OneEuro {
         private boolean init;
         private double fx, fy, prx, pry, fdx, fdy;
@@ -217,12 +262,12 @@ final class LaserMath {
                 return new double[]{fx, fy};
             }
             dt = Math.max(dt, 0.004);
-            double da = lowAlpha(4.0, dt);
+            double da = lowAlpha(6.0, dt);
             fdx += da * ((x - prx) / dt - fdx);
             fdy += da * ((y - pry) / dt - fdy);
             prx = x; pry = y;
-            double minCutoff = 11.0 - smooth * 0.06;
-            double beta = 0.50;
+            double minCutoff = 14.0 - smooth * 0.08;
+            double beta = 0.90;
             fx += lowAlpha(minCutoff + beta * Math.abs(fdx), dt) * (x - fx);
             fy += lowAlpha(minCutoff + beta * Math.abs(fdy), dt) * (y - fy);
             return new double[]{fx, fy};
@@ -244,6 +289,13 @@ final class LaserMath {
             recenter();
         }
         void recenter() { sentX = widthPx / 2.0; sentY = heightPx / 2.0; }
+        /** Adopt a normalized position as already emitted, so
+         *  toggling the laser on at the current pose does not
+         *  emit a jump from wherever the pointer froze. */
+        void syncTo(double normX, double normY) {
+            sentX = clamp01(normX) * (widthPx - 1);
+            sentY = clamp01(normY) * (heightPx - 1);
+        }
         /** Returns integer {dx, dy} to emit now (may be {0,0}). */
         int[] deltaTo(double normX, double normY) {
             double targetX = clamp01(normX) * (widthPx - 1);

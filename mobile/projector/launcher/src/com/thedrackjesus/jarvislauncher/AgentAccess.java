@@ -51,7 +51,15 @@ final class AgentAccess{
  static synchronized String clientIdFor(Context c,String token){JSONObject x=clientFor(c,token);return x==null?null:x.optString("id",null);}
  static synchronized Set<String> scopesFor(Context c,String token){JSONObject x=clientFor(c,token);if(x==null)return null;Set<String>s=new HashSet<String>();JSONArray sc=x.optJSONArray("scopes");if(sc!=null)for(int j=0;j<sc.length();j++)s.add(sc.optString(j));return s;}
  static Set<String> sanitize(Collection<String> in){Set<String>allowed=new HashSet<String>(Arrays.asList("status","navigate","open","message","capture","power"));Set<String>s=new HashSet<String>();if(in!=null)for(String x:in)if(allowed.contains(x))s.add(x);return s.isEmpty()?new HashSet<String>(DEFAULT_SCOPES):s;}
- static String scopeForAction(String a){if(a==null)return "admin";if(a.equals("ping")||a.endsWith("_status")||a.equals("keyguard_status"))return "status";
+ static String scopeForAction(String a){if(a==null)return "admin";
+  // Voz (v4.74): falar/parar/marcar estado = message (IA pareada com
+  // message pode falar; nenhum escopo novo). voice_command entra por
+  // navigate e o LanServer exige ainda o escopo de cada comando
+  // (open p/ home/abrir app/musicas boas, message p/ parar de falar).
+  // voice_status cai na regra _status abaixo. shell/admin negados.
+  if(a.equals("voice_speak")||a.equals("voice_stop")||a.equals("voice_state"))return "message";
+  if(a.equals("voice_command"))return "navigate";
+  if(a.equals("ping")||a.endsWith("_status")||a.equals("keyguard_status"))return "status";
   if(a.startsWith("remote_")||a.equals("key")||a.equals("text")||a.startsWith("laser_"))return "navigate";
   if(a.startsWith("open_")||a.equals("home"))return "open";if(a.equals("message")||a.equals("clear_message"))return "message";
   if(a.startsWith("capture_")||a.startsWith("ad_skip_"))return "capture";if(a.equals("standby")||a.equals("wake"))return "power";

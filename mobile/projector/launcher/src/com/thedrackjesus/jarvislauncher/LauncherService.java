@@ -198,6 +198,9 @@ public class LauncherService extends Service {
         acquireWifiLock();
         if (server == null) server = new LanServer(this);
         server.start();
+        // Helper watchdog must not depend on the LAN server alone:
+        // post-reboot/update, buttons come back even if bind fails.
+        InputHelperBootstrap.ensureWatching(this);
         AdSkipper.start(this);
         OverlayHud.showHandle(this);
         armKeepAlive(this, "create");
@@ -268,6 +271,7 @@ public class LauncherService extends Service {
         acquireWifiLock();
         if (server == null) server = new LanServer(this);
         server.start();
+        InputHelperBootstrap.ensureWatching(this);
         OverlayHud.showHandle(this);
         armKeepAlive(this, "start");
         PowerControl.restoreOnServiceStart(this, "start");

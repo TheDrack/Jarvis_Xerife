@@ -36,6 +36,36 @@ if [ ! -f "$KEYSTORE" ]; then
   echo "created signing keystore at $KEYSTORE (password file alongside, mode 600)"
 fi
 
+echo "== unit tests (pure JVM) =="
+mkdir -p build/test-classes
+javac -encoding UTF-8 -d build/test-classes \
+  src/com/thedrackjesus/jarvislauncher/QrCode.java \
+  src/com/thedrackjesus/jarvislauncher/PendingPairSession.java \
+  src/com/thedrackjesus/jarvislauncher/ConnectQrPayload.java \
+  src/com/thedrackjesus/jarvislauncher/Tutorial.java \
+  src/com/thedrackjesus/jarvislauncher/YoutubeAutoLogic.java \
+  src/com/thedrackjesus/jarvislauncher/AdSkipDetect.java \
+  src/com/thedrackjesus/jarvislauncher/DigestApproval.java \
+  src/com/thedrackjesus/jarvislauncher/ObservationRef.java \
+  src/com/thedrackjesus/jarvislauncher/AgentState.java \
+  src/com/thedrackjesus/jarvislauncher/VoiceGuard.java \
+  src/com/thedrackjesus/jarvislauncher/VoiceCommand.java \
+  tests/QrCodeTest.java tests/PendingPairSessionTest.java \
+  tests/ConnectQrPayloadTest.java tests/YoutubeAutoLogicTest.java \
+  tests/AdSkipDetectTest.java tests/DigestApprovalTest.java \
+  tests/ObservationRefTest.java tests/AgentStateTest.java \
+  tests/VoiceGuardTest.java tests/VoiceCommandTest.java
+java -cp build/test-classes com.thedrackjesus.jarvislauncher.QrCodeTest
+java -cp build/test-classes com.thedrackjesus.jarvislauncher.PendingPairSessionTest
+java -cp build/test-classes com.thedrackjesus.jarvislauncher.ConnectQrPayloadTest
+java -cp build/test-classes com.thedrackjesus.jarvislauncher.YoutubeAutoLogicTest
+java -cp build/test-classes com.thedrackjesus.jarvislauncher.AdSkipDetectTest
+java -cp build/test-classes com.thedrackjesus.jarvislauncher.DigestApprovalTest
+java -cp build/test-classes com.thedrackjesus.jarvislauncher.ObservationRefTest
+java -cp build/test-classes com.thedrackjesus.jarvislauncher.AgentStateTest
+java -cp build/test-classes com.thedrackjesus.jarvislauncher.VoiceGuardTest
+java -cp build/test-classes com.thedrackjesus.jarvislauncher.VoiceCommandTest
+
 echo "== aapt2 compile/link =="
 rm -f build/res/*.flat
 "$BT/aapt2" compile --dir res -o build/res/
@@ -43,7 +73,7 @@ rm -f build/res/*.flat
   -I "$ANDROID_JAR" \
   --manifest AndroidManifest.xml \
   --min-sdk-version 26 --target-sdk-version 30 -A assets \
-  --version-code 58 --version-name 4.53 \
+  --version-code 79 --version-name 4.74 \
   build/res/*.flat
 
 echo "== javac =="
