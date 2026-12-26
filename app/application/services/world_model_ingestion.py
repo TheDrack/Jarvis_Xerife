@@ -53,6 +53,34 @@ class WorldModelIngestionService:
         self._projector = projector
         self._policy = policy
 
+    def rebuild(
+        self,
+        observations: Iterable[IntelligenceObservation],
+        *,
+        now: datetime,
+    ) -> dict[str, Any]:
+        """Replay ADR-004 evidence to rebuild projections (ADR-007 §5.10).
+
+        Deterministic order -- observed_at, then source and observation
+        ids -- so the same evidence set rebuilds the same projections
+        regardless of input order. Replay is idempotent: evidence that
+        is still projected returns duplicate and moves no pointer;
+        evidence whose projection was dropped is re-inserted with the
+        same deterministic entity/identity/record ids. This never
+        deletes anything; dropping projections before a rebuild is an
+        operator act outside this service, and running a rebuild
+        against production is a gated decision, not a side effect here.
+        """
+        ordered = sorted(
+            observations,
+            key=lambda obs: (
+                obs.observed_at,
+                obs.source_id,
+                obs.observation_id,
+            ),
+        )
+        return self.ingest(ordered, now=now)
+
     def ingest(
         self,
         observations: Iterable[IntelligenceObservation],
