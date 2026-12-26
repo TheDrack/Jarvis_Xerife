@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "roadmap_path": "docs/COGNITIVE_ROADMAP.md",
-  "hold_reason": "C1-WORLD-MODEL remains the next pending criterion, but autonomous generation is blocked until canonical identity, confidence semantics, and durable Supabase graph persistence are specified and reviewed.",
+  "hold_reason": "C1-WORLD-MODEL verified em 2026-12-26 (ADR-007 secao 13); proximo criterio (assertions, change events e estado atual por entidade) ainda sem desenho aprovado, geracao autonoma bloqueada ate revisao.",
   "missions": [
     {
       "criterion_id": "C1-WORLD-MODEL",
       "phase": "C1",
       "legacy_capability_id": "objective:CAP-029",
-      "status": "blocked",
+      "status": "complete",
       "risk": "high",
       "priority": 1,
       "title": "Bridge intelligence observations into the World Model",
