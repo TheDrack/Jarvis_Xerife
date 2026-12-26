@@ -11,6 +11,10 @@ active views, and compare-and-swap promotion that reloads the snapshot
 in the exact scope and verifies the replacement describes it before
 moving only the pointer.
 
+Snapshot views expose the producer-declared ADR-007 confidence
+profile read back from the evidence payload JSONB (validated against
+the natural key and semantic hash); legacy payloads expose None.
+
 Semantics returned by the persist RPC and mapped here:
 - inserted: new claim and projection version; pointer created.
 - duplicate: same claim, content and projection version; nothing
@@ -34,11 +38,16 @@ composition must use from_server_admin_client().
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from app.application.ports.world_model_repository import WorldModelRepository
-from app.domain.intelligence.contracts import SourceObservationReference
+from app.domain.intelligence.contracts import (
+    IntelligenceObservation,
+    ObservationConfidenceProfile,
+    SourceObservationReference,
+    semantic_observation_hash,
+)
 from app.domain.intelligence.source_scope_policy import (
     ScopeReference,
     SourceScopeDecision,
@@ -68,6 +77,7 @@ PROMOTE_RPC = "world_model_promote_projection"
 SNAPSHOTS_TABLE = "world_model_snapshots"
 PROJECTIONS_TABLE = "world_model_projections"
 ACTIVE_TABLE = "world_model_active_projections"
+EVIDENCE_TABLE = "intelligence_observation_snapshots"
 
 
 class WorldModelPersistenceError(RuntimeError):
@@ -153,8 +163,14 @@ class SupabaseWorldModelRepository(WorldModelRepository):
             raise WorldModelPersistenceError(
                 "world model snapshot claim has no active projection"
             )
+        confidence = self._confidence_by_reference(
+            [snapshot_record.source_reference],
+            record_ids=[snapshot_record.record_id],
+        ).get(snapshot_record.record_id)
         return WorldModelSnapshotView(
-            snapshot=snapshot_record, active_projection=active
+            snapshot=snapshot_record,
+            active_projection=active,
+            confidence=confidence,
         )
 
     def list_snapshots(
@@ -184,20 +200,30 @@ class SupabaseWorldModelRepository(WorldModelRepository):
             },
         )
         try:
-            records = tuple(
-                WorldModelSnapshotView(
-                    snapshot=self._snapshot_record(item["snapshot"]),
-                    active_projection=self._projection_record(
-                        item["projection"]
-                    ),
+            pairs = [
+                (
+                    self._snapshot_record(item["snapshot"]),
+                    self._projection_record(item["projection"]),
                 )
                 for item in data["records"]
-            )
+            ]
             has_more = bool(data["has_more"])
         except Exception:
             raise WorldModelPersistenceError(
                 "world model list RPC returned incompatible records"
             ) from None
+        confidence = self._confidence_by_reference(
+            [snapshot.source_reference for snapshot, _ in pairs],
+            record_ids=[snapshot.record_id for snapshot, _ in pairs],
+        )
+        records = tuple(
+            WorldModelSnapshotView(
+                snapshot=snapshot,
+                active_projection=projection,
+                confidence=confidence.get(snapshot.record_id),
+            )
+            for snapshot, projection in pairs
+        )
         if has_more and not records:
             # A page claiming more results but carrying none cannot
             # produce a cursor; that is a malformed RPC result, not an
@@ -297,6 +323,94 @@ class SupabaseWorldModelRepository(WorldModelRepository):
                 status=status, current_projector_version=current
             )
         return WorldModelPromotionResult(status=status)
+
+    def _confidence_by_reference(
+        self,
+        references: list[SourceObservationReference],
+        *,
+        record_ids: list[str] | None = None,
+    ) -> dict[str, ObservationConfidenceProfile | None]:
+        """Read declared confidence profiles from the evidence payloads.
+
+        The profile lives only in the ADR-004 evidence payload JSONB
+        (no copy in claim/projection rows, no DDL). References come
+        from scope-authorized claims; each returned payload is fully
+        validated against its natural key and semantic hash before
+        its profile is exposed, so a mismatched or corrupted payload
+        fails closed instead of attaching another snapshot's scores.
+        Legacy payloads without a profile map to None (unknown).
+        """
+        if not references:
+            return {}
+        ids = record_ids or [ref.content_hash for ref in references]
+        by_hash: dict[str, list[tuple[str, SourceObservationReference]]] = {}
+        for record_id, ref in zip(ids, references):
+            by_hash.setdefault(ref.content_hash, []).append((record_id, ref))
+        # Chunk the IN list: a full page is 500 hashes and PostgREST
+        # carries them in the query string.
+        hashes = sorted(by_hash)
+        data: list[Any] = []
+        for start in range(0, len(hashes), 50):
+            try:
+                query = (
+                    self._client.table(EVIDENCE_TABLE)
+                    .select(
+                        "source_id,entity_type,entity_id,observed_at,"
+                        "content_hash,payload"
+                    )
+                    .in_("content_hash", hashes[start : start + 50])
+                )
+                response = query.execute()
+            except Exception:
+                raise WorldModelPersistenceError(
+                    "world model confidence read failed"
+                ) from None
+            chunk = getattr(response, "data", None)
+            if not isinstance(chunk, list):
+                raise WorldModelPersistenceError(
+                    "world model confidence read returned an invalid result"
+                )
+            data.extend(chunk)
+        result: dict[str, ObservationConfidenceProfile | None] = {}
+        for row in data:
+            if not isinstance(row, dict):
+                raise WorldModelPersistenceError(
+                    "world model confidence read returned an invalid row"
+                )
+            entries = by_hash.get(row.get("content_hash"))
+            if not entries:
+                continue
+            reference = entries[0][1]
+            try:
+                observation = IntelligenceObservation.model_validate(
+                    row["payload"]
+                )
+            except Exception:
+                raise WorldModelPersistenceError(
+                    "stored observation payload is invalid"
+                ) from None
+            if (
+                observation.source_id != reference.source_id
+                or observation.entity_type != reference.entity_type
+                or observation.entity_id != reference.entity_id
+                or observation.observed_at.astimezone(timezone.utc)
+                != reference.observed_at
+                or semantic_observation_hash(observation)
+                != reference.content_hash
+            ):
+                raise WorldModelPersistenceError(
+                    "stored observation is incompatible with the reference"
+                )
+            for record_id, _ in entries:
+                result[record_id] = observation.confidence
+        if len(result) != len(ids):
+            # The claim FK guarantees the evidence row exists; a
+            # missing row is an invariant violation, not a legacy
+            # snapshot (those return a payload without a profile).
+            raise WorldModelPersistenceError(
+                "world model snapshot claim has no evidence payload"
+            )
+        return result
 
     # -- transport helpers ----------------------------------------------
 
