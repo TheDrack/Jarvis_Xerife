@@ -92,7 +92,8 @@
     "reconnection_briefing": "app.application.services.reconnection_briefing.ReconnectionBriefing",
     "public_intelligence_adapter": "app.adapters.infrastructure.intelligence.public_intelligence_adapter.PublicIntelligenceAdapter",
     "intelligence_core": "app.application.services.intelligence_core.IntelligenceCore",
-    "prospecting_adapter": "app.adapters.infrastructure.prospecting.prospecting_adapter.ProspectingAdapter"
+    "prospecting_adapter": "app.adapters.infrastructure.prospecting.prospecting_adapter.ProspectingAdapter",
+    "world_model_query_adapter": "app.adapters.infrastructure.intelligence.world_model_query_adapter.WorldModelQueryAdapter"
   },
   "metadata": {
     "version": "2026.03",
