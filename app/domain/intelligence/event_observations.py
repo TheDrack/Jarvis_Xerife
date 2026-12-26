@@ -34,6 +34,12 @@ Design rules (see ``docs/WORLD_MODEL_SOURCE_AUDIT_GATE2B.md``):
 - Evidence is carried verbatim: provenance, publisher and
   ``license_or_terms`` are never rewritten by conversion. An event whose
   evidence source_id disagrees with its own source_id is rejected.
+- The producer confidence policy (``confidence_policy``) declares the
+  ADR-007 profile at conversion: source_reliability 0.95
+  (``official-public-feed`` v1) and observation_confidence from record
+  completeness; identity/assertion stay null. The profile is part of
+  the content-addressed observation_id, so a policy-version change is
+  a new snapshot claim, never an idempotency conflict.
 """
 
 from __future__ import annotations
@@ -45,9 +51,13 @@ from datetime import datetime, timezone
 from math import isfinite
 from typing import Any
 
+from app.domain.intelligence.confidence_policy import (
+    producer_confidence_profile,
+)
 from app.domain.intelligence.contracts import (
     IntelligenceEvent,
     IntelligenceObservation,
+    ObservationConfidenceProfile,
 )
 
 # Fixed entity_type per convertible source_id. Adding a source here is a
@@ -95,6 +105,7 @@ def _observation_id(
     observed_at: datetime,
     event: IntelligenceEvent,
     attributes: dict[str, Any],
+    confidence: ObservationConfidenceProfile | None,
 ) -> str:
     evidence = event.evidence.model_dump(mode="json")
     evidence.pop("collected_at", None)
@@ -111,6 +122,11 @@ def _observation_id(
             ),
             "attributes": attributes,
             "evidence": evidence,
+            "confidence": (
+                confidence.model_dump(mode="json")
+                if confidence is not None
+                else None
+            ),
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -142,6 +158,7 @@ def convert_event_to_observation(
         return None
     observed_at = _as_utc(event_time)
     attributes = _attributes(event)
+    confidence = producer_confidence_profile(event)
     return IntelligenceObservation(
         observation_id=_observation_id(
             source_id=event.source_id,
@@ -150,6 +167,7 @@ def convert_event_to_observation(
             observed_at=observed_at,
             event=event,
             attributes=attributes,
+            confidence=confidence,
         ),
         source_id=event.source_id,
         entity_type=entity_type,
@@ -158,6 +176,7 @@ def convert_event_to_observation(
         position=event.location,
         attributes=attributes,
         evidence=(event.evidence,),
+        confidence=confidence,
     )
 
 

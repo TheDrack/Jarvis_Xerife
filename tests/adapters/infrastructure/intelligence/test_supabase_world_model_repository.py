@@ -19,8 +19,10 @@ from app.adapters.infrastructure.intelligence.supabase_world_model_repository im
     WorldModelPersistenceError,
 )
 from app.domain.intelligence.contracts import (
+    ConfidenceDimension,
     IntelligenceEvidence,
     IntelligenceObservation,
+    ObservationConfidenceProfile,
 )
 from app.domain.intelligence.source_scope_policy import (
     ScopeClass,
@@ -43,7 +45,7 @@ NOW = datetime(2026, 12, 12, 17, 0, tzinfo=timezone.utc)
 
 
 def make_write(*, projector_version="v1", scope_id="user_opaque_01",
-               scope_class=ScopeClass.USER, attributes=None):
+               scope_class=ScopeClass.USER, attributes=None, confidence=None):
     snapshot = IntelligenceObservation(
         observation_id="radar-a:aircraft-01",
         source_id="radar-a",
@@ -51,6 +53,7 @@ def make_write(*, projector_version="v1", scope_id="user_opaque_01",
         entity_id="aircraft-01",
         observed_at=NOW,
         attributes=attributes or {"speed_mps": 120.5},
+        confidence=confidence,
         evidence=(
             IntelligenceEvidence(
                 source_id="radar-a",
@@ -157,14 +160,23 @@ class FakeQuery:
         self.filters[column] = value
         return self
 
+    def in_(self, column, values):
+        self.filters[column] = ("in", tuple(values))
+        return self
+
     def execute(self):
         self._client.selects.append((self._table, dict(self.filters)))
         rows = self._client.tables.get(self._table, [])
-        matched = [
-            row
-            for row in rows
-            if all(row.get(column) == value for column, value in self.filters.items())
-        ]
+        def matches(row):
+            for column, value in self.filters.items():
+                if isinstance(value, tuple) and value and value[0] == "in":
+                    if row.get(column) not in value[1]:
+                        return False
+                elif row.get(column) != value:
+                    return False
+            return True
+
+        matched = [row for row in rows if matches(row)]
         return SimpleNamespace(data=matched)
 
 
@@ -286,6 +298,16 @@ def _tables_for(write):
             }
         ],
         "world_model_projections": [projection_row],
+        "intelligence_observation_snapshots": [
+            {
+                "source_id": write.source_snapshot.source_id,
+                "entity_type": write.source_snapshot.entity_type,
+                "entity_id": write.source_snapshot.entity_id,
+                "observed_at": NOW.isoformat(),
+                "content_hash": write.source_snapshot_hash,
+                "payload": write.source_snapshot.model_dump(mode="json"),
+            }
+        ],
     }
 
 
@@ -310,6 +332,66 @@ def test_get_snapshot_by_idempotency_key_scoped_view_and_miss():
     assert adapter.get_active_projection(other_scope, "snap-1") is None
 
 
+
+def _profile():
+    return ObservationConfidenceProfile(
+        source_reliability=ConfidenceDimension(
+            value=0.95, method="official-public-feed", version="1"
+        ),
+        observation_confidence=ConfidenceDimension(
+            value=0.75, method="weighted-record-completeness", version="1"
+        ),
+    )
+
+
+def test_view_exposes_declared_confidence_from_evidence_payload():
+    write = make_write(confidence=_profile())
+    client = FakeClient(tables=_tables_for(write))
+    view = SupabaseWorldModelRepository(
+        client
+    ).get_snapshot_by_idempotency_key(write.scope, write.idempotency_key)
+    assert view.confidence == _profile()
+    assert view.confidence.identity_match_confidence is None
+    assert view.confidence.assertion_confidence is None
+
+
+def test_view_legacy_payload_without_profile_exposes_null():
+    write = make_write()  # no confidence declared (legacy snapshot)
+    client = FakeClient(tables=_tables_for(write))
+    view = SupabaseWorldModelRepository(
+        client
+    ).get_snapshot_by_idempotency_key(write.scope, write.idempotency_key)
+    assert view.confidence is None
+
+
+def test_view_rejects_tampered_evidence_payload():
+    write = make_write(confidence=_profile())
+    tables = _tables_for(write)
+    payload = tables["intelligence_observation_snapshots"][0]["payload"]
+    payload["confidence"]["source_reliability"]["value"] = 0.10
+    client = FakeClient(tables=tables)
+    with pytest.raises(WorldModelPersistenceError):
+        SupabaseWorldModelRepository(
+            client
+        ).get_snapshot_by_idempotency_key(
+            write.scope, write.idempotency_key
+        )
+
+
+
+def test_view_missing_evidence_payload_fails_closed():
+    write = make_write(confidence=_profile())
+    tables = _tables_for(write)
+    tables["intelligence_observation_snapshots"] = []
+    client = FakeClient(tables=tables)
+    with pytest.raises(WorldModelPersistenceError):
+        SupabaseWorldModelRepository(
+            client
+        ).get_snapshot_by_idempotency_key(
+            write.scope, write.idempotency_key
+        )
+
+
 def test_list_snapshots_maps_page_and_cursor():
     write = make_write()
     snapshot_row, projection_row = rpc_rows(write)
@@ -317,7 +399,8 @@ def test_list_snapshots_maps_page_and_cursor():
         result={
             "records": [{"snapshot": snapshot_row, "projection": projection_row}],
             "has_more": True,
-        }
+        },
+        tables=_tables_for(write),
     )
     adapter = SupabaseWorldModelRepository(client)
     page = adapter.list_snapshots(
@@ -330,6 +413,23 @@ def test_list_snapshots_maps_page_and_cursor():
     assert params["p_limit"] == 1
     with pytest.raises(ValueError):
         adapter.list_snapshots(write.scope, write.projection.entity_id, limit=0)
+
+
+
+def test_list_snapshots_exposes_confidence():
+    write = make_write(confidence=_profile())
+    snapshot_row, projection_row = rpc_rows(write)
+    client = FakeClient(
+        result={
+            "records": [{"snapshot": snapshot_row, "projection": projection_row}],
+            "has_more": False,
+        },
+        tables=_tables_for(write),
+    )
+    page = SupabaseWorldModelRepository(client).list_snapshots(
+        write.scope, write.projection.entity_id, limit=1
+    )
+    assert page.records[0].confidence == _profile()
 
 
 def test_promote_projection_status_mapping():
