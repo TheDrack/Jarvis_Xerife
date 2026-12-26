@@ -837,3 +837,319 @@ def test_integral_rebuild_reproduces_same_ids_and_active_projection(pg_e2e):
         for result in replay
     )
     assert _counts(engine) == counts_before
+
+
+# ---------------------------------------------------------------------------
+# WM-FACT-LINKS-01 slice 3: fact-links persistence proof.
+#
+# The migration is applied here, inside the disposable database, because
+# the CI workflow applies a fixed migration list and this unit must not
+# touch the workflow. Applying it in production is a separate owner
+# gate; this proof is what goes to that gate.
+# ---------------------------------------------------------------------------
+
+FACT_LINKS_MIGRATION = (
+    "supabase/migrations/20261226193000_fact_links_persistence.sql"
+)
+FACT_LINKS_TABLES = (
+    "world_link_evaluations",
+    "world_relations",
+    "world_change_events",
+    "world_assertions",
+    "world_sources",
+)
+
+
+@pytest.fixture()
+def fact_links_e2e(pg_e2e):
+    import pathlib
+    import time
+
+    engine, _adapter = pg_e2e
+    sql = pathlib.Path(FACT_LINKS_MIGRATION).read_text(encoding="utf-8")
+    with engine.begin() as conn:
+        conn.exec_driver_sql(sql)
+        conn.execute(
+            text(
+                "TRUNCATE public.world_link_evaluations, "
+                "public.world_relations, public.world_change_events, "
+                "public.world_assertions, public.world_sources CASCADE"
+            )
+        )
+        # PostgREST must see the new tables.
+        conn.execute(text("NOTIFY pgrst, 'reload schema'"))
+    postgrest_url = os.environ[POSTGREST_URL_ENV].strip()
+    client = _real_supabase_client(
+        postgrest_url, _service_role_jwt(os.environ[POSTGREST_JWT_SECRET_ENV])
+    )
+    from app.adapters.infrastructure.intelligence.supabase_fact_links_store import (
+        SupabaseFactLinksStore,
+    )
+
+    store = SupabaseFactLinksStore(client)
+    # Schema-cache reload is asynchronous; wait until the table answers.
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            store.load_sources()
+            break
+        except Exception:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.5)
+    yield engine, store
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "TRUNCATE public.world_link_evaluations, "
+                "public.world_relations, public.world_change_events, "
+                "public.world_assertions, public.world_sources CASCADE"
+            )
+        )
+
+
+def _fact_links_counts(engine) -> dict[str, int]:
+    with engine.connect() as conn:
+        return {
+            table: conn.execute(
+                text(f"select count(*) from public.{table}")
+            ).scalar_one()
+            for table in FACT_LINKS_TABLES
+        }
+
+
+def test_fact_links_ingestion_persists_and_replay_is_duplicate(fact_links_e2e):
+    from app.application.services.news_fact_ingestion import NewsFactIngestor
+
+    engine, store = fact_links_e2e
+    now = datetime(2026, 12, 26, 15, 0, tzinfo=timezone.utc)
+    ingestor = NewsFactIngestor()
+    result = ingestor.ingest_briefing(
+        {
+            "topics": [
+                {
+                    "id": "economia",
+                    "items": [
+                        {
+                            "title": "Ibovespa fecha em alta de 1,24% e renova recorde",
+                            "source": "Valor Econômico",
+                            "url": "https://news.google.com/rss/articles/abc",
+                            "published_at": "2026-12-26T14:30:00+00:00",
+                        },
+                        {
+                            "title": "Petróleo sobe para US$ 82,40 com tensão no Oriente Médio",
+                            "source": "Agência Estado",
+                            "url": "https://news.google.com/rss/articles/def",
+                            "published_at": "2026-12-26T14:35:00+00:00",
+                        },
+                    ],
+                },
+                {
+                    "id": "clima",
+                    "items": [
+                        {
+                            "title": "INMET emite alerta vermelho de chuva para Santa Catarina",
+                            "source": "G1",
+                            "url": "https://news.google.com/rss/articles/ghi",
+                            "published_at": "2026-12-26T14:40:00+00:00",
+                        }
+                    ],
+                },
+            ]
+        },
+        observed_at=now,
+    )
+    assert result.assertions, "fixtures must produce assertions"
+    first = store.persist_ingestion(
+        sources=ingestor.sources,
+        assertions=result.assertions,
+        scope_id=ingestor.scope_id,
+        now=now,
+    )
+    assert first["assertions"] == len(result.assertions)
+    counts = _fact_links_counts(engine)
+    assert counts["world_assertions"] == len(result.assertions)
+    assert counts["world_sources"] == len(ingestor.sources)
+    # New dynamic sources start unknown/quarantined at B1 0.20 and
+    # sustain nothing, so no change event is derived from them.
+    assert counts["world_change_events"] == 0
+    for source in store.load_sources():
+        assert source.quarantined is True
+        assert source.reliability.value == 0.20
+
+    replay = store.persist_ingestion(
+        sources=ingestor.sources,
+        assertions=result.assertions,
+        scope_id=ingestor.scope_id,
+        now=now,
+    )
+    assert replay["assertions"] == 0
+    assert _fact_links_counts(engine) == counts
+
+    # Reconstruction from the tables reproduces ids and state.
+    projection = store.rebuild_projection(ingestor.scope_id, now=now)
+    assert set(projection.assertion_ids) == {
+        a.assertion_id for a in result.assertions
+    }
+
+
+def test_fact_links_change_event_relation_and_evaluation_persist(fact_links_e2e):
+    from app.domain.intelligence.contracts import (
+        ConfidenceDimension,
+        ObservationConfidenceProfile,
+    )
+    from app.domain.intelligence.fact_links import (
+        Assertion,
+        AssertionValue,
+        LinkEvaluation,
+        LinkEvaluationResult,
+        Relation,
+        RelationType,
+        SourceClass,
+        SourceRecord,
+        project_assertions,
+    )
+
+    engine, store = fact_links_e2e
+    t0 = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
+    t1 = datetime(2026, 12, 26, 13, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 26, 15, 0, tzinfo=timezone.utc)
+    official = SourceRecord(
+        source_id="src:example.gov.br",
+        domain="example.gov.br",
+        source_class=SourceClass.OFFICIAL,
+        first_seen_at=t0,
+        last_seen_at=t1,
+        quarantined=False,
+    )
+    profile = ObservationConfidenceProfile(
+        source_reliability=ConfidenceDimension(
+            value=0.90, method="source-class-default", version="1"
+        ),
+        observation_confidence=ConfidenceDimension(
+            value=1.0, method="extraction-completeness", version="1"
+        ),
+    )
+
+    def _assertion(value: float, when: datetime, key: str) -> Assertion:
+        return Assertion(
+            scope_id="global:public-news",
+            entity_id="commodity:petroleo",
+            predicate="price",
+            value=AssertionValue(number=value, unit="USD"),
+            valid_from=when,
+            observed_at=when,
+            source_id=official.source_id,
+            evidence_ref=f"news-observation:{key}",
+            confidence=profile,
+            projector_id="deterministic-headline-extraction",
+            projector_version="1",
+            idempotency_key=key,
+        )
+
+    assertions = (_assertion(80.0, t0, "oil-80"), _assertion(82.4, t1, "oil-824"))
+    relation = Relation(
+        scope_id="global:public-news",
+        subject_ref="entity:guerra-oriente-medio",
+        relation_type=RelationType.AFFECTS_CANDIDATE,
+        object_ref="commodity:petroleo",
+        method="precedence-window",
+        method_version="1",
+        evidence_refs=(assertions[1].evidence_ref,),
+        window_start=t0,
+        window_end=t1,
+        confidence=profile,
+        idempotency_key="rel-war-oil-1",
+    )
+    evaluation = LinkEvaluation(
+        scope_id="global:public-news",
+        subject_refs=("commodity:petroleo", "index:ibovespa"),
+        window_start=t0,
+        window_end=t1,
+        sources_checked=(official.source_id,),
+        coverage=0.5,
+        method="coverage-check",
+        method_version="1",
+        result=LinkEvaluationResult.NO_LINK_FOUND,
+        evaluated_at=now,
+        idempotency_key="eval-oil-ibov-1",
+    )
+    first = store.persist_ingestion(
+        sources=(official,),
+        assertions=assertions,
+        scope_id="global:public-news",
+        now=now,
+        relations=(relation,),
+        evaluations=(evaluation,),
+    )
+    assert first["assertions"] == 2
+    assert first["change_events"] == 2  # none->80, 80->82.4
+    assert first["relations"] == 1
+    assert first["link_evaluations"] == 1
+
+    replay = store.persist_ingestion(
+        sources=(official,),
+        assertions=assertions,
+        scope_id="global:public-news",
+        now=now,
+        relations=(relation,),
+        evaluations=(evaluation,),
+    )
+    assert replay["assertions"] == 0
+    assert replay["change_events"] == 0
+    assert replay["relations"] == 0
+    assert replay["link_evaluations"] == 0
+
+    # Reconstruction reproduces the same projection and event ids.
+    expected = project_assertions(
+        assertions,
+        scope_id="global:public-news",
+        now=now,
+        sustaining_source_ids=frozenset({official.source_id}),
+    )
+    rebuilt = store.rebuild_projection("global:public-news", now=now)
+    assert rebuilt.assertion_ids == expected.assertion_ids
+    assert [e.change_event_id for e in rebuilt.change_events] == [
+        e.change_event_id for e in expected.change_events
+    ]
+    assert rebuilt.current_state == expected.current_state
+    vigente = rebuilt.current_state[0].vigente_assertion_id
+    assert vigente == assertions[1].assertion_id
+
+
+def test_fact_links_grants_fail_closed(fact_links_e2e):
+    engine, _store = fact_links_e2e
+    append_only = (
+        "world_assertions",
+        "world_change_events",
+        "world_relations",
+        "world_link_evaluations",
+    )
+    with engine.connect() as conn:
+        for role in ("anon", "authenticated"):
+            for table in FACT_LINKS_TABLES:
+                for statement in (
+                    f"select count(*) from public.{table}",
+                    f"insert into public.{table} default values",
+                ):
+                    with pytest.raises(Exception):
+                        with conn.begin_nested():
+                            conn.execute(text(f"set local role {role}"))
+                            conn.execute(text(statement))
+        # service_role: append-only means no UPDATE/DELETE/TRUNCATE,
+        # even though Supabase default privileges would grant them.
+        for table in append_only:
+            for statement in (
+                f"update public.{table} set scope_id = scope_id",
+                f"delete from public.{table}",
+                f"truncate public.{table}",
+            ):
+                with pytest.raises(Exception):
+                    with conn.begin_nested():
+                        conn.execute(text("set local role service_role"))
+                        conn.execute(text(statement))
+        # world_sources is mutable for counters, but never deletable.
+        with pytest.raises(Exception):
+            with conn.begin_nested():
+                conn.execute(text("set local role service_role"))
+                conn.execute(text("delete from public.world_sources"))
