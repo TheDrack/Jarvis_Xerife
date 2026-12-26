@@ -40,7 +40,8 @@ javac -encoding UTF-8 -d build/test-classes \
   src/com/thedrackjesus/jarvisremotehid/VoiceState.java \
   src/com/thedrackjesus/jarvisremotehid/VoiceCommandParser.java \
   src/com/thedrackjesus/jarvisremotehid/VoiceActions.java \
-  tests/LaserMathTest.java tests/DiagTest.java tests/UsageLogTest.java tests/HybridPadTest.java tests/HidCommandQueueTest.java tests/FallbackRouterTest.java tests/AppShortcutsTest.java tests/RemoteUpdateTest.java tests/TutorialTest.java tests/ConnectLinkTest.java tests/DiscoveryTest.java tests/QrPayloadTest.java tests/ConnectFlowTest.java tests/VoiceStateTest.java tests/VoiceCommandParserTest.java tests/VoiceActionsTest.java
+  src/com/thedrackjesus/jarvisremotehid/VoiceSpeech.java \
+  tests/LaserMathTest.java tests/DiagTest.java tests/UsageLogTest.java tests/HybridPadTest.java tests/HidCommandQueueTest.java tests/FallbackRouterTest.java tests/AppShortcutsTest.java tests/RemoteUpdateTest.java tests/TutorialTest.java tests/ConnectLinkTest.java tests/DiscoveryTest.java tests/QrPayloadTest.java tests/ConnectFlowTest.java tests/VoiceStateTest.java tests/VoiceCommandParserTest.java tests/VoiceActionsTest.java tests/VoiceSpeechTest.java
 java -cp build/test-classes com.thedrackjesus.jarvisremotehid.LaserMathTest
 java -cp build/test-classes com.thedrackjesus.jarvisremotehid.DiagTest
 java -cp build/test-classes com.thedrackjesus.jarvisremotehid.UsageLogTest
@@ -57,6 +58,7 @@ java -cp build/test-classes com.thedrackjesus.jarvisremotehid.ConnectFlowTest
 java -cp build/test-classes com.thedrackjesus.jarvisremotehid.VoiceStateTest
 java -cp build/test-classes com.thedrackjesus.jarvisremotehid.VoiceCommandParserTest
 java -cp build/test-classes com.thedrackjesus.jarvisremotehid.VoiceActionsTest
+java -cp build/test-classes com.thedrackjesus.jarvisremotehid.VoiceSpeechTest
 
 echo "== aapt2 compile/link =="
 mkdir -p build/classes build/dex build/res
@@ -66,7 +68,7 @@ rm -f build/res/*.flat
   -I "$ANDROID_JAR" \
   --manifest AndroidManifest.xml \
   --min-sdk-version 28 --target-sdk-version 31 \
-  --version-code 53 --version-name 5.3 \
+  --version-code 54 --version-name 5.4 \
   build/res/*.flat
 
 echo "== javac =="

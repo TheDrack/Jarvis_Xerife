@@ -10,8 +10,14 @@
          connected) and automatic rediscovery on IP change.
          CAMERA is only for reading that QR inside the app.
          v5.3: voice commands. RECORD_AUDIO is requested only on
-         the mic tap (system SpeechRecognizer pt-BR + local TTS
-         fallback); opening the app touches no microphone. -->
+         the mic tap (system SpeechRecognizer pt-BR); opening
+         the app touches no microphone.
+         v5.4: VoiceService owns TTS synthesis (HY320 has none)
+         and speaks exclusively on the phone when available
+         (screen open, Remote foreground) or only on the
+         projector otherwise. Started on voice use / after an
+         update, never on a cold open; touches no Bluetooth or
+         sensor. -->
     <!-- Package visibility for the system speech services. -->
     <queries>
         <intent>
@@ -33,6 +39,7 @@
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.CAMERA" />
@@ -73,5 +80,9 @@
             android:name=".HidService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+        <service
+            android:name=".VoiceService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
     </application>
 </manifest>
