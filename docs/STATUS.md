@@ -37,6 +37,28 @@ A presença de arquivo, migration, manifest, skill ou variável de ambiente não
 | Auto-evolução e reparo | Serviços, gatekeeper, sandbox, scripts e workflows estão presentes; `homeostase.yml` usa código confiável de `main` e `scripts/jarvis_healer.py` para falhas elegíveis. | `homeostase.yml` não dispara para PR Validation/Task Queue; o endpoint protegido `/v1/github/ci-heal/{run_id}` baixa logs e registra pensamento, mas não produz patch/PR. Não declarar autocorreção automática de PRs ponta a ponta. |
 | Deploy e persistência | Manifestos, migrations e adapters estão presentes. | Só inspeção no ambiente confirma deploy, schema aplicado, RLS/grants, feature flags e saúde. |
 
+## Voz projetor + celular — fatia (a) (2026-12-26)
+
+Frente de voz aprovada pelo Comandante (opção C). Fatia (a)
+implementada e buildada em 26/12/2026, registrada no snapshot
+`mobile/projector/` (sincronizado com a fonte completa do Launcher
+4.74 / Remote 5.3; detalhe e regras em `mobile/projector/README.md`):
+
+| Item | Estado sustentado | Limite |
+|---|---|---|
+| Launcher 4.74 (versionCode 79) | Presente no código + build verde fora do repo (`jarvis-launcher-v4.74.apk`, sha256 `c0e139b8…d74a`, embute Remote 5.3). TTS pt-BR preguiçoso sem duck/audio focus; ações LAN `voice_speak/voice_stop/voice_state` (`message`), `voice_status` (`status`), `voice_command` (`navigate` + escopo do comando); nenhum escopo novo; rate limit fala 12/min e comando 30/min; fala ≤500, comando ≤200 chars. | Não instalado no HY320; motor TTS do aparelho não provado. |
+| Remote 5.3 (versionCode 53) | Presente no código + build verde (`jarvis-remote-v5.3.apk`, sha256 `533861cb…a477`). Botão 🎤 Voz, STT pt-BR por toque com permissão só no toque, parser determinístico PT, ambíguo/não reconhecido responde falando sem executar, power por voz recusado, fallback TTS local. | Não instalado no Redmi 12; STT no aparelho não provado. |
+| Contrato de estados | `idle/listening/thinking/executing/speaking` com transições e TTL, espelhado nos dois apps; testes JVM novos verdes no build (Launcher 43+26+43 checks; Remote 13 existentes + 3 novos) e cobertos no pytest (`tests/projector/`). | Ponta a ponta e regressão de botões após atualização silenciosa pendentes. |
+
+Prova física pendente: a tentativa de instalação de 26/12/2026 não
+alcançou o Termux (conexão fechada pelo outro lado). Passo exato em
+`mobile/projector/README.md` (instalar os dois APKs, ouvir o TTS do
+HY320, falar comandos no Redmi 12 incluindo um ambíguo, conferir
+estados via `voice_status`, regressão de botões). Até lá, voz é
+"implementada e buildada", não "funcionando no aparelho". Próximas
+fatias, não implementadas: wake word local leve, Voice ID
+fail-closed, loop Pilot.
+
 ## Entrypoints
 
 - main.py — bootstrap principal cloud/edge.
