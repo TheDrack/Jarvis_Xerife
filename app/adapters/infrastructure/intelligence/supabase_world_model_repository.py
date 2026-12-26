@@ -33,6 +33,7 @@ composition must use from_server_admin_client().
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime
 from typing import Any
@@ -68,6 +69,21 @@ PROMOTE_RPC = "world_model_promote_projection"
 SNAPSHOTS_TABLE = "world_model_snapshots"
 PROJECTIONS_TABLE = "world_model_projections"
 ACTIVE_TABLE = "world_model_active_projections"
+
+# Record ids are deterministic (UUIDv5 over the scoped idempotency
+# keys), never random: ADR-007 acceptance item 10 requires an integral
+# replay of the ADR-004 evidence to rebuild the same projection with
+# the same IDs after projections/pointers are dropped. Rows written
+# before this derivation keep their stored ids; duplicate replays
+# return the stored row, so nothing already persisted changes.
+_RECORD_ID_NAMESPACE = uuid.UUID("6f1c2a4e-9b3d-4e57-8a1f-2c5d7e9b0a34")
+
+
+def _deterministic_record_id(kind: str, *parts: str) -> str:
+    name = json.dumps(
+        [kind, *parts], ensure_ascii=False, separators=(",", ":")
+    )
+    return str(uuid.uuid5(_RECORD_ID_NAMESPACE, name))
 
 
 class WorldModelPersistenceError(RuntimeError):
@@ -342,7 +358,12 @@ class SupabaseWorldModelRepository(WorldModelRepository):
         decision = command.scope_decision
         scope = decision.scope
         return {
-            "projection_record_id": str(uuid.uuid4()),
+            "projection_record_id": _deterministic_record_id(
+                "projection",
+                scope.scope_class.value,
+                scope.scope_id,
+                projection.idempotency_key,
+            ),
             "snapshot_record_id": command.snapshot_record_id,
             "scope_class": scope.scope_class.value,
             "scope_id": scope.scope_id,
@@ -376,8 +397,18 @@ class SupabaseWorldModelRepository(WorldModelRepository):
         scope = write.scope
         return {
             "lock_timeout_ms": self._lock_timeout_ms,
-            "snapshot_record_id": str(uuid.uuid4()),
-            "projection_record_id": str(uuid.uuid4()),
+            "snapshot_record_id": _deterministic_record_id(
+                "snapshot",
+                scope.scope_class.value,
+                scope.scope_id,
+                write.idempotency_key,
+            ),
+            "projection_record_id": _deterministic_record_id(
+                "projection",
+                scope.scope_class.value,
+                scope.scope_id,
+                write.projection_idempotency_key,
+            ),
             "scope_class": scope.scope_class.value,
             "scope_id": scope.scope_id,
             "idempotency_key": write.idempotency_key,
