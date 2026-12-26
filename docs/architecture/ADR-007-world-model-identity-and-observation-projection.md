@@ -260,3 +260,32 @@ A revisão arquitetural deve confirmar ou alterar explicitamente cada item abaix
 8. Retenção, exclusão e validação de migrations em ambiente descartável/Preview.
 
 **Após a aprovação:** ADR-007 está Accepted. Nenhum worker recebe permissão nova por consequência deste ADR; nenhum escopo é inferido; nenhuma migration ou integração de produção é habilitada sem processo próprio de revisão e rollout. Todo incremento deve manter `scope_id` obrigatório e nunca tratar sua presença como prova de autorização.
+
+## 12. Política de confiança do produtor — aprovada em 2026-12-26
+
+Resolve a decisão 3 da seção 8 para as duas fontes públicas projetadas
+(`usgs_earthquakes`, `nasa_eonet`), sem DDL e sem backfill:
+
+- `source_reliability = 0.95`, método `official-public-feed`, versão `1`
+  — valor de política declarada (feeds oficiais das agências
+  responsáveis), versionado; recalibração futura é nova versão, nunca
+  reescrita silenciosa de perfis armazenados.
+- `observation_confidence` = completude ponderada do registro, método
+  `weighted-record-completeness`, versão `1`: bloco essencial
+  (identidade, título, URL, categoria, instante do evento) pesa 0,50;
+  os opcionais relevantes somam 0,50 (USGS: localização 0,25, magnitude
+  0,20, unidade 0,05 — unidade só conta com magnitude; EONET:
+  localização 0,30, resumo 0,20). Registro completo = 1,0; cada campo
+  opcional ausente reduz exatamente o seu peso.
+- `identity_match_confidence` e `assertion_confidence` permanecem
+  `null` até existirem resolução de identidade e afirmação pontuadas.
+- O perfil é declarado pelo produtor na conversão evento→observação
+  (`app/domain/intelligence/confidence_policy.py`), persiste no JSONB
+  do payload da evidência ADR-004 e é exposto em
+  `WorldModelSnapshotView.confidence`, lido de volta do payload com
+  validação de chave natural e hash semântico. Snapshots legados sem
+  perfil expõem `null` (desconhecido), sem backfill de scores.
+- O perfil integra o conteúdo semântico (hash e `observation_id`
+  content-addressed): replay com a mesma política é duplicata
+  idempotente; mudança de política/completude é novo snapshot, nunca
+  conflito de idempotência contra o perfil anterior.
