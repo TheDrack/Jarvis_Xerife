@@ -503,3 +503,40 @@ def test_malformed_rpc_results_raise_sanitized_error():
         SupabaseWorldModelRepository(
             FakeClient(result={"records": [], "has_more": True})
         ).list_snapshots(write.scope, write.projection.entity_id)
+
+
+def test_record_ids_are_deterministic_for_integral_rebuild():
+    """ADR-007 §5 item 10: same write, same record ids, every time --
+    a rebuild after dropping projections reproduces the same IDs.
+    Different scope or content must not collide."""
+    write = make_write()
+    snapshot_row, projection_row = rpc_rows(write)
+    result = {
+        "status": "inserted",
+        "snapshot_inserted": True,
+        "projection_inserted": True,
+        "snapshot": snapshot_row,
+        "projection": projection_row,
+    }
+    payloads = []
+    for _ in range(2):
+        client = FakeClient(result=result)
+        SupabaseWorldModelRepository(client).persist(write)
+        payloads.append(client.calls[0][1]["p_write"])
+    assert payloads[0]["snapshot_record_id"] == payloads[1]["snapshot_record_id"]
+    assert (
+        payloads[0]["projection_record_id"]
+        == payloads[1]["projection_record_id"]
+    )
+    assert payloads[0]["snapshot_record_id"] != payloads[0]["projection_record_id"]
+
+    other_scope = FakeClient(result=result)
+    SupabaseWorldModelRepository(other_scope).persist(
+        make_write(scope_id="user_opaque_02")
+    )
+    other_payload = other_scope.calls[0][1]["p_write"]
+    assert other_payload["snapshot_record_id"] != payloads[0]["snapshot_record_id"]
+    assert (
+        other_payload["projection_record_id"]
+        != payloads[0]["projection_record_id"]
+    )
