@@ -195,13 +195,42 @@ Este bloco é consumido por `RoadmapMissionSelector`. Um critério só pode ser 
     },
     {
       "criterion_id": "C1-WORLD-MODEL",
-      "state": "pending",
+      "state": "verified",
       "evidence": {
-        "commit_url": null,
-        "check_urls": [],
-        "implementation_paths": [],
-        "consumer_paths": [],
-        "test_paths": []
+        "commit_url": "https://github.com/TheDrack/Jarvis_Xerife/commit/a67ad4ce950cbd3c08cb8479f0441bf8c53356de",
+        "check_urls": [
+          "https://github.com/TheDrack/Jarvis_Xerife/actions/runs/51965849557",
+          "https://github.com/TheDrack/Jarvis_Xerife/actions/runs/51965849552",
+          "https://github.com/TheDrack/Jarvis_Xerife/actions/runs/51972727707",
+          "https://github.com/TheDrack/Jarvis_Xerife/actions/runs/51972727676",
+          "https://github.com/TheDrack/Jarvis_Xerife/actions/runs/51969725636",
+          "https://github.com/TheDrack/Jarvis_Xerife/actions/runs/51969725610",
+          "https://github.com/TheDrack/Jarvis_Xerife/actions/runs/51977343733",
+          "https://github.com/TheDrack/Jarvis_Xerife/actions/runs/51977343660"
+        ],
+        "implementation_paths": [
+          "app/domain/intelligence/contracts.py",
+          "app/domain/intelligence/confidence_policy.py",
+          "app/domain/intelligence/event_observations.py",
+          "app/domain/intelligence/world_model_repository.py",
+          "app/adapters/infrastructure/intelligence/supabase_world_model_repository.py",
+          "app/application/services/world_model_ingestion.py",
+          "app/application/services/intelligence_recurring_worker.py"
+        ],
+        "consumer_paths": [
+          "app/application/services/world_model_query.py",
+          "app/application/services/world_model_ingestion.py"
+        ],
+        "test_paths": [
+          "tests/domain/test_c1_confidence_evidence_contract.py",
+          "tests/domain/test_c1_confidence_producer_policy.py",
+          "tests/application/test_world_model_query.py",
+          "tests/application/test_world_model_ingestion.py",
+          "tests/adapters/infrastructure/intelligence/test_world_model_persist_e2e_postgres.py",
+          "tests/adapters/infrastructure/intelligence/test_supabase_world_model_repository.py",
+          "tests/application/test_intelligence_recurring_worker.py",
+          "tests/adapters/infrastructure/graph/test_graph_store.py"
+        ]
       }
     }
   ]
