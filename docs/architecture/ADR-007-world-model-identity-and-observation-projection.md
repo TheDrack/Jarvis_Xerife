@@ -322,3 +322,51 @@ Decisões registradas neste fechamento:
   (`source_reliability = 0.95`, método `official-public-feed`, versão `1`;
   `observation_confidence` por completude ponderada; identidade e asserção
   `null`).
+
+## 14. Próximo critério WM-FACT-LINKS-01 — desenho aprovado em 2026-12-26
+
+O responsável pelo projeto aprovou em 2026-12-26 o desenho do critério
+`WM-FACT-LINKS-01` (subcritério de fechamento da Fase 1, sem renumerar
+C2–C8): dado o fluxo contínuo de notícias de áreas diferentes que o
+Jarvis desktop já traz, registrar afirmações tipadas e mudanças de
+estado, propor ligações entre fatos com método declarado, julgar cada
+ligação contra evidência contrária e cobertura, e responder o que está
+ligado, o que está desligado e o que não dá para saber — sempre com
+proveniência e confiança por dimensão. Ligação sem evidência auditável
+não existe; desconexão é resultado registrado, não ausência de registro.
+
+Correção do responsável registrada no desenho: **as fontes não são
+fixas**. Não há lista fechada de fontes aprovada uma a uma nem ordem de
+saída de quarentena; o desktop já traz notícias continuamente e o que
+falta é a inteligência para ligar inúmeras notícias. Fonte nova se
+registra dinamicamente e conquista confiança pelo próprio histórico.
+
+Decisões aprovadas (A2 + B1 + C1):
+
+- **A2 — LLM extrai e propõe, determinístico julga.** O LLM pode extrair
+  afirmações do texto e propor ligações candidatas citando evidência
+  existente; nunca atribui força, nunca promove status, nunca escreve
+  assertion de fato. Sem citação válida, a proposta é descartada e o
+  descarte fica registrado. Causalidade fica fora do critério: a
+  relação mais forte é `affects_candidate`.
+- **B1 — fonte desconhecida nasce com `source_reliability = 0,20`**
+  (método `source-class-default`, versão `1`) em quarentena de
+  confiança: entra como evidência, mas não sustenta ligação `supported`,
+  não corrobora ninguém e não vira estado atual vigente; sai por
+  histórico limpo. Defaults por classe: oficial 0,90, mídia
+  estabelecida 0,60, agregador 0,50, social 0,30, desconhecida 0,20,
+  com teto por classe para reputação aprendida. Quarentena é estado de
+  confiança, não porta de entrada; escopo e autorização de leitura
+  continuam fail-closed.
+- **C1 — desenho das tabelas aprovado, migration só após prova em
+  descartável.** Persistência (`world_assertions`,
+  `world_change_events`, `world_relations`, `world_link_evaluations`,
+  fontes dinâmicas) é fatia própria com DDL como gate do responsável.
+
+Fatias menor-primeiro: (1) contratos de domínio + projetor puro
+determinístico, sem DDL; (2) ingestão do fluxo existente do desktop →
+observação → extração determinística → assertion, com deduplicação e
+mesma origem; (3) persistência com prova em descartável; (4) clusters +
+julgador determinístico e desconexão com cobertura; (5) reputação de
+fonte aprendida; (6) extração/proposta por LLM atrás de flag; (7)
+consulta de ligações na ferramenta dos agentes.
