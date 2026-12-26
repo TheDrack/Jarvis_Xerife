@@ -6,25 +6,23 @@ import android.os.Bundle;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
-import android.speech.tts.TextToSpeech;
-import android.speech.tts.UtteranceProgressListener;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
 /**
- * v5.3 phone-side voice I/O: system SpeechRecognizer (pt-BR,
- * partial results) and local TextToSpeech fallback (pt-BR).
+ * v5.3 phone-side voice input: system SpeechRecognizer (pt-BR,
+ * partial results). Speech output moved to VoiceService in v5.4
+ * (exclusive phone|projector routing); this class only listens.
  *
- * Everything is lazy: constructing this object touches neither
- * microphone nor TTS engine, and MainActivity only constructs it
- * on the first mic tap, so opening the Remote never touches
+ * Everything is lazy: constructing this object touches no
+ * microphone, and MainActivity only constructs it on the first
+ * mic tap, so opening the Remote never touches
  * mic/Bluetooth/sensor for voice. The caller owns permission
  * (RECORD_AUDIO) and the VoiceState machine; this class only
  * reports events. All callbacks arrive on the main thread
- * (SpeechRecognizer requirement; TTS progress is re-posted by
- * the caller through its handler when needed).
+ * (SpeechRecognizer requirement).
  */
 final class VoiceInput {
     interface Listener {
@@ -32,19 +30,12 @@ final class VoiceInput {
         void onFinal(List<String> alternatives);
         /** Clear pt-BR message; state returns to idle. */
         void onListenError(String message);
-        void onSpeechDone();
-        void onSpeechError(String message);
     }
 
     private final Context context;
     private final Listener listener;
     private SpeechRecognizer recognizer;
     private boolean listening;
-    private TextToSpeech tts;
-    private boolean ttsReady;
-    private boolean ttsFailed;
-    private String pendingSpeech;
-    private int utteranceSeq;
 
     VoiceInput(Context context, Listener listener) {
         this.context = context;
@@ -158,117 +149,11 @@ final class VoiceInput {
         return out;
     }
 
-    // ------------------------------------------ local TTS fallback
-
-    /**
-     * Speak on the phone. The engine is created on first use and
-     * the utterance queues until init finishes; init/language
-     * failure reports onSpeechError instead of staying silent.
-     */
-    void speakLocal(final String text) {
-        if (text == null || text.trim().isEmpty()) {
-            listener.onSpeechDone();
-            return;
-        }
-        try {
-            if (tts == null) {
-                pendingSpeech = text;
-                tts = new TextToSpeech(context,
-                        new TextToSpeech.OnInitListener() {
-                    @Override public void onInit(int status) {
-                        if (status != TextToSpeech.SUCCESS) {
-                            ttsFailed = true;
-                            pendingSpeech = null;
-                            listener.onSpeechError(
-                                    "A voz do celular n\u00e3o "
-                                    + "est\u00e1 dispon\u00edvel.");
-                            return;
-                        }
-                        int lang = tts.setLanguage(
-                                new Locale("pt", "BR"));
-                        if (lang == TextToSpeech.LANG_MISSING_DATA
-                                || lang
-                                        == TextToSpeech.LANG_NOT_SUPPORTED) {
-                            ttsFailed = true;
-                            pendingSpeech = null;
-                            listener.onSpeechError(
-                                    "A voz em portugu\u00eas do "
-                                    + "celular n\u00e3o est\u00e1 "
-                                    + "instalada.");
-                            return;
-                        }
-                        ttsReady = true;
-                        tts.setOnUtteranceProgressListener(
-                                utteranceListener);
-                        String pending = pendingSpeech;
-                        pendingSpeech = null;
-                        if (pending != null) speakNow(pending);
-                    }
-                });
-                return;
-            }
-            if (ttsFailed) {
-                listener.onSpeechError(
-                        "A voz do celular n\u00e3o est\u00e1 "
-                        + "dispon\u00edvel.");
-                return;
-            }
-            if (!ttsReady) {
-                pendingSpeech = text;
-                return;
-            }
-            speakNow(text);
-        } catch (Throwable t) {
-            listener.onSpeechError(
-                    "A voz do celular n\u00e3o est\u00e1 "
-                    + "dispon\u00edvel.");
-        }
-    }
-
-    private void speakNow(String text) {
-        String id = "jarvis-voice-" + (++utteranceSeq);
-        int result = tts.speak(text, TextToSpeech.QUEUE_FLUSH,
-                null, id);
-        if (result == TextToSpeech.ERROR) {
-            listener.onSpeechError(
-                    "A voz do celular n\u00e3o conseguiu falar.");
-        }
-    }
-
-    private final UtteranceProgressListener utteranceListener =
-            new UtteranceProgressListener() {
-        @Override public void onStart(String utteranceId) {}
-        @Override public void onDone(String utteranceId) {
-            listener.onSpeechDone();
-        }
-        @Override public void onError(String utteranceId) {
-            listener.onSpeechError(
-                    "A voz do celular parou de falar.");
-        }
-        @Override public void onStop(String utteranceId,
-                                     boolean interrupted) {
-            listener.onSpeechDone();
-        }
-    };
-
-    void stopSpeaking() {
-        pendingSpeech = null;
-        try {
-            if (tts != null) tts.stop();
-        } catch (Throwable ignored) {}
-    }
-
     void shutdown() {
         cancelListening();
         try {
             if (recognizer != null) recognizer.destroy();
         } catch (Throwable ignored) {}
         recognizer = null;
-        stopSpeaking();
-        try {
-            if (tts != null) tts.shutdown();
-        } catch (Throwable ignored) {}
-        tts = null;
-        ttsReady = false;
     }
 }

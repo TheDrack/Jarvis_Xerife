@@ -15,8 +15,12 @@ import java.util.List;
  *         "command":"back","heard_text":"voltar",
  *         "reply_text":"Voltando.","spoken_reply":true,
  *         "agent_state":"speaking"}
- *   {"action":"voice_speak","text":"<to speak>","source":"remote"}
- *     -> {"ok":true,"status":"speaking","agent_state":"speaking"}
+ * v5.4: the HY320 has no TTS, so spoken_reply=true means the
+ * projector queued reply_text on /voice/queue for the Remote to
+ * synthesize and speak on its exclusive phone|projector route
+ * (see VoiceSpeech); spoken_reply=false means the Remote speaks
+ * reply_text itself through the same route. There is no
+ * voice_speak action anymore.
  *   {"action":"voice_state","state":"listening","ttl_ms":20000}
  *     marks listening/thinking on the projector (speaking is
  *     TTS-owned there and rejected as a manual mark).
@@ -46,9 +50,10 @@ final class VoiceActions {
     }
 
     /**
-     * speak_reply asks the projector to speak its reply_text
-     * itself; the reply's spoken_reply flag says whether it did,
-     * so the Remote never speaks over it or stays silent.
+     * speak_reply asks the projector to queue its reply_text
+     * for Remote synthesis; the reply's spoken_reply flag says
+     * whether it queued it, so the Remote never speaks the same
+     * reply twice or stays silent.
      * playlist_url rides along for musicas boas: the playlist
      * link lives in the Remote shortcut, not on the projector.
      */
@@ -64,12 +69,6 @@ final class VoiceActions {
                     .append(jsonString(playlistUrl.trim()));
         }
         return sb.append('}').toString();
-    }
-
-    static String voiceSpeakPayload(String text) {
-        return "{\"action\":\"voice_speak\",\"text\":"
-                + jsonString(text == null ? "" : text)
-                + ",\"source\":" + jsonString(SOURCE) + "}";
     }
 
     static String voiceStopPayload() {
@@ -89,7 +88,7 @@ final class VoiceActions {
      * Pre-existing LAN action equivalent to a parsed command, or
      * null when there is none (mute/unmute, open-app without a
      * known package, musicas boas without a configured playlist,
-     * speak/repeat which use voice_speak). appPackage/playlistUrl
+     * speak/repeat, spoken by VoiceService). appPackage/playlistUrl
      * come from the Remote's own shortcut state.
      */
     static String existingActionPayload(

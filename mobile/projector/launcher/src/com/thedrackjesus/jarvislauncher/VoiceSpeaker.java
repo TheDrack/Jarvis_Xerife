@@ -1,492 +1,551 @@
 package com.thedrackjesus.jarvislauncher;
 
 import android.content.Context;
-import android.content.Intent;
-import android.content.pm.PackageManager;
-import android.content.pm.ResolveInfo;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
 import android.media.AudioManager;
-import android.os.Bundle;
-import android.os.Handler;
-import android.os.HandlerThread;
-import android.speech.tts.TextToSpeech;
-import android.speech.tts.UtteranceProgressListener;
+import android.media.AudioTrack;
 
 import org.json.JSONObject;
 
-import java.util.ArrayDeque;
-import java.util.Deque;
-import java.util.List;
-import java.util.Locale;
-
 /**
- * Fala do Jarvis no projetor: TextToSpeech do sistema, pt-BR com
- * fallback de locale, inicializacao preguicosa (so na primeira
- * fala), fila propria com utteranceId e callbacks alimentando a
- * AgentStateMachine compartilhada.
+ * Fala do Jarvis (v4.75): o HY320 nao tem motor TTS, entao quem
+ * sintetiza e o Remote no celular e o projetor reproduz o WAV.
+ * Decisao do Comandante (26/12/2026, corrigida no mesmo dia):
+ * roteamento EXCLUSIVO, um aparelho por vez. Celular disponivel
+ * p/ falar (tela aberta) = so ele fala; tela fechada, o projetor
+ * reproduz o audio sintetizado. Nunca os dois ao mesmo tempo.
  *
- * Decisoes de seguranca/convivencia:
- * - STREAM_MUSIC no volume atual do usuario: nunca altera volume,
- *   nunca pede audio focus, nunca faz duck. Duck brigaria com o
- *   pula-anuncios do AdSkipper (que abaixa/restaura o mesmo stream)
- *   e restauracao garantida nao existe se o processo morrer.
- * - Motor ausente/falhando vira estado de erro explicito
- *   (init_state=error, last_error) + log, sem crash e sem travar
- *   botao nenhum: tudo roda numa HandlerThread propria e nenhuma
- *   chamada bloqueia a thread do LanServer.
- * - Log guarda so tamanho/fonte/ids, nunca o texto falado.
- * - Watchdog por utterance: se o callback de fim nunca chegar
- *   (motor travado), o estado volta a idle sozinho.
+ * Fluxo: voice_speak enfileira texto (SynthQueue) declarando a
+ * rota planejada pela presenca do Remote; o Remote busca em
+ * GET /voice/queue e sintetiza; na rota phone toca so no celular,
+ * na rota projector posta o WAV em POST /voice/audio e
+ * aqui o AudioTrack toca no STREAM_MUSIC, no volume atual, sem
+ * duck e sem pedir audio focus (nunca pausa o video; duck
+ * brigaria com o pula-anuncios do AdSkipper). Sem presenca fresca
+ * do Remote, voice_speak devolve erro honesto (no_remote /
+ * tts_unavailable) em vez de fingir que falou.
+ *
+ * speaking (AgentStateMachine) cobre a saida ativa, seja qual for:
+ * AudioTrack tocando (rota projector) ou utterance entregue ao
+ * Remote na rota phone aguardando /voice/done. voice_stop limpa
+ * as filas, para o projetor e incrementa stop_seq: e o sinal p/
+ * o Remote parar a fala no celular (ele observa stop_seq nas
+ * respostas de presenca/fila/status). Log guarda so
+ * ids/tamanhos/rota, nunca o texto falado.
  */
 final class VoiceSpeaker {
     private VoiceSpeaker() {}
-
-    /** Cooldown antes de tentar reinicializar apos falha do motor. */
-    private static final long INIT_RETRY_COOLDOWN_MS = 30000L;
-    /** Estimativa generosa de duracao por caractere p/ o watchdog. */
-    private static final long WATCHDOG_MS_PER_CHAR = 120L;
-    private static final long WATCHDOG_BASE_MS = 15000L;
-    private static final long WATCHDOG_MAX_MS = 150000L;
 
     static final AgentStateMachine STATES =
             new AgentStateMachine(System.currentTimeMillis());
 
     private static final Object LOCK = new Object();
-    private static HandlerThread thread;
-    private static Handler handler;
-    private static TextToSpeech tts;
+    private static final VoiceRoute.SynthQueue SYNTH =
+            new VoiceRoute.SynthQueue();
+    private static final VoiceRoute.AudioQueue AUDIO =
+            new VoiceRoute.AudioQueue();
+    /** Sufixo por boot: seq nao colide com dedup do Remote pos-restart. */
+    private static final String BOOT_TAG =
+            Long.toString(System.currentTimeMillis() / 1000L, 36);
+    private static long utteranceSeq;
+    private static volatile VoiceRoute.Presence presence;
+    private static volatile String lastAudioError = "";
+    private static volatile long lastPlayedAtMs;
+    private static volatile String lastPlayedId = "";
+    /** Utterance na rota phone entregue ao Remote, sem done ainda. */
+    private static volatile String remoteSpeakingId = "";
+    /** Incrementa a cada stop/interrupt: sinal p/ o Remote calar. */
+    private static volatile long stopSeq;
+
+    // Reproducao: uma thread so, espera/notifica em LOCK.
+    private static Thread playThread;
+    private static AudioTrack currentTrack;
+    private static long playGeneration; // stop/interrupt invalida o atual
     private static Context appContext;
-
-    // init_state: not_initialized | initializing | ready | error
-    private static volatile String initState = "not_initialized";
-    private static volatile String lastError = "";
-    private static volatile String engine = "";
-    private static volatile String localeTag = "";
-    private static volatile long lastInitFailMs;
-    private static volatile String currentUtteranceId = "";
-    private static volatile long utteranceSeq;
-
-    private static final class Pending {
-        final String id;
-        final String text;
-        final String source;
-
-        Pending(String id, String text, String source) {
-            this.id = id;
-            this.text = text;
-            this.source = source;
-        }
-    }
-
-    private static final Deque<Pending> QUEUE = new ArrayDeque<Pending>();
 
     static final class SpeakResult {
         final boolean ok;
         final String utteranceId;
-        final String status;   // speaking|queued|queued_pending_init|error
+        final String status;   // queued|error
         final String error;    // null se ok
+        final String route;    // phone|projector|none (planejada)
         final int queueDepth;
 
         SpeakResult(boolean ok, String utteranceId, String status,
-                    String error, int queueDepth) {
+                    String error, String route, int queueDepth) {
             this.ok = ok;
             this.utteranceId = utteranceId;
             this.status = status;
+            this.error = error;
+            this.route = route;
+            this.queueDepth = queueDepth;
+        }
+    }
+
+    static final class AudioResult {
+        final boolean ok;
+        final boolean queued;
+        final boolean duplicate;
+        final String error;    // null se ok
+        final int queueDepth;
+
+        AudioResult(boolean ok, boolean queued, boolean duplicate,
+                    String error, int queueDepth) {
+            this.ok = ok;
+            this.queued = queued;
+            this.duplicate = duplicate;
             this.error = error;
             this.queueDepth = queueDepth;
         }
     }
 
     /**
-     * Enfileira uma fala ja validada pelo VoiceGuard. Nao bloqueia:
-     * se o motor ainda esta inicializando, a fala espera na fila e
-     * sai quando ele ficar pronto (ou cai com log se ele falhar).
-     * interrupt=true para a fala atual e limpa a fila antes.
+     * Enfileira uma fala ja validada pelo VoiceGuard p/ o Remote
+     * sintetizar. Nao bloqueia e nao finge: sem Remote presente
+     * (ou sem TTS pronto nele) devolve erro honesto na hora.
+     * interrupt=true para a reproducao e limpa as filas antes.
      */
     static SpeakResult speak(Context ctx, String cleanText, String source,
                              boolean interrupt) {
         final Context app = ctx.getApplicationContext();
+        long now = System.currentTimeMillis();
+        VoiceRoute.Presence p = presence;
+        String route = VoiceRoute.planRoute(p, now);
+        if (route == null) {
+            String error = VoiceRoute.routeError(p, now);
+            SYNTH.noteError(error);
+            SYNTH.noteRoute(VoiceRoute.ROUTE_NONE);
+            State.log(app, "voice_speak rejected error=" + error
+                    + " len=" + cleanText.length() + " source=" + source);
+            return new SpeakResult(false, "", "error", error,
+                    VoiceRoute.ROUTE_NONE, queueDepth());
+        }
         synchronized (LOCK) {
-            if ("error".equals(initState)
-                    && System.currentTimeMillis() - lastInitFailMs
-                            < INIT_RETRY_COOLDOWN_MS) {
-                return new SpeakResult(false, "", "error",
-                        "tts_unavailable", QUEUE.size());
-            }
             if (interrupt) {
-                QUEUE.clear();
-                stopCurrentLocked(app, "interrupt");
+                clearAllLocked(app, "interrupt");
             }
-            int depth = QUEUE.size()
-                    + (currentUtteranceId.isEmpty() ? 0 : 1);
-            if (depth >= VoiceGuard.MAX_SPEAK_QUEUE) {
+            if (SYNTH.depth() >= VoiceGuard.MAX_SPEAK_QUEUE) {
                 return new SpeakResult(false, "", "error",
-                        "speak_queue_full", depth);
+                        "speak_queue_full", route, queueDepth());
             }
-            String id = "jarvis-voice-" + (++utteranceSeq);
-            QUEUE.addLast(new Pending(id, cleanText, source));
+            String id = "jarvis-voice-" + BOOT_TAG + "-"
+                    + (++utteranceSeq);
+            boolean added = SYNTH.enqueue(new VoiceRoute.SynthQueue.Entry(
+                    id, cleanText, route, source, now),
+                    VoiceGuard.MAX_SPEAK_QUEUE);
+            if (!added) { // corrida improvavel; nao finge sucesso
+                return new SpeakResult(false, "", "error",
+                        "speak_queue_full", route, queueDepth());
+            }
+            SYNTH.noteRoute(route);
             State.log(app, "voice_speak queued id=" + id
                     + " len=" + cleanText.length() + " source=" + source
-                    + " interrupt=" + interrupt);
-            ensureInitLocked(app);
-            if ("ready".equals(initState)) {
-                pumpLocked(app);
-                boolean now = id.equals(currentUtteranceId);
-                return new SpeakResult(true, id,
-                        now ? "speaking" : "queued", null, QUEUE.size());
-            }
-            return new SpeakResult(true, id, "queued_pending_init",
-                    null, QUEUE.size());
+                    + " route=" + route + " interrupt=" + interrupt);
+            return new SpeakResult(true, id, "queued", null, route,
+                    queueDepth());
         }
     }
 
-    /** Para a fala atual e limpa a fila. Idempotente. */
+    /** Para a reproducao atual e limpa as duas filas. Idempotente. */
     static void stop(Context ctx) {
         synchronized (LOCK) {
-            QUEUE.clear();
-            stopCurrentLocked(ctx.getApplicationContext(), "stop");
+            clearAllLocked(ctx.getApplicationContext(), "stop");
         }
     }
 
+    /** Sob LOCK: limpa filas, derruba o track e volta a idle. */
+    private static void clearAllLocked(Context app, String why) {
+        int synthDropped = SYNTH.clear();
+        int audioDropped = AUDIO.clearAll();
+        remoteSpeakingId = "";
+        stopSeq++;
+        playGeneration++;
+        AudioTrack track = currentTrack;
+        currentTrack = null;
+        if (track != null) {
+            // pause+flush destrava o write bloqueante da thread de
+            // reproducao; ela ve a geracao nova e sai sem tocar.
+            try { track.pause(); } catch (Exception ignored) {}
+            try { track.flush(); } catch (Exception ignored) {}
+            try { track.stop(); } catch (Exception ignored) {}
+            try { track.release(); } catch (Exception ignored) {}
+        }
+        if (STATES.current(System.currentTimeMillis())
+                == AgentState.SPEAKING) {
+            STATES.forceIdle("voice_" + why, System.currentTimeMillis());
+        }
+        if (synthDropped + audioDropped > 0 || track != null) {
+            State.log(app, "voice stopped why=" + why
+                    + " synth_dropped=" + synthDropped
+                    + " audio_dropped=" + audioDropped);
+        }
+        LOCK.notifyAll();
+    }
+
+    /** Saida ativa falando: projetor tocando ou celular na rota phone. */
     static boolean isSpeaking() {
-        return !currentUtteranceId.isEmpty();
+        return AUDIO.isPlaying() || !remoteSpeakingId.isEmpty();
     }
 
+    static long stopSeq() {
+        return stopSeq;
+    }
+
+    /** Utterances em voo: esperando sintese + audio na fila/tocando. */
     static int queueDepth() {
-        synchronized (LOCK) {
-            return QUEUE.size() + (currentUtteranceId.isEmpty() ? 0 : 1);
+        return SYNTH.depth() + AUDIO.depth();
+    }
+
+    // ---- presenca / fila de sintese / done (rotas /voice/*) ----
+
+    static VoiceRoute.Presence updatePresence(Context ctx,
+            boolean screenOn, boolean foreground, boolean ttsReady,
+            String remoteVersion) {
+        VoiceRoute.Presence p = new VoiceRoute.Presence(screenOn,
+                foreground, ttsReady,
+                VoiceRoute.sanitizeVersion(remoteVersion),
+                System.currentTimeMillis());
+        boolean wasFresh = presence != null
+                && presence.fresh(p.atMs);
+        presence = p;
+        if (!wasFresh) {
+            State.log(ctx.getApplicationContext(),
+                    "voice_presence remote screen_on=" + screenOn
+                            + " foreground=" + foreground
+                            + " tts_ready=" + ttsReady
+                            + " version=" + p.remoteVersion);
         }
+        return p;
+    }
+
+    static VoiceRoute.Presence presence() {
+        return presence;
+    }
+
+    /** Proxima utterance p/ o Remote sintetizar; null = fila vazia. */
+    static VoiceRoute.SynthQueue.Entry pollSynthQueue() {
+        VoiceRoute.SynthQueue.Entry entry =
+                SYNTH.poll(System.currentTimeMillis());
+        reconcileRemoteSpeaking();
+        if (entry != null
+                && VoiceRoute.ROUTE_PHONE.equals(entry.routeHint)) {
+            // Rota phone: quem fala e o celular; speaking reflete a
+            // saida ativa ate o /voice/done (ou expiracao/stop).
+            remoteSpeakingId = entry.id;
+            enterSpeaking("voice_remote_start");
+        }
+        return entry;
     }
 
     /**
-     * Status para a API LAN. Nao inicializa o motor (preguicoso):
-     * antes da primeira fala, "available" vem da presenca de um
-     * servico TTS no aparelho e engine/locale vem vazios.
+     * Se a utterance phone expirou sem done, speaking nao pode
+     * ficar travado: reconcilia com a fila de sintese.
      */
-    static JSONObject statusJson(Context ctx) throws Exception {
+    private static void reconcileRemoteSpeaking() {
+        String id = remoteSpeakingId;
+        if (id.isEmpty() || SYNTH.contains(id)) return;
+        remoteSpeakingId = "";
+        if (!AUDIO.isPlaying() && STATES.current(
+                System.currentTimeMillis()) == AgentState.SPEAKING) {
+            STATES.transition(AgentState.IDLE, "voice_remote_expired");
+        }
+    }
+
+    /** Confirmacao do Remote; true se o id era conhecido. */
+    static boolean synthDone(Context ctx, String utteranceId,
+                             String route, boolean ok, String error) {
+        boolean known = SYNTH.done(utteranceId, route, ok, error);
+        if (utteranceId.equals(remoteSpeakingId)) {
+            remoteSpeakingId = "";
+            if (!AUDIO.isPlaying() && AUDIO.queuedCount() == 0
+                    && STATES.current(System.currentTimeMillis())
+                            == AgentState.SPEAKING) {
+                STATES.transition(AgentState.IDLE, "voice_remote_done");
+            }
+        }
+        State.log(ctx.getApplicationContext(), "voice_done id="
+                + utteranceId + " route=" + route + " ok=" + ok
+                + " known=" + known
+                + (ok ? "" : " error=" + VoiceRoute.sanitizeErrorLabel(
+                        error, "remote_synth_error")));
+        return known;
+    }
+
+    /**
+     * WAV sintetizado pelo Remote p/ tocar no projetor. Parse e
+     * limites ja validados pelo chamador (LanServer); aqui entra
+     * na fila unica com dedup por utteranceId e delay da chegada.
+     */
+    static AudioResult enqueueAudio(Context ctx, String utteranceId,
+            byte[] wavBytes, VoiceRoute.Wav wav, int delayMs,
+            String route) {
+        final Context app = ctx.getApplicationContext();
+        long now = System.currentTimeMillis();
+        VoiceRoute.AudioQueue.Enqueue result;
+        synchronized (LOCK) {
+            appContext = app;
+            result = AUDIO.enqueue(new VoiceRoute.AudioQueue.Item(
+                    utteranceId, wavBytes, wav, delayMs, route, now),
+                    VoiceGuard.MAX_SPEAK_QUEUE);
+            if (result == VoiceRoute.AudioQueue.Enqueue.QUEUED) {
+                ensurePlayThreadLocked();
+                LOCK.notifyAll();
+            }
+        }
+        State.log(app, "voice_audio id=" + utteranceId
+                + " bytes=" + wavBytes.length
+                + " rate=" + wav.sampleRate
+                + " duration_ms=" + wav.durationMs
+                + " delay_ms=" + delayMs + " route=" + route
+                + " result=" + result.name().toLowerCase(
+                        java.util.Locale.ROOT));
+        if (result == VoiceRoute.AudioQueue.Enqueue.FULL) {
+            return new AudioResult(false, false, false,
+                    "audio_queue_full", queueDepth());
+        }
+        boolean duplicate =
+                result == VoiceRoute.AudioQueue.Enqueue.DUPLICATE;
+        return new AudioResult(true, !duplicate, duplicate, null,
+                queueDepth());
+    }
+
+    // ---- status ----
+
+    static JSONObject presenceJson(long nowMs) throws Exception {
         JSONObject o = new JSONObject();
-        boolean ready = "ready".equals(initState);
-        o.put("available", ready || enginePresent(ctx));
-        o.put("initialized", !"not_initialized".equals(initState));
-        o.put("ready", ready);
-        o.put("init_state", initState);
-        o.put("engine", engine);
-        o.put("locale", localeTag);
-        o.put("speaking", isSpeaking());
-        o.put("queue_depth", queueDepth());
-        o.put("current_utterance_id", currentUtteranceId);
-        o.put("last_error", lastError);
-        o.put("stream", "music");
-        o.put("duck", false);
+        VoiceRoute.Presence p = presence;
+        o.put("present", p != null);
+        o.put("fresh", p != null && p.fresh(nowMs));
+        o.put("age_ms", p == null ? -1L : p.ageMs(nowMs));
+        o.put("screen_on", p != null && p.screenOn);
+        o.put("foreground", p != null && p.foreground);
+        o.put("tts_ready", p != null && p.ttsReady);
+        o.put("remote_version", p == null ? "" : p.remoteVersion);
+        String planned = VoiceRoute.planRoute(p, nowMs);
+        o.put("route_if_speak_now",
+                planned == null ? VoiceRoute.ROUTE_NONE : planned);
         return o;
     }
 
-    private static volatile boolean enginePresentCache;
-    private static volatile long enginePresentCacheMs;
-
-    /** Ha algum motor TTS instalado? (sem inicializar nada; cache 60s
-     *  porque o /status lite e o health check e nao pode pesar) */
-    private static boolean enginePresent(Context ctx) {
+    /**
+     * Status de voz p/ a API LAN. Sem TTS local: "available" e o
+     * Remote presente com TTS pronto (quem sintetiza e ele).
+     */
+    static JSONObject statusJson(Context ctx) throws Exception {
         long now = System.currentTimeMillis();
-        if (now - enginePresentCacheMs < 60000L
-                && enginePresentCacheMs > 0) {
-            return enginePresentCache;
-        }
-        boolean present = queryEnginePresent(ctx);
-        enginePresentCache = present;
-        enginePresentCacheMs = now;
-        return present;
+        SYNTH.sweep(now); // expiracao tambem fora do poll
+        reconcileRemoteSpeaking();
+        VoiceRoute.Presence p = presence;
+        String planned = VoiceRoute.planRoute(p, now);
+        JSONObject o = new JSONObject();
+        o.put("available", planned != null);
+        o.put("synthesizer", "remote");
+        o.put("local_tts", false);
+        o.put("route_if_speak_now",
+                planned == null ? VoiceRoute.ROUTE_NONE : planned);
+        o.put("last_route", SYNTH.lastRoute());
+        o.put("speaking", isSpeaking());
+        o.put("speaking_route", AUDIO.isPlaying()
+                ? VoiceRoute.ROUTE_PROJECTOR
+                : (!remoteSpeakingId.isEmpty()
+                        ? VoiceRoute.ROUTE_PHONE
+                        : VoiceRoute.ROUTE_NONE));
+        o.put("stop_seq", stopSeq);
+        o.put("playing_utterance_id", AUDIO.playingId());
+        o.put("remote_speaking_utterance_id", remoteSpeakingId);
+        o.put("queue_depth", queueDepth());
+        o.put("synth_pending", SYNTH.pendingCount());
+        o.put("synth_delivered", SYNTH.deliveredCount());
+        o.put("audio_queued", AUDIO.queuedCount());
+        o.put("synth_done_count", SYNTH.doneCount());
+        o.put("synth_expired_count", SYNTH.expiredCount());
+        o.put("last_played_utterance_id", lastPlayedId);
+        o.put("last_played_at_ms", lastPlayedAtMs);
+        String error = SYNTH.lastError();
+        o.put("last_error", error.isEmpty() ? lastAudioError : error);
+        o.put("presence", presenceJson(now));
+        o.put("stream", "music");
+        o.put("duck", false);
+        o.put("audio_focus", false);
+        return o;
     }
 
-    private static boolean queryEnginePresent(Context ctx) {
-        try {
-            Intent probe = new Intent(
-                    "android.intent.action.TTS_SERVICE");
-            List<ResolveInfo> found = ctx.getPackageManager()
-                    .queryIntentServices(probe,
-                            PackageManager.MATCH_DEFAULT_ONLY);
-            return found != null && !found.isEmpty();
-        } catch (Exception e) {
-            return false;
-        }
-    }
+    // ---- thread de reproducao ----
 
-    // ---- internos: tudo sob LOCK, TTS so na HandlerThread ----
-
-    private static void ensureThreadLocked() {
-        if (handler != null) return;
-        thread = new HandlerThread("jarvis-tts");
-        thread.start();
-        handler = new Handler(thread.getLooper());
-    }
-
-    private static void ensureInitLocked(final Context app) {
-        if ("ready".equals(initState)
-                || "initializing".equals(initState)) {
-            return;
-        }
-        appContext = app;
-        initState = "initializing";
-        ensureThreadLocked();
-        handler.post(new Runnable() {
+    private static void ensurePlayThreadLocked() {
+        if (playThread != null && playThread.isAlive()) return;
+        playThread = new Thread(new Runnable() {
             @Override
             public void run() {
-                try {
-                    TextToSpeech created = new TextToSpeech(app,
-                            new TextToSpeech.OnInitListener() {
-                                @Override
-                                public void onInit(int status) {
-                                    onEngineInit(app, status);
-                                }
-                            });
-                    synchronized (LOCK) {
-                        tts = created;
-                    }
-                } catch (Exception e) {
-                    onEngineInitFailed(app,
-                            "tts_create_" + e.getClass().getSimpleName());
-                }
+                playLoop();
             }
-        });
+        }, "jarvis-voice-play");
+        playThread.setDaemon(true);
+        playThread.start();
     }
 
-    private static void onEngineInit(final Context app, int status) {
-        synchronized (LOCK) {
-            if (status != TextToSpeech.SUCCESS || tts == null) {
-                onEngineInitFailedLocked(app, "tts_init_status_" + status);
-                return;
-            }
-            try {
-                engine = tts.getDefaultEngine() == null
-                        ? "" : tts.getDefaultEngine();
-                localeTag = pickLocaleLocked();
-                tts.setOnUtteranceProgressListener(
-                        new UtteranceProgressListener() {
-                            @Override
-                            public void onStart(String utteranceId) {
-                                onUtteranceStart(app, utteranceId);
-                            }
-
-                            @Override
-                            public void onDone(String utteranceId) {
-                                onUtteranceEnd(app, utteranceId, null);
-                            }
-
-                            @Override
-                            public void onError(String utteranceId) {
-                                onUtteranceEnd(app, utteranceId,
-                                        "tts_utterance_error");
-                            }
-
-                            @Override
-                            public void onError(String utteranceId,
-                                                int errorCode) {
-                                onUtteranceEnd(app, utteranceId,
-                                        "tts_utterance_error_" + errorCode);
-                            }
-
-                            @Override
-                            public void onStop(String utteranceId,
-                                               boolean interrupted) {
-                                onUtteranceEnd(app, utteranceId, null);
-                            }
-                        });
-                initState = "ready";
-                lastError = "";
-                State.log(app, "voice_tts ready engine=" + engine
-                        + " locale=" + localeTag);
-                pumpLocked(app);
-            } catch (Exception e) {
-                onEngineInitFailedLocked(app,
-                        "tts_setup_" + e.getClass().getSimpleName());
-            }
-        }
-    }
-
-    /** pt-BR -> pt -> locale do aparelho -> en-US. */
-    private static String pickLocaleLocked() {
-        Locale[] candidates = {
-                new Locale("pt", "BR"),
-                new Locale("pt"),
-                Locale.getDefault(),
-                Locale.US,
-        };
-        for (Locale candidate : candidates) {
-            if (candidate == null) continue;
-            int result = tts.setLanguage(candidate);
-            if (result == TextToSpeech.LANG_AVAILABLE
-                    || result == TextToSpeech.LANG_COUNTRY_AVAILABLE
-                    || result == TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE) {
-                Locale active = tts.getLanguage();
-                return active == null ? candidate.toLanguageTag()
-                        : active.toLanguageTag();
-            }
-        }
-        // Nenhum locale aceito: fala com o padrao do motor mesmo
-        // assim (melhor que mudo), mas registra o fato.
-        lastError = "tts_locale_fallback_engine_default";
-        Locale active = tts.getLanguage();
-        return active == null ? "" : active.toLanguageTag();
-    }
-
-    private static void onEngineInitFailed(Context app, String error) {
-        synchronized (LOCK) {
-            onEngineInitFailedLocked(app, error);
-        }
-    }
-
-    private static void onEngineInitFailedLocked(Context app,
-                                                 String error) {
-        initState = "error";
-        lastError = error;
-        lastInitFailMs = System.currentTimeMillis();
-        int dropped = QUEUE.size();
-        QUEUE.clear();
-        currentUtteranceId = "";
-        if (tts != null) {
-            try {
-                tts.shutdown();
-            } catch (Exception ignored) {
-            }
-            tts = null;
-        }
-        STATES.forceIdle("tts_error", System.currentTimeMillis());
-        State.log(app, "voice_tts error=" + error
-                + " dropped_queued=" + dropped);
-    }
-
-    /** Despacha a proxima fala da fila se nada esta falando. */
-    private static void pumpLocked(final Context app) {
-        if (!"ready".equals(initState) || tts == null) return;
-        if (!currentUtteranceId.isEmpty()) return;
-        final Pending next = QUEUE.pollFirst();
-        if (next == null) {
-            if (STATES.current(System.currentTimeMillis())
-                    == AgentState.SPEAKING) {
-                STATES.transition(AgentState.IDLE, "tts_queue_empty");
-            }
-            return;
-        }
-        currentUtteranceId = next.id;
-        ensureThreadLocked();
-        handler.post(new Runnable() {
-            @Override
-            public void run() {
-                int result;
-                synchronized (LOCK) {
-                    if (tts == null || !next.id.equals(currentUtteranceId)) {
-                        return; // parado/interrompido antes de sair
-                    }
-                    Bundle params = new Bundle();
-                    params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM,
-                            AudioManager.STREAM_MUSIC);
-                    // Sem KEY_PARAM_VOLUME: volume atual do usuario.
-                    try {
-                        result = tts.speak(next.text,
-                                TextToSpeech.QUEUE_ADD, params, next.id);
-                    } catch (Exception e) {
-                        result = TextToSpeech.ERROR;
-                    }
-                }
-                if (result != TextToSpeech.SUCCESS) {
-                    onUtteranceEnd(app, next.id,
-                            "tts_speak_rejected_" + result);
-                } else {
-                    armWatchdog(app, next);
-                }
-            }
-        });
-    }
-
-    private static void armWatchdog(final Context app,
-                                    final Pending pending) {
-        long timeout = Math.min(WATCHDOG_MAX_MS, WATCHDOG_BASE_MS
-                + pending.text.length() * WATCHDOG_MS_PER_CHAR);
-        ensureThreadLocked();
-        handler.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                synchronized (LOCK) {
-                    if (!pending.id.equals(currentUtteranceId)) return;
-                    State.log(app, "voice_tts watchdog id=" + pending.id);
-                    lastError = "tts_watchdog_timeout";
-                    currentUtteranceId = "";
-                    if (tts != null) {
-                        try {
-                            tts.stop();
-                        } catch (Exception ignored) {
-                        }
-                    }
-                    pumpLocked(app);
-                    if (QUEUE.isEmpty()) {
-                        STATES.forceIdle("tts_watchdog",
-                                System.currentTimeMillis());
-                    }
-                }
-            }
-        }, timeout);
-    }
-
-    private static void onUtteranceStart(Context app, String utteranceId) {
-        synchronized (LOCK) {
-            if (!utteranceId.equals(currentUtteranceId)) return;
-            // speaking e dono do TTS: entra de qualquer estado que
-            // nao seja ele mesmo, forcando via idle se preciso
-            // (ex.: executing -> speaking ja e valido; listening ->
-            // speaking idem; o unico caminho torto e TTL expirado).
-            if (!STATES.transition(AgentState.SPEAKING, "tts_start")) {
-                STATES.forceIdle("tts_start_reset",
-                        System.currentTimeMillis());
-                STATES.transition(AgentState.SPEAKING, "tts_start");
-            }
-            State.log(app, "voice_tts start id=" + utteranceId);
-        }
-    }
-
-    private static void onUtteranceEnd(Context app, String utteranceId,
-                                       String error) {
-        synchronized (LOCK) {
-            if (!utteranceId.equals(currentUtteranceId)) return;
-            currentUtteranceId = "";
-            if (error != null) {
-                lastError = error;
-                State.log(app, "voice_tts utterance_error id="
-                        + utteranceId + " error=" + error);
-            }
-            if (!QUEUE.isEmpty()) {
-                pumpLocked(app); // segue falando, estado fica speaking
-                if (currentUtteranceId.isEmpty()
-                        && STATES.current(System.currentTimeMillis())
+    private static void playLoop() {
+        while (true) {
+            VoiceRoute.AudioQueue.Item item;
+            long generation;
+            synchronized (LOCK) {
+                while (true) {
+                    VoiceRoute.AudioQueue.Item head = AUDIO.peek();
+                    if (head == null) {
+                        if (STATES.current(System.currentTimeMillis())
                                 == AgentState.SPEAKING) {
-                    // Fila nao despachou (motor caiu): nao trava.
-                    STATES.transition(AgentState.IDLE, "tts_queue_stalled");
+                            STATES.transition(AgentState.IDLE,
+                                    "voice_queue_empty");
+                        }
+                        try {
+                            LOCK.wait();
+                        } catch (InterruptedException e) {
+                            return;
+                        }
+                        continue;
+                    }
+                    long waitMs = head.notBeforeMs
+                            - System.currentTimeMillis();
+                    if (waitMs > 0) {
+                        // Silencio do delay nao e speaking.
+                        if (!AUDIO.isPlaying() && STATES.current(
+                                System.currentTimeMillis())
+                                == AgentState.SPEAKING) {
+                            STATES.transition(AgentState.IDLE,
+                                    "voice_delay_wait");
+                        }
+                        try {
+                            LOCK.wait(waitMs);
+                        } catch (InterruptedException e) {
+                            return;
+                        }
+                        continue; // reavalia: stop pode ter limpado
+                    }
+                    item = AUDIO.takeForPlay();
+                    if (item == null) continue;
+                    generation = playGeneration;
+                    break;
                 }
-            } else if (STATES.current(System.currentTimeMillis())
-                    == AgentState.SPEAKING) {
-                STATES.transition(AgentState.IDLE,
-                        error == null ? "tts_done" : "tts_error");
+            }
+            playItem(item, generation);
+            synchronized (LOCK) {
+                AUDIO.finishPlaying(item.id);
+                if (generation == playGeneration) {
+                    lastPlayedId = item.id;
+                    lastPlayedAtMs = System.currentTimeMillis();
+                }
+                LOCK.notifyAll();
             }
         }
     }
 
-    private static void stopCurrentLocked(Context app, String why) {
-        boolean wasSpeaking = !currentUtteranceId.isEmpty();
-        currentUtteranceId = "";
-        if (tts != null && "ready".equals(initState)) {
-            ensureThreadLocked();
-            final TextToSpeech engineRef = tts;
-            handler.post(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        engineRef.stop();
-                    } catch (Exception ignored) {
+    /** Toca um WAV inteiro (ou ate stop/interrupt). Sem focus/duck. */
+    private static void playItem(VoiceRoute.AudioQueue.Item item,
+                                 long generation) {
+        Context app = appContext;
+        AudioTrack track = null;
+        try {
+            int minBuffer = AudioTrack.getMinBufferSize(
+                    item.wav.sampleRate, AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT);
+            if (minBuffer <= 0) {
+                throw new IllegalStateException(
+                        "min_buffer_" + minBuffer);
+            }
+            int bufferSize = Math.max(minBuffer, 32768);
+            AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build();
+            AudioFormat format = new AudioFormat.Builder()
+                    .setSampleRate(item.wav.sampleRate)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build();
+            track = new AudioTrack(attrs, format, bufferSize,
+                    AudioTrack.MODE_STREAM,
+                    AudioManager.AUDIO_SESSION_ID_GENERATE);
+            if (track.getState() != AudioTrack.STATE_INITIALIZED) {
+                throw new IllegalStateException(
+                        "track_state_" + track.getState());
+            }
+            synchronized (LOCK) {
+                if (generation != playGeneration) return; // parado antes
+                currentTrack = track;
+            }
+            enterSpeaking("voice_audio_start");
+            track.play(); // volume atual do STREAM_MUSIC, sem mexer
+            int offset = item.wav.dataOffset;
+            int end = offset + item.wav.dataLength;
+            while (offset < end) {
+                synchronized (LOCK) {
+                    if (generation != playGeneration) return;
+                }
+                int chunk = Math.min(16384, end - offset);
+                int written = track.write(item.wavBytes, offset, chunk);
+                if (written < 0) {
+                    throw new IllegalStateException(
+                            "write_" + written);
+                }
+                if (written == 0) {
+                    // pause/flush do stop ou underrun: reavalia geracao
+                    synchronized (LOCK) {
+                        if (generation != playGeneration) return;
+                    }
+                    Thread.sleep(10L);
+                    continue;
+                }
+                offset += written;
+            }
+            // Espera o hardware drenar (write != tocado), com teto.
+            long deadline = System.currentTimeMillis()
+                    + item.wav.durationMs + 5000L;
+            while (System.currentTimeMillis() < deadline) {
+                synchronized (LOCK) {
+                    if (generation != playGeneration) return;
+                }
+                if (track.getPlaybackHeadPosition() >= item.wav.frames) {
+                    break;
+                }
+                Thread.sleep(40L);
+            }
+            if (app != null) {
+                State.log(app, "voice_audio played id=" + item.id
+                        + " duration_ms=" + item.wav.durationMs
+                        + " route=" + item.route);
+            }
+        } catch (Exception e) {
+            synchronized (LOCK) {
+                if (generation == playGeneration) {
+                    lastAudioError = "audio_play_"
+                            + e.getClass().getSimpleName()
+                                    .toLowerCase(java.util.Locale.ROOT);
+                    if (app != null) {
+                        State.log(app, "voice_audio play_error id="
+                                + item.id + " error=" + lastAudioError
+                                + " detail=" + e.getMessage());
                     }
                 }
-            });
+            }
+        } finally {
+            synchronized (LOCK) {
+                if (currentTrack == track) currentTrack = null;
+            }
+            if (track != null) {
+                try { track.pause(); } catch (Exception ignored) {}
+                try { track.flush(); } catch (Exception ignored) {}
+                try { track.stop(); } catch (Exception ignored) {}
+                try { track.release(); } catch (Exception ignored) {}
+            }
         }
-        if (wasSpeaking) {
-            STATES.forceIdle("tts_" + why, System.currentTimeMillis());
-            State.log(app, "voice_tts stopped why=" + why);
+    }
+
+    private static void enterSpeaking(String why) {
+        if (!STATES.transition(AgentState.SPEAKING, why)) {
+            STATES.forceIdle(why + "_reset",
+                    System.currentTimeMillis());
+            STATES.transition(AgentState.SPEAKING, why);
         }
     }
 }
