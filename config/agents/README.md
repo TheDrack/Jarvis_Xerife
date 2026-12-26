@@ -47,3 +47,21 @@ environment variables only.
 
 See `example-agent.yaml` in this directory for a complete record, and
 `app/multiagent/agent_config.py` for the validation and resolution rules.
+
+## World Model memory tool
+
+`intelligence.world_model.query_entity` and
+`intelligence.world_model.get_snapshot` (capability
+`intelligence.world_model.read`) expose the scoped World Model memory
+to agents through the ToolDispatcher: active projections with
+provenance and declared confidence, read-only. Arguments carry no
+principal or scope; the host issues the trusted context from
+server-side configuration (`JARVIS_WORLD_MODEL_QUERY_PRINCIPAL_ID` and
+`JARVIS_WORLD_MODEL_QUERY_SOURCES`, plus optional scope/policy
+overrides — see
+`app/adapters/infrastructure/intelligence/world_model_query_adapter.py`).
+Without that host grant the tool fails closed. Granting an agent means
+adding the capability to its server-side principal grants (and, for
+pipeline steps, the tool_id to `granted_tools`); the text-only mini
+worker does not execute dispatcher tools, so listing it there alone
+grants nothing.

@@ -439,6 +439,8 @@ def test_registry_loads_checked_in_manifests():
         "prospecting.documents.sample_pdf",
         "prospecting.documents.sample_spreadsheet",
         "prospecting.documents.offer_pdf",
+        "intelligence.world_model.query_entity",
+        "intelligence.world_model.get_snapshot",
     }
     assert registry.get("telegram.send_message").requires_idempotency_key is True
     assert registry.get("drive.upload_backup").operation == "upload_backup_scoped"
