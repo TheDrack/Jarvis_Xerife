@@ -51,7 +51,8 @@ def test_judge_never_supported_with_null_dimension():
 def test_judge_supported_needs_quorum_and_no_counterevidence():
     pair = (_assertion("a"), _assertion("b"))
     assert judge_cluster(pair, sustaining_origin_count=1).status is RelationStatus.CANDIDATE
-    assert judge_cluster(pair, sustaining_origin_count=2).status is RelationStatus.SUPPORTED
+    # F1: a bare count proves no declared chain, so it never sustains.
+    assert judge_cluster(pair, sustaining_origin_count=2).status is RelationStatus.CANDIDATE
     assert judge_cluster(pair, sustaining_origin_count=2,
                          has_counterevidence=True).status is RelationStatus.CANDIDATE
 
@@ -232,3 +233,27 @@ def test_identity_same_identifier_different_scope_no_link():
                                 normalized_value="1", allowlisted_namespaces=ALLOW,
                                 candidate_count=1, official_identifier=True)
     assert a.canonical_key != b.canonical_key
+
+
+def test_f1_unknown_chain_never_sustains_supported():
+    """Buffy audit F1: unknown chain reduces, never sustains alone."""
+    pair = (_assertion("a"), _assertion("b"))
+    two_unknown = judge_cluster(pair, origins=(_origin("o1"), _origin("o2")))
+    assert two_unknown.status is RelationStatus.CANDIDATE
+    assert two_unknown.declared_chain_origin_count == 0
+    assert two_unknown.unknown_chain_origin_ids == ("o1", "o2")
+    # Unknown still counts, with reduced confidence, not excluded.
+    assert two_unknown.assertion_confidence is not None
+    assert two_unknown.assertion_confidence.value == 0.5
+    one_each = judge_cluster(pair, origins=(_origin("o1", "agency-x"),
+                                            _origin("o2")))
+    assert one_each.status is RelationStatus.CANDIDATE
+    assert one_each.declared_chain_origin_count == 1
+    assert one_each.unknown_chain_origin_ids == ("o2",)
+    # Quarantined unknown origins are not named as sustaining.
+    quarantined = judge_cluster(
+        pair, origins=(_origin("o1", "agency-x"), _origin("o2", "agency-y"),
+                       _origin("o3", sustain=False)))
+    assert quarantined.status is RelationStatus.SUPPORTED
+    assert quarantined.unknown_chain_origin_ids == ()
+    assert quarantined.declared_chain_origin_count == 2
