@@ -9,7 +9,9 @@ with a proven executor, behind a flag that is off by default:
 - Flag off: executor capabilities are not advertised (locally or at the
   server heartbeat), so the mini never claims a tool task.
 - Flag on + grant: a task requiring the capability carries a structured
-  ``tool_call`` in its JSON context; the bridge dispatches it through
+  ``tool_call`` in its JSON context (the queue has no ``context``
+  column, so the worker derives that context from a ``tool_call``
+  constraint on claim); the bridge dispatches it through
   the ToolDispatcher with the worker principal and the host grant.
 - Flag on without grant: refused before any repository read.
 - Text tasks keep going to the text handler untouched.
