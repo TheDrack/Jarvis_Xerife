@@ -1,6 +1,7 @@
 """HTTP worker that pulls the shared priority queue and runs FreeLLMAPI mini-agents."""
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -29,6 +30,33 @@ from .transport import AgentMessage
 from .worker_env import worker_env_value
 
 logger = logging.getLogger(__name__)
+
+
+def _context_from_task(task: Mapping[str, Any]) -> Any:
+    """Payload context for a claimed task.
+
+    The real queue has no ``context`` column: ``EnqueueTaskRequest``
+    carries no such field and ``claim_next`` returns task columns only,
+    so a claimed task never arrives with ``context``. The structured
+    ``tool_call`` a tool task needs travels in ``constraints`` instead
+    (``list[Any]`` on enqueue, ``jsonb`` in the table). When ``context``
+    is empty, derive it from the first constraint that is a mapping
+    carrying ``tool_call``, serialized as the JSON context the tool
+    bridge parses. Anything else leaves the context empty and the
+    bridge refuses the tool task as before.
+    """
+    context = task.get("context")
+    if context:
+        return context
+    constraints = task.get("constraints")
+    if isinstance(constraints, (list, tuple)):
+        for item in constraints:
+            if isinstance(item, Mapping) and "tool_call" in item:
+                try:
+                    return json.dumps({"tool_call": item["tool_call"]})
+                except (TypeError, ValueError):
+                    return ""
+    return context or ""
 
 
 class TaskQueueHTTPError(RuntimeError):
@@ -253,7 +281,7 @@ class PriorityQueueMiniAgent:
                     "task_type": task.get("task_type", "general"),
                     "constraints": task.get("constraints") or [],
                     "acceptance_criteria": task.get("acceptance_criteria") or [],
-                    "context": task.get("context") or "",
+                    "context": _context_from_task(task),
                     "required_tools": task.get("required_tools") or [],
                     "model": task.get("model"),
                 },
