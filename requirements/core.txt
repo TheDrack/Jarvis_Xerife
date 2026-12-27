@@ -28,3 +28,9 @@ requests>=2.31.0
 # Robust JSON extraction from LLM output (MetabolismCore._safe_json_decode)
 json-repair>=0.25.0
 slowapi==0.1.9
+
+# Ledger MCP gateway: api_server imports jarvis_ledger_mcp (which
+# imports mcp.server.fastmcp) on every cloud/API deployment.
+# Declared here so prod-cloud.txt, api.txt, dev.txt, edge.txt and
+# the Docker cloud stage inherit it instead of drifting apart.
+mcp>=1.30,<2

@@ -104,12 +104,13 @@ GLOBAL_SCOPE = "global"
 DEFAULT_INJECTION_LIMIT = 5
 MAX_INJECTION_LIMIT = 10
 
-# Saída de circulação: 3 desfechos ruins verificados seguidos
-# quarentenam (mesmo raciocínio da cristalização: um pode ser ruído,
-# três é lição errada para aquele cue). Aposentadoria automática só
+# Saída de circulação: 2 desfechos ruins verificados seguidos
+# quarentenam — critério aprovado pelo Comandante em 27/12/2026,
+# mais rígido que o método cristalizado porque lição errada
+# contamina tarefa alheia. Aposentadoria automática só
 # com uso contado e confiança no piso — lição nova não aposenta por
 # um tropeço; ela quarentena e espera decisão/reparo de conteúdo.
-QUARANTINE_CONSECUTIVE_UNHELPFUL = 3
+QUARANTINE_CONSECUTIVE_UNHELPFUL = 2
 RETIRE_CONFIDENCE_FLOOR = 0.20
 RETIRE_MIN_USES = 5
 

@@ -274,7 +274,7 @@ class TestInjecao:
 
     def test_quarentena_e_aposentada_nao_injetam(self):
         lesson = make_lesson()
-        for _ in range(3):
+        for _ in range(2):
             lesson = apply_outcome(lesson, helpful=False)
         assert lesson.state == "quarantined"
         result = select_lessons([lesson], "merge pr ci", scope="jarvis_xerife")
@@ -321,14 +321,15 @@ class TestConfiancaECiclo:
                 make_lesson(), helpful=True, evidence=COMMIT, verified=True
             )
 
-    def test_quarentena_apos_tres_ruins_sem_apagar_historico(self):
+    def test_quarentena_apos_dois_ruins_sem_apagar_historico(self):
         lesson = make_lesson()
-        for _ in range(3):
+        for _ in range(2):
             lesson = apply_outcome(lesson, helpful=False)
         assert lesson.state == "quarantined"
         assert lesson.state_reason
         kinds = [event.kind for event in lesson.history]
-        assert kinds == ["born", "used", "unhelpful"] * 1 + [
+        assert kinds == [
+            "born",
             "used",
             "unhelpful",
             "used",
@@ -340,7 +341,7 @@ class TestConfiancaECiclo:
 
     def test_liberacao_so_dele_e_sem_restaurar_confianca(self):
         lesson = make_lesson()
-        for _ in range(3):
+        for _ in range(2):
             lesson = apply_outcome(lesson, helpful=False)
         with pytest.raises(ValueError):
             release_from_quarantine(
