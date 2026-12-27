@@ -48,6 +48,68 @@ O que faltava é o ciclo fechado pedido → método → execução sem modelo
 - `repair` + `MethodRegistry`: reparo gera nova versão auditável com
   motivo; rollback reativa versão anterior sem apagar histórico.
 
+## Confiança e promoção (fila C, fatia 1 — 2026-12-27)
+
+Aprovada pelo Comandante em 27/12/2026. Política de confiança
+versionada (`CONFIDENCE_POLICY_VERSION = 1`) no mesmo módulo puro;
+sem DDL e sem mudança de persistência — confiança, escopo,
+quarentena e histórico são campos do método, gravados como dado
+versionado pelo desenho existente.
+
+Nascimento, sempre em escopo de aparelho (global se conquista, nunca
+nasce), com confiança inicial declarada por origem:
+
+- `brain_trajectory` 0.50 — uma trajetória observada prova que
+  funcionou uma vez naquele aparelho/tela; generalização é hipótese.
+- `manual` 0.60 — desenho deliberado vale mais que trajetória bruta,
+  mas nunca executou: sem evidência, abaixo de confirmado por ele.
+- `user_confirmed` 0.75 — ele viu e confirmou; origem mais forte,
+  mas confirmação de desenho não é evidência de repetição, então
+  nasce abaixo do limiar de promoção. Declarar esta origem sem a
+  confirmação de verdade é recusado.
+
+Movimento:
+
+- Sucesso só conta com pós-condição verificada (`execute_method` é
+  quem chama `record_success`): fecha 25% da distância até 1 —
+  sobe rápido no começo, desacelera e nunca chega a 1.0.
+- Falha multiplica por 0.70: queda mais rápida que a subida, porque
+  falha observada refuta mais do que sucesso confirma.
+- Promoção aparelho → global exige os três: confiança ≥ 0.80, pelo
+  menos 5 sucessos verificados contados e zero falhas consecutivas.
+  O piso de sucessos impede método nascido confirmado (0.75 → 0.81
+  num sucesso) de virar global com uma repetição: escopo global
+  espalha o método para aparelhos onde ele nunca rodou. A plataforma
+  de origem continua registrada para auditoria.
+- Rebaixamento global → aparelho quando a confiança cai abaixo de
+  0.65 após falha. Histerese deliberada (promove a 0.80, rebaixa a
+  0.65) para o escopo não oscilar na fronteira.
+- Quarentena com 3 falhas consecutivas: o método para de casar
+  pedido e de executar (nem pede confirmação), sem apagar
+  histórico, contadores ou versões. Uma falha pode ser ruído; três
+  seguidas é método quebrado.
+- Saída de quarentena só por reparo (nova versão, confiança inicial
+  da origem, escopo de aparelho — confiança e global não se herdam)
+  ou liberação explícita dele com motivo, que não restaura
+  confiança e deixa o método a uma falha de re-quarentenar. Tempo
+  passando não libera nada.
+- Histórico append-only de eventos (`born`, `success`, `failure`,
+  `promoted`, `demoted`, `quarantined`, `released`, `repaired`)
+  viaja dentro do método; promoção, rebaixamento, quarentena,
+  liberação, reparo e rollback nunca apagam evento anterior.
+  Rollback também não libera quarentena nem restaura confiança.
+
+Regra que não negocia, provada em teste: confiança alta e escopo
+global nunca substituem confirmação em ação de risco/irreversível.
+Confiança mede "o método costuma funcionar"; não autoriza risco.
+Método de risco global a 0.99 continua retornando
+`needs_confirmation` sem executar passo, e pedir confirmação não
+muda confiança nem contadores (não é evidência).
+
+Compatibilidade: campos novos são aditivos com padrão seguro —
+registro antigo sem confiança/escopo nasce pela inicial da origem
+declarada em escopo de aparelho, nunca com confiança presumida.
+
 ## Regras de persistência
 
 Código no repositório, dados no Supabase/aparelho. Método aprendido em
