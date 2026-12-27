@@ -435,7 +435,7 @@ class LinkEvaluation(BaseModel):
 # Pure deterministic projector: assertions -> current state + change events.
 # ---------------------------------------------------------------------------
 
-PROJECTOR_RULE_VERSION = "1"
+PROJECTOR_RULE_VERSION = "2"
 
 
 class CurrentStateEntry(BaseModel):
@@ -582,17 +582,25 @@ def project_assertions(
                 )
             )
             continue
-        latest_valid_from = max(a.valid_from for a in active)
-        contenders = [a for a in active if a.valid_from == latest_valid_from]
+        # Decision 27/12/2026: temporal conflict IS contradiction. All
+        # simultaneously active assertions contend; a newer valid_from
+        # never silently wins over an incompatible still-active value.
+        contenders = active
         contradicted = any(
-            _values_incompatible(contenders[0].value, other.value)
-            for other in contenders[1:]
+            _values_incompatible(a.value, b.value)
+            for i, a in enumerate(contenders)
+            for b in contenders[i + 1 :]
         )
         vigente = None
         if not contradicted:
             vigente = max(
                 contenders,
-                key=lambda a: (_confidence_rank(a), a.observed_at, a.assertion_id),
+                key=lambda a: (
+                    a.valid_from,
+                    _confidence_rank(a),
+                    a.observed_at,
+                    a.assertion_id,
+                ),
             ).assertion_id
         entries.append(
             CurrentStateEntry(
@@ -614,4 +622,72 @@ def project_assertions(
         current_state=tuple(entries),
         change_events=events_sorted,
         assertion_ids=tuple(sorted(by_id)),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Slice 4: deterministic cluster judge (no LLM in the path).
+# ---------------------------------------------------------------------------
+
+JUDGE_METHOD = "deterministic-cluster-judge"
+JUDGE_VERSION = "1"
+SUPPORTED_MIN_SUSTAINING_ORIGINS = 2
+
+
+class ClusterJudgement(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    status: RelationStatus
+    contradicted: bool
+    sustaining_origin_count: int
+    assertion_ids: tuple[str, ...]
+    method: str = JUDGE_METHOD
+    method_version: str = JUDGE_VERSION
+
+
+def judge_cluster(
+    assertions: tuple[Assertion, ...],
+    *,
+    sustaining_origin_count: int,
+    has_counterevidence: bool = False,
+) -> ClusterJudgement:
+    """Judge one (entity, predicate) cluster deterministically.
+
+    supported requires: no incompatible active values, no
+    counterevidence, at least SUPPORTED_MIN_SUSTAINING_ORIGINS
+    independent sustaining (non-quarantined) origins, and every
+    confidence dimension known with a declared method on every
+    assertion. Anything else stays candidate with evidence preserved;
+    incompatible values mark contradicted, never a silent winner.
+    """
+    if sustaining_origin_count < 0:
+        raise ValueError("sustaining_origin_count must be >= 0")
+    contradicted = any(
+        _values_incompatible(a.value, b.value)
+        for i, a in enumerate(assertions)
+        for b in assertions[i + 1 :]
+    )
+    dims_known = bool(assertions) and all(
+        a.confidence is not None
+        and all(
+            dim is not None and dim.value is not None
+            for dim in (
+                a.confidence.source_reliability,
+                a.confidence.observation_confidence,
+                a.confidence.identity_match_confidence,
+                a.confidence.assertion_confidence,
+            )
+        )
+        for a in assertions
+    )
+    supported = (
+        not contradicted
+        and not has_counterevidence
+        and sustaining_origin_count >= SUPPORTED_MIN_SUSTAINING_ORIGINS
+        and dims_known
+    )
+    return ClusterJudgement(
+        status=RelationStatus.SUPPORTED if supported else RelationStatus.CANDIDATE,
+        contradicted=contradicted,
+        sustaining_origin_count=sustaining_origin_count,
+        assertion_ids=tuple(sorted(a.assertion_id for a in assertions)),
     )

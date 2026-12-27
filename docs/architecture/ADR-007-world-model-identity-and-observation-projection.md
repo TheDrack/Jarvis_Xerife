@@ -370,3 +370,22 @@ mesma origem; (3) persistência com prova em descartável; (4) clusters +
 julgador determinístico e desconexão com cobertura; (5) reputação de
 fonte aprendida; (6) extração/proposta por LLM atrás de flag; (7)
 consulta de ligações na ferramenta dos agentes.
+
+### Fatia 4 — decisões de 2026-12-27 (revisão adversarial do Claude)
+
+- **Método de confiança:** `identity_match_confidence`
+  (`gazetteer-unambiguous-match` v1) e `assertion_confidence`
+  (`assertion-completeness` v1) ganham método declarado e versionado;
+  `supported` exige corroboração independente sustentante acima do
+  limiar, sem contraprova e dimensões não nulas. Sem método, fica
+  `candidate`.
+- **Conflito temporal é contradição:** assertions ativas incompatíveis
+  com `valid_from` diferentes geram `contradicted` com as duas
+  evidências preservadas, sem vencedor silencioso (projetor v2).
+- **Origens no próximo gate de DDL:** migration
+  `20261227090000_fact_links_origins.sql` preparada, não aplicada;
+  produção continua gate separado, junto de `20261226193000`.
+- Correções A/C/F/G: sustaining com conjunto completo de fontes e
+  projeção sobre todas as assertions armazenadas; quórum só com
+  origens `can_sustain`; título curto não colapsa por tokens;
+  `touched_sources` persiste `items_seen`.
