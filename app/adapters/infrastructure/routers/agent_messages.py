@@ -18,7 +18,7 @@ agent_message.publish / agent_message.read grants (see ADR-010).
 Existing tokens are NOT upgraded automatically: grants are persisted per
 credential, so a token issued with only text_reasoning stays that way.
 
-A user JWT must never publish as "muse", "chatgpt" or "claude": those names belong
+A user JWT must never publish as "muse", "chatgpt", "claude" or "grok": those names belong
 to worker principals. The owner publishes as "owner" (or any other name
 except the reserved agent names).
 """
@@ -62,7 +62,7 @@ MessageType = Literal[
 ]
 
 # Agent names owned by worker principals. A user JWT must not claim them.
-RESERVED_AGENT_NAMES = frozenset({"muse", "chatgpt", "claude"})
+RESERVED_AGENT_NAMES = frozenset({"muse", "chatgpt", "claude", "grok"})
 
 WORKER_OWNER_ENV = "JARVIS_LEDGER_WORKER_OWNER_ID"
 WORKER_TOKEN_HEADER = "X-Jarvis-Worker-Token"
