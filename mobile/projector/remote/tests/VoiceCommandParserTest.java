@@ -185,6 +185,22 @@ public final class VoiceCommandParserTest {
         kind("abaixa o volume", VoiceCommandParser.Kind.VOLUME_DOWN);
         kind("mudo", VoiceCommandParser.Kind.MUTE);
 
+        // Midia cristalizada (ADR-015, caso real 26/12/2026).
+        kind("coloca a Galinha Pintadinha",
+                VoiceCommandParser.Kind.PLAY_MEDIA);
+        check("galinha pintadinha".equals(
+                p("coloca a Galinha Pintadinha").argument),
+                "media arg");
+        kind("Abrir Galinha Pintadinha no YouTube",
+                VoiceCommandParser.Kind.PLAY_MEDIA);
+        kind("abre o YouTube", VoiceCommandParser.Kind.OPEN_APP);
+        kind("quero ouvir Galinha Pintadinha",
+                VoiceCommandParser.Kind.PLAY_MEDIA);
+        check("galinha pintadinha".equals(
+                p("quero ouvir Galinha Pintadinha").argument),
+                "media quero arg");
+        unknown("toca aquela musica do filme");
+
         System.out.println("VoiceCommandParserTest: all checks passed");
     }
 }
