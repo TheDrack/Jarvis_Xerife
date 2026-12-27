@@ -103,3 +103,132 @@ def test_touched_sources_carry_items_seen():
     result = ing.ingest_items([item2], observed_at=T0)
     assert result.new_sources == ()
     assert result.touched_sources[0].items_seen == 2
+
+
+# --- Approved design 27/12/2026: identity/assertion methods ---------
+
+from app.domain.intelligence.fact_links import (  # noqa: E402
+    OriginEvidence,
+    assertion_confidence_dimension,
+    evaluate_identity_match,
+    independent_origin_groups,
+    prove_hmac_rotation,
+)
+
+ALLOW = frozenset({"official-id"})
+
+
+def test_identity_namespace_not_allowlisted_is_null_no_merge():
+    r = evaluate_identity_match(scope_id="global", namespace="name", normalized_value="x",
+                                allowlisted_namespaces=ALLOW, candidate_count=1,
+                                official_identifier=True)
+    assert r.dimension is None and r.canonical_key is None
+
+
+def test_identity_sensitive_without_key_is_null_nothing_in_clear():
+    r = evaluate_identity_match(scope_id="global", namespace="official-id", normalized_value="123",
+                                allowlisted_namespaces=ALLOW, candidate_count=1,
+                                official_identifier=True, sensitive=True)
+    assert r.dimension is None and r.canonical_key is None
+
+
+def test_identity_official_unique_is_one_with_method():
+    r = evaluate_identity_match(scope_id="global", namespace="official-id", normalized_value="123",
+                                allowlisted_namespaces=ALLOW, candidate_count=1,
+                                official_identifier=True, sensitive=True,
+                                hmac_key=b"test-key", hmac_key_version="v1")
+    assert r.dimension.value == 1.0
+    assert r.dimension.method == "identity-namespace-match"
+    assert "123" not in r.canonical_key
+
+
+def test_identity_ambiguous_or_name_match_is_candidate_null():
+    amb = evaluate_identity_match(scope_id="global", namespace="official-id", normalized_value="1",
+                                  allowlisted_namespaces=ALLOW, candidate_count=2,
+                                  official_identifier=True)
+    assert amb.dimension is None
+    name = evaluate_identity_match(scope_id="global", namespace="official-id", normalized_value="x",
+                                   allowlisted_namespaces=ALLOW, candidate_count=1,
+                                   official_identifier=False)
+    assert name.is_candidate and name.dimension is None
+
+
+def test_hmac_rotation_retires_old_key_only_after_proof():
+    partial = prove_hmac_rotation(expected_canonical_keys=frozenset({"a", "b"}),
+                                  rehashed_canonical_keys=frozenset({"a"}))
+    assert partial.retire_old_key_allowed is False and partial.missing_count == 1
+    full = prove_hmac_rotation(expected_canonical_keys=frozenset({"a", "b"}),
+                               rehashed_canonical_keys=frozenset({"a", "b"}))
+    assert full.retire_old_key_allowed is True
+
+
+def _origin(oid, chain=None, sustain=True):
+    return OriginEvidence(origin_id=oid, chain_id=chain, can_sustain=sustain)
+
+
+def test_same_chain_counts_once_undeclared_weighs_less():
+    groups, weight = independent_origin_groups(
+        (_origin("o1", "agency-x"), _origin("o2", "agency-x")))
+    assert groups == 1 and weight == 1.0
+    groups2, weight2 = independent_origin_groups((_origin("o1"), _origin("o2")))
+    assert groups2 == 2 and weight2 == 1.0  # undeclared: half each
+    declared = assertion_confidence_dimension(
+        origins=(_origin("o1", "a"), _origin("o2", "b")),
+        has_declared_validity=True, has_sustaining_counterevidence=False,
+        identity_known=True)
+    undeclared = assertion_confidence_dimension(
+        origins=(_origin("o1"), _origin("o2")),
+        has_declared_validity=True, has_sustaining_counterevidence=False,
+        identity_known=True)
+    assert declared.method == "assertion-independent-corroboration"
+    assert declared.value > undeclared.value
+
+
+def test_assertion_confidence_null_cases():
+    base = dict(has_declared_validity=True,
+                has_sustaining_counterevidence=False, identity_known=True)
+    assert assertion_confidence_dimension(
+        origins=(_origin("o1", sustain=False),), **base) is None
+    assert assertion_confidence_dimension(
+        origins=(_origin("o1"),), **{**base, "has_declared_validity": False}) is None
+    assert assertion_confidence_dimension(
+        origins=(_origin("o1"),),
+        **{**base, "has_sustaining_counterevidence": True}) is None
+    # Identity null: assertion inherits nothing.
+    assert assertion_confidence_dimension(
+        origins=(_origin("o1"), _origin("o2")),
+        **{**base, "identity_known": False}) is None
+
+
+def test_judge_same_chain_never_supported_two_chains_supported():
+    pair = (_assertion("a"), _assertion("b"))
+    same = judge_cluster(pair, origins=(_origin("o1", "agency-x"),
+                                        _origin("o2", "agency-x")))
+    assert same.status is RelationStatus.CANDIDATE
+    assert same.sustaining_origin_count == 1
+    two = judge_cluster(pair, origins=(_origin("o1", "agency-x"),
+                                       _origin("o2", "agency-y")))
+    assert two.status is RelationStatus.SUPPORTED
+    assert two.assertion_confidence is not None
+
+
+def test_quarantined_contender_recorded_not_contradicted():
+    sustaining = _assertion("a", 5.0)
+    quarantined = _assertion("q", 9.0)
+    j = judge_cluster(
+        (sustaining, quarantined),
+        origins=(_origin("o1", "x"), _origin("o2", "y")),
+        sustaining_source_ids=frozenset({sustaining.source_id}),
+    )
+    assert j.contradicted is False
+    assert j.quarantined_contender_ids == (quarantined.assertion_id,)
+
+
+def test_identity_same_identifier_different_scope_no_link():
+    a = evaluate_identity_match(scope_id="s1", namespace="official-id",
+                                normalized_value="1", allowlisted_namespaces=ALLOW,
+                                candidate_count=1, official_identifier=True)
+    b = evaluate_identity_match(scope_id="s2", namespace="official-id",
+                                normalized_value="1", allowlisted_namespaces=ALLOW,
+                                candidate_count=1, official_identifier=True)
+    assert a.canonical_key != b.canonical_key

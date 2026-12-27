@@ -65,11 +65,10 @@ def test_bolsa_headline_becomes_percent_change_assertion() -> None:
     assert profile.source_reliability.method == "source-class-default"
     assert profile.observation_confidence is not None
     assert profile.observation_confidence.value == 1.0
-    # Slice 4: declared methods for identity and assertion.
-    assert profile.identity_match_confidence is not None
-    assert profile.identity_match_confidence.method == "gazetteer-unambiguous-match"
-    assert profile.assertion_confidence is not None
-    assert profile.assertion_confidence.method == "assertion-completeness"
+    # Approved design 27/12/2026: producer leaves identity/assertion
+    # null; the judge computes them with declared methods later.
+    assert profile.identity_match_confidence is None
+    assert profile.assertion_confidence is None
 
 
 def test_price_headline_with_brl_value() -> None:
