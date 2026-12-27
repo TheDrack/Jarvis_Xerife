@@ -282,12 +282,12 @@ final class VoiceCommandParser {
         int mediaAt = indexOfAny(core, "coloca", "colocar", "toca",
                 "tocar", "poe", "bota", "botar");
         int mediaSkip = 1;
-        if (mediaAt != 0 && core.size() >= 3
-                && core.get(0).equals("quero")
-                && (core.get(1).equals("ouvir")
-                        || core.get(1).equals("assistir"))) {
+        // "quero/queria ouvir X": the prefix stripper already ate
+        // "quero", so ouvir/assistir lands at position 0.
+        if (mediaAt != 0 && core.size() >= 2
+                && (core.get(0).equals("ouvir")
+                        || core.get(0).equals("assistir"))) {
             mediaAt = 0;
-            mediaSkip = 2;
         }
         if (mediaAt == 0 && core.size() > mediaSkip) {
             List<String> name = new ArrayList<>(
