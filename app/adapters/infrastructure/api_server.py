@@ -258,6 +258,10 @@ def create_api_server(
     app.include_router(create_agent_tasks_router(db_adapter, get_current_user))
     app.include_router(create_agent_messages_router(db_adapter, get_current_user))
     if ledger_gateway is not None:
+        # OAuth discovery for connector forms without a header field
+        # (Grok): well-known metadata and authorize/token live at the
+        # root, the MCP resource stays mounted at /mcp/ledger.
+        app.router.routes.extend(ledger_gateway.oauth_routes())
         app.mount("/mcp/ledger", ledger_gateway.app)
     app.include_router(create_health_router(db_adapter, get_current_user))
     app.include_router(create_extensions_router(extension_manager, get_current_user))
