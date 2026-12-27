@@ -14,6 +14,12 @@ from app.adapters.infrastructure.agent_worker_credentials import worker_token_en
 
 from .agent_config import AgentConfig, resolve_agent_config
 from .freellmapi_client import FreeLLMAPIClient, configured_provider_id
+from .mini_tool_bridge import (
+    EXECUTOR_TOOLS,
+    MiniToolBridgeHandler,
+    advertised_tools,
+    bridge_enabled,
+)
 from .model_runtime_factory import (
     create_registered_android_app_handler,
     create_registered_model_handler,
@@ -34,10 +40,11 @@ class TaskQueueHTTPError(RuntimeError):
 
 
 class PriorityQueueMiniAgent:
-    """Poll the authenticated Jarvis task API and execute text-only tasks.
+    """Poll the authenticated Jarvis task API and execute claimed tasks.
 
-    The agent advertises only text_reasoning. Tasks requiring tools it does not
-    have remain in the shared queue for another eligible agent.
+    Text tasks go to the text handler. Executor capabilities (World Model
+    read) are advertised and executed only with the tool bridge flag on;
+    without it they stay in the queue for another eligible agent.
     """
 
     def __init__(
@@ -56,6 +63,9 @@ class PriorityQueueMiniAgent:
         provider_id: str = "unknown",
         available_tools: tuple[str, ...] | list[str] = ("text_reasoning",),
         agent_config: AgentConfig | None = None,
+        tool_bridge_enabled: bool = False,
+        tool_dispatcher: Any = None,
+        tool_adapter: Any = None,
     ) -> None:
         if not api_base_url.strip() or not agent_id.strip() or not worker_token.strip():
             raise ValueError("api_base_url, agent_id, and worker_token are required")
@@ -75,8 +85,25 @@ class PriorityQueueMiniAgent:
         self.password = password
         self.remote_inference = bool(remote_inference)
         self.agent_id = agent_id
-        self.handler = handler
         self._provider_handler = handler
+        granted_tools = tuple(tool.strip() for tool in normalized_tools)
+        self.tool_bridge_enabled = bool(tool_bridge_enabled)
+        # Executor capabilities are advertised only with the bridge on:
+        # a grant without an executor must not make this mini eligible
+        # for a tool task it cannot execute.
+        # Wrap only when an executor capability is in play; a pure text
+        # mini keeps its handler exactly as before.
+        if self.tool_bridge_enabled or set(granted_tools) & set(EXECUTOR_TOOLS):
+            self.handler = MiniToolBridgeHandler(
+                text_handler=handler,
+                agent_id=agent_id,
+                granted_tools=granted_tools,
+                enabled=self.tool_bridge_enabled,
+                dispatcher=tool_dispatcher,
+                adapter=tool_adapter,
+            )
+        else:
+            self.handler = handler
         self.lease_seconds = lease_seconds
         self._client = client
         self._closed = False
@@ -84,7 +111,9 @@ class PriorityQueueMiniAgent:
         # available_tools from the provisioned worker credential record at
         # heartbeat, so a local config can never widen server-side grants.
         self.provider_id = provider_id.strip().lower()
-        self.available_tools = tuple(tool.strip() for tool in normalized_tools)
+        self.available_tools = advertised_tools(
+            granted_tools, enabled=self.tool_bridge_enabled
+        )
         self.agent_config = agent_config
 
     def close(self) -> None:
@@ -173,6 +202,7 @@ class PriorityQueueMiniAgent:
             provider_id="remote" if remote_inference else provider_id,
             available_tools=list(config.granted_tools) if config is not None else ["text_reasoning"],
             agent_config=config,
+            tool_bridge_enabled=bridge_enabled(),
         )
 
     def run_once(self) -> dict[str, Any] | None:
@@ -224,6 +254,7 @@ class PriorityQueueMiniAgent:
                     "constraints": task.get("constraints") or [],
                     "acceptance_criteria": task.get("acceptance_criteria") or [],
                     "context": task.get("context") or "",
+                    "required_tools": task.get("required_tools") or [],
                     "model": task.get("model"),
                 },
             )
