@@ -1687,6 +1687,10 @@ final class LanServer {
             JSONObject r = remoteAction(action, req);
             java.util.Iterator<String> rk = r.keys();
             while (rk.hasNext()) { String k = rk.next(); out.put(k, r.opt(k)); }
+        } else if ("volume_set".equals(action)) {
+            JSONObject v = volumeSetAction(req);
+            java.util.Iterator<String> vk2 = v.keys();
+            while (vk2.hasNext()) { String k = vk2.next(); out.put(k, v.opt(k)); }
         } else if ("voice_speak".equals(action)
                 || "voice_stop".equals(action)
                 || "voice_status".equals(action)
@@ -2068,7 +2072,7 @@ final class LanServer {
                     "remote_scroll", "remote_text",
                     "capture_status", "capture_stop",
                     "voice_speak", "voice_stop", "voice_status",
-                    "voice_state", "voice_command",
+                    "voice_state", "voice_command", "volume_set",
                     "ad_skip_status", "ad_skip_enable", "ad_skip_disable",
                     "uninstall_request", "install_apk", "install_session",
                     "update_jarvis", "open_settings",
@@ -2557,9 +2561,19 @@ final class LanServer {
             case NONE:
                 o.put("ok", true);
                 o.put("executed", false);
-                o.put("error", "command_not_recognized");
-                o.put("reply_text", "Não entendi: \"" + o.optString(
-                        "heard_text", "") + "\".");
+                if (parsed.percentOutOfRange) {
+                    o.put("error", "volume_percent_out_of_range");
+                    o.put("reply_text", "Volume vai de zero a cem "
+                            + "por cento. Fala por exemplo: "
+                            + "volume quarenta.");
+                } else {
+                    o.put("error", "command_not_recognized");
+                    o.put("reply_text", "Não entendi: \""
+                            + o.optString("heard_text", "") + "\".");
+                }
+                return;
+            case VOLUME_SET:
+                applyVolumePercent(parsed.percent, o);
                 return;
             case STOP_SPEAKING:
                 VoiceSpeaker.stop(appContext);
@@ -2741,6 +2755,76 @@ final class LanServer {
         o.put("keycode", r.optInt("keycode", 0));
         if (!ok) o.put("error", "key_injection_failed");
         o.put("reply_text", ok ? reply : "");
+    }
+
+    /**
+     * Acao LAN volume_set {percent 0..100}: escopo navigate (ver
+     * AgentAccess), mesmo rate limit dos comandos de voz. Mapeia
+     * o percentual para a faixa real lida do aparelho, aplica,
+     * le de volta e declara a interpretacao ("volume em 40%").
+     */
+    private JSONObject volumeSetAction(JSONObject req)
+            throws Exception {
+        JSONObject o = new JSONObject();
+        if (!VOICE_COMMAND_LIMITER.tryAcquire(
+                System.currentTimeMillis())) {
+            o.put("ok", false);
+            o.put("executed", false);
+            o.put("error", "rate_limited");
+            o.put("limit_per_min", VoiceGuard.COMMAND_PER_MIN);
+            return o;
+        }
+        double raw = req.optDouble("percent", Double.NaN);
+        if (Double.isNaN(raw) || raw != Math.floor(raw)
+                || raw < 0 || raw > 100) {
+            o.put("ok", false);
+            o.put("executed", false);
+            o.put("error", "volume_percent_out_of_range");
+            o.put("reply_text", "Volume vai de zero a cem por "
+                    + "cento.");
+            return o;
+        }
+        applyVolumePercent((int) raw, o);
+        return o;
+    }
+
+    /** Aplica percentual, le de volta, respeita o duck. */
+    private void applyVolumePercent(int percent, JSONObject o)
+            throws Exception {
+        android.media.AudioManager am =
+                (android.media.AudioManager) appContext
+                        .getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) {
+            o.put("ok", false);
+            o.put("executed", false);
+            o.put("error", "audio_service_unavailable");
+            o.put("reply_text", "");
+            return;
+        }
+        int max = am.getStreamMaxVolume(
+                android.media.AudioManager.STREAM_MUSIC);
+        int level = VoiceCommand.percentToLevel(percent, max);
+        am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC,
+                level, 0);
+        // Duck do pula-anuncios: o pedido vira alvo de
+        // restauracao, o fim do anuncio nao desfaz o usuario.
+        boolean duck = AdSkipper.noteUserVolumeSet(appContext,
+                level);
+        int applied = am.getStreamVolume(
+                android.media.AudioManager.STREAM_MUSIC);
+        o.put("ok", true);
+        o.put("executed", true);
+        o.put("percent_requested", percent);
+        o.put("volume", applied);
+        o.put("volume_max", max);
+        o.put("volume_percent_applied",
+                VoiceCommand.levelToPercent(applied, max));
+        o.put("muted", am.isStreamMute(
+                android.media.AudioManager.STREAM_MUSIC));
+        o.put("duck_active", duck);
+        o.put("reply_text", "Volume em " + percent + "%."
+                + (duck ? " Vale também quando o anúncio acabar."
+                        : ""));
     }
 
     private void putVolume(JSONObject o) throws Exception {

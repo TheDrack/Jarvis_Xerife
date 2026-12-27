@@ -67,7 +67,11 @@ final class AdSkipper {
     static volatile int skipsClicked;
     static volatile int lastSkipX = -1;
     static volatile int lastSkipY = -1;
-    static volatile boolean ducked;
+    /** Estado do duck (puro, VolumeSet.DuckState). */
+    private static final VolumeSet.DuckState DUCK =
+            new VolumeSet.DuckState();
+
+    static boolean ducked() { return DUCK.ducked(); }
     static volatile String mediaSession = "unknown";
 
     private AdSkipper() {}
@@ -117,7 +121,7 @@ final class AdSkipper {
                     continue;
                 }
                 // Teto de seguranca: duck nunca passa de 60s.
-                if (ducked && System.currentTimeMillis() - duckedSince
+                if (ducked() && System.currentTimeMillis() - duckedSince
                         > MAX_DUCK_MS) {
                     restoreVolume(ctx, "duck_timeout");
                     if (!"idle".equals(state)) state = "idle";
@@ -236,8 +240,6 @@ final class AdSkipper {
 
     // ---- volume ----
 
-    private static int savedVolume = -1;
-    private static int duckedTo = -1;
     private static long duckedSince;
     private static final long MAX_DUCK_MS = 60000L;
 
@@ -247,44 +249,45 @@ final class AdSkipper {
                     ctx.getSystemService(Context.AUDIO_SERVICE);
             if (am == null) return;
             int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
-            if (ducked) {
-                // Usuario mexeu durante o duck: o valor dele vence.
-                if (cur != duckedTo) {
-                    savedVolume = cur;
-                    ducked = false;
-                    duckedTo = -1;
-                }
-                return;
-            }
-            if (cur <= DUCK_VOLUME) return;
-            savedVolume = cur;
-            duckedTo = DUCK_VOLUME;
+            int target = DUCK.onDuckTick(cur, DUCK_VOLUME);
+            if (target < 0) return;
             am.setStreamVolume(AudioManager.STREAM_MUSIC,
-                    DUCK_VOLUME, 0);
-            ducked = true;
+                    target, 0);
             duckedSince = System.currentTimeMillis();
-            event(ctx, "volume_ducked " + cur + "->" + DUCK_VOLUME);
+            event(ctx, "volume_ducked " + cur + "->" + target);
         } catch (Exception ignored) {}
     }
 
     private static synchronized void restoreVolume(Context ctx,
             String why) {
         try {
-            if (!ducked || savedVolume < 0) return;
             AudioManager am = (AudioManager)
                     ctx.getSystemService(Context.AUDIO_SERVICE);
             if (am == null) return;
             int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
-            if (cur == duckedTo) {
+            int target = DUCK.onRestore(cur);
+            if (target >= 0) {
                 am.setStreamVolume(AudioManager.STREAM_MUSIC,
-                        savedVolume, 0);
-                event(ctx, "volume_restored " + savedVolume
+                        target, 0);
+                event(ctx, "volume_restored " + target
                         + " why=" + why);
             }
-            ducked = false;
-            duckedTo = -1;
-            savedVolume = -1;
         } catch (Exception ignored) {}
+    }
+
+    /**
+     * volume_set explicito do usuario (voz/LAN): se o duck do
+     * anuncio esta ativo, o nivel pedido vira o alvo de
+     * restauracao, para o fim do anuncio nao desfazer o pedido.
+     * Retorna true se o duck estava ativo.
+     */
+    static synchronized boolean noteUserVolumeSet(Context ctx,
+                                                  int level) {
+        boolean wasDucked = DUCK.onUserSet(level);
+        if (wasDucked) {
+            event(ctx, "volume_set_during_duck target=" + level);
+        }
+        return wasDucked;
     }
 
     // ---- clique ----
@@ -374,7 +377,7 @@ final class AdSkipper {
         o.put("ad_skip_last_event_ts", lastEventTs);
         o.put("ad_skip_last_skip_x", lastSkipX);
         o.put("ad_skip_last_skip_y", lastSkipY);
-        o.put("ad_skip_volume_ducked", ducked);
+        o.put("ad_skip_volume_ducked", ducked());
         o.put("ad_skip_media_session", mediaSession);
         return o;
     }

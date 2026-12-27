@@ -59,6 +59,7 @@ final class AgentAccess{
   // voice_status cai na regra _status abaixo. shell/admin negados.
   if(a.equals("voice_speak")||a.equals("voice_stop")||a.equals("voice_state"))return "message";
   if(a.equals("voice_command"))return "navigate";
+  if(a.equals("volume_set"))return "navigate";
   if(a.equals("ping")||a.endsWith("_status")||a.equals("keyguard_status"))return "status";
   if(a.startsWith("remote_")||a.equals("key")||a.equals("text")||a.startsWith("laser_"))return "navigate";
   if(a.startsWith("open_")||a.equals("home"))return "open";if(a.equals("message")||a.equals("clear_message"))return "message";
