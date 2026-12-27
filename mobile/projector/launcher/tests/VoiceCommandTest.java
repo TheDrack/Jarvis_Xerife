@@ -147,6 +147,22 @@ public final class VoiceCommandTest {
         eq(false, duck3.onUserSet(6), "sem duck, set comum");
         eq(-1, duck3.onRestore(6), "sem duck nada restaura");
 
+        // Midia cristalizada (ADR-015, caso real 26/12/2026).
+        kind(VoiceCommand.Kind.PLAY_MEDIA, "coloca a Galinha Pintadinha");
+        eq("galinha pintadinha",
+                VoiceCommand.parse("coloca a Galinha Pintadinha").arg,
+                "media arg");
+        kind(VoiceCommand.Kind.PLAY_MEDIA,
+                "Abrir Galinha Pintadinha no YouTube");
+        eq("galinha pintadinha", VoiceCommand.parse(
+                "Abrir Galinha Pintadinha no YouTube").arg,
+                "media youtube arg");
+        kind(VoiceCommand.Kind.OPEN_APP, "abre o YouTube");
+        kind(VoiceCommand.Kind.MUSICAS_BOAS, "toca musicas boas");
+        kind(VoiceCommand.Kind.PLAY_MEDIA,
+                "quero ouvir Galinha Pintadinha");
+        kind(VoiceCommand.Kind.NONE, "por favor");
+
         System.out.println("VoiceCommandTest OK (" + checks + " checks)");
     }
 }

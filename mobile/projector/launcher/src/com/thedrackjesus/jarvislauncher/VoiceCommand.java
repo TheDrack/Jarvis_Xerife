@@ -36,7 +36,8 @@ final class VoiceCommand {
         VOLUME_SET("volume_set"),
         VOLUME_MUTE("volume_mute"), VOLUME_UNMUTE("volume_unmute"),
         PAUSE("pause"), RESUME("resume"),
-        OPEN_APP("open_app"), MUSICAS_BOAS("musicas_boas"),
+        OPEN_APP("open_app"), PLAY_MEDIA("play_media"),
+        MUSICAS_BOAS("musicas_boas"),
         STOP_SPEAKING("stop_speaking");
 
         final String wire;
@@ -204,7 +205,35 @@ final class VoiceCommand {
             return new Parsed(Kind.RESUME, "", 1, n);
         }
 
+        // Midia: "coloca/toca/poe X" e "abrir X no YouTube" e
+        // conteudo, nao aplicativo (caso real 26/12/2026: "coloca a
+        // Galinha Pintadinha" virou busca de app e falhou). Busca e
+        // toca no YouTube do projetor; metodo cristalizado
+        // parametrizado "tocar <conteudo> no YouTube" (ADR-015).
+        String[] mediaVerbs = {"coloca ", "colocar ", "toca ",
+                "tocar ", "poe ", "bota ", "botar ",
+                "quero ouvir ", "quero assistir "};
+        for (String verb : mediaVerbs) {
+            if (n.startsWith(verb)) {
+                String arg = stripArticle(
+                        n.substring(verb.length()).trim());
+                arg = stripYoutubeSuffix(arg);
+                // Referencia vaga ("toca aquela musica do filme")
+                // nao e conteudo identificavel: nao vira chute
+                // cristalizado, cai para o cerebro com contexto.
+                if (startsWithAny(arg, "aquela ", "aquele ",
+                        "essa ", "esse ", "isso", "aquilo")) {
+                    return new Parsed(Kind.NONE, "", 1, n);
+                }
+                if (!arg.isEmpty() && arg.length() <= 80) {
+                    return new Parsed(Kind.PLAY_MEDIA, arg, 1, n);
+                }
+                return new Parsed(Kind.NONE, "", 1, n);
+            }
+        }
+
         // Abrir app por nome: verbo + nome falado (resto da frase).
+        // "abrir X no YouTube" e midia, nao app chamado "X no youtube".
         String[] openVerbs = {"abre ", "abrir ", "abra ", "lanca ",
                 "inicia ", "iniciar ", "entra no ", "entra na ",
                 "entra em ", "vai pro ", "vai para o ", "vai pra ",
@@ -212,6 +241,11 @@ final class VoiceCommand {
         for (String verb : openVerbs) {
             if (n.startsWith(verb)) {
                 String arg = stripArticle(n.substring(verb.length()).trim());
+                String media = stripYoutubeSuffix(arg);
+                if (!media.equals(arg) && !media.isEmpty()
+                        && media.length() <= 80) {
+                    return new Parsed(Kind.PLAY_MEDIA, media, 1, n);
+                }
                 if (!arg.isEmpty() && arg.length() <= 60) {
                     return new Parsed(Kind.OPEN_APP, arg, 1, n);
                 }
@@ -220,6 +254,18 @@ final class VoiceCommand {
         }
 
         return new Parsed(Kind.NONE, "", 1, n);
+    }
+
+    static String stripYoutubeSuffix(String arg) {
+        String[] suffixes = {" no youtube tv", " no youtube",
+                " pelo youtube", " no yt"};
+        for (String suffix : suffixes) {
+            if (arg.endsWith(suffix)) {
+                return stripArticle(arg.substring(
+                        0, arg.length() - suffix.length()).trim());
+            }
+        }
+        return arg;
     }
 
     // ---- volume absoluto percentual (espelho do Remote) ----
