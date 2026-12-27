@@ -21,10 +21,12 @@ WORKER_TOKEN_PREFIX = "jarvisw_"
 # tokens keep exactly the capabilities persisted in the database;
 # expanding this allowlist never rewrites a stored grant.
 SUPPORTED_WORKER_CAPABILITIES = frozenset(
-    {"text_reasoning", "agent_message.publish", "agent_message.read"}
+    {"text_reasoning", "agent_message.publish", "agent_message.read",
+     "intelligence.world_model.read"}
 )
 LEDGER_PUBLISH_CAPABILITY = "agent_message.publish"
 LEDGER_READ_CAPABILITY = "agent_message.read"
+WORLD_MODEL_READ_CAPABILITY = "intelligence.world_model.read"
 SUPPORTED_WORKER_MODEL_PROVIDERS = frozenset({
     "groq",
     "venice",
