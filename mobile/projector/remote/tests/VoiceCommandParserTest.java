@@ -199,6 +199,7 @@ public final class VoiceCommandParserTest {
         check("galinha pintadinha".equals(
                 p("quero ouvir Galinha Pintadinha").argument),
                 "media quero arg");
+        unknown("toca aquela musica do filme");
 
         System.out.println("VoiceCommandParserTest: all checks passed");
     }

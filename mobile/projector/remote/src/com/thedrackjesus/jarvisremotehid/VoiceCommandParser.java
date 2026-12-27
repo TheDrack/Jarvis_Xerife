@@ -296,7 +296,17 @@ final class VoiceCommandParser {
                     orig.subList(Math.min(mediaSkip, orig.size()),
                             orig.size()));
             stripMediaEdges(name, nameOrig);
-            if (!name.isEmpty()) {
+            // Vague reference ("toca aquela musica do filme") is
+            // not identifiable content: never a crystallized
+            // guess, it falls through to the brain with context.
+            boolean vague = !name.isEmpty()
+                    && (name.get(0).equals("aquela")
+                            || name.get(0).equals("aquele")
+                            || name.get(0).equals("essa")
+                            || name.get(0).equals("esse")
+                            || name.get(0).equals("isso")
+                            || name.get(0).equals("aquilo"));
+            if (!name.isEmpty() && !vague) {
                 return recognized(Kind.PLAY_MEDIA, heard, joined,
                         join(name), join(nameOrig), 1);
             }
