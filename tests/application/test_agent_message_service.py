@@ -156,7 +156,7 @@ def test_list_is_owner_scoped_and_broadcast_is_visible_to_recipient():
     assert messages == [MESSAGE_ROW]
     statement = str(connection.execute.call_args.args[0])
     params = connection.execute.call_args.args[1]
-    assert "owner_id = :owner_id" in statement
+    assert "owner_id is not distinct from :owner_id" in statement
     assert "(recipient_agent = :recipient_agent OR recipient_agent IS NULL)" in statement
     assert params["owner_id"] == "owner-1"
     assert params["recipient_agent"] == "chatgpt"
@@ -333,3 +333,27 @@ def test_non_result_evidence_is_not_stamped():
         owner_id="owner-1",
     )
     assert evidence == {"pr": 952}
+
+
+def test_list_and_get_with_absent_owner_use_null_scope():
+    service = _pg_service()
+    connection = _mocked_connection(service, all_rows=[MESSAGE_ROW])
+
+    messages = service.list_messages(owner_id=None, visible_to_agent="claude")
+
+    assert messages == [MESSAGE_ROW]
+    statement = str(connection.execute.call_args.args[0])
+    params = connection.execute.call_args.args[1]
+    # IS NOT DISTINCT FROM with a NULL bind matches owner_id IS NULL
+    # rows only; visibility stays bound to the agent.
+    assert "owner_id is not distinct from :owner_id" in statement
+    assert params["owner_id"] is None
+    assert params["visible_to_agent"] == "claude"
+
+    connection = _mocked_connection(service, first=MESSAGE_ROW)
+    message = service.get_message(MESSAGE_ROW["message_id"], owner_id=None)
+    assert message == MESSAGE_ROW
+    statement = str(connection.execute.call_args.args[0])
+    params = connection.execute.call_args.args[1]
+    assert "owner_id is not distinct from :owner_id" in statement
+    assert params["owner_id"] is None
