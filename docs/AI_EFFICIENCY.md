@@ -23,6 +23,13 @@ Comandante de intermediário: coordenação é pelo ledger.
 worker: credencial provisionada pelo operador pode concedê-la, e o
 executor já existe (ferramentas `intelligence.world_model.*` no
 ToolDispatcher, host grant server-side, fail-closed sem grant).
+A bridge do mini (`app/multiagent/mini_tool_bridge.py`, flag
+`JARVIS_MINI_TOOL_BRIDGE_ENABLED` desligada por padrão) liga o ciclo do
+worker ao ToolDispatcher: sem flag a capability não é anunciada nem no
+heartbeat local nem no servidor, sem grant a execução recusa antes de
+qualquer leitura, e o teste integrado claim→execução→resultado prova o
+critério `MINI_TOOL_EXECUTOR_VERIFIED`. Provisionar o grant num mini
+real segue gate do operador.
 `repository_read`/`github_read`/`production_read` seguem fora até
 executor read-only com autorização host-backed existir e ser testado —
 anunciar sem executor é proibido pelos docs de auditoria.
