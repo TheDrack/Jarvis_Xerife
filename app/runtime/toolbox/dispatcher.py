@@ -71,6 +71,7 @@ class ToolDispatcher:
         event_sink: Optional[Callable[[ToolExecutionEvent], None]] = None,
         capability_alias_registry: CapabilityAliasRegistry | None = None,
         gateway: Any = None,
+        guarantee_hooks: Any = None,
         max_idempotency_entries: int = 10000,
     ) -> None:
         self.registry = registry
@@ -87,6 +88,12 @@ class ToolDispatcher:
         # A gateway is duck-typed: it needs an evaluate(tool_id, *,
         # effect=...) method returning a verdict with .allowed/.reason.
         self._gateway = gateway
+        # Hooks-garantia (fila C, fatia 2): registro opcional de
+        # convenções pré/pós-ação (app.domain.orchestration.
+        # guarantee_hooks). None mantém o comportamento atual; com
+        # registro, block/confirm sem confirmação impede a execução e
+        # qualquer falha de avaliação também impede (fail-closed).
+        self._guarantee_hooks = guarantee_hooks
         self._max_idempotency_entries = max(1, int(max_idempotency_entries))
         self._lock = threading.RLock()
         self._inflight: dict[tuple[str, str, str, str, str, str], str] = {}
@@ -297,6 +304,20 @@ class ToolDispatcher:
                 ),
             )
 
+        # Hooks-garantia pré-ação: convenções permanentes como
+        # checagem executável, depois de schema e antes de
+        # aprovação/autorização/execução. confirmed vem da referência
+        # de aprovação presente; o gate de approval abaixo continua
+        # exigindo a verificação completa — hook não substitui gate.
+        hook_context = None
+        if self._guarantee_hooks is not None:
+            hook_context, hook_failure = self._evaluate_guarantee_hooks(
+                envelope, manifest, phase="pre"
+            )
+            if hook_failure is not None:
+                return finish(
+                    envelope, manifest, started, started_at, hook_failure
+                )
         if manifest.risk_level != "read_only" and not envelope.approval_id:
             return finish(
                 envelope,
@@ -647,6 +668,28 @@ class ToolDispatcher:
                     self._inflight.pop(idempotency_ref, None)
 
         self._record_circuit_result(manifest, result, operation_started)
+        # Hooks-garantia pós-ação: só sobre sucesso declarado. Block
+        # aqui não desfaz efeito já ocorrido; impede declarar a ação
+        # concluída e retém a saída até a convenção ser satisfeita.
+        if (
+            hook_context is not None
+            and result.success
+            and self._guarantee_hooks is not None
+        ):
+            _, hook_failure = self._evaluate_guarantee_hooks(
+                envelope,
+                manifest,
+                phase="post",
+                context=hook_context,
+                outcome={"success": True, "status": result.status},
+            )
+            if hook_failure is not None:
+                result = hook_failure
+                # O sucesso bloqueado no pós não pode voltar como
+                # duplicata idempotente numa repetição da mesma chave.
+                if idempotency_ref is not None:
+                    with self._lock:
+                        self._completed.pop(idempotency_ref, None)
         return finish(
             envelope,
             manifest,
@@ -655,6 +698,73 @@ class ToolDispatcher:
             result,
             authorization_decision,
         )
+
+    def _evaluate_guarantee_hooks(
+        self,
+        envelope: ToolRequest,
+        manifest: ToolManifest,
+        *,
+        phase: str,
+        context: Any = None,
+        outcome: dict | None = None,
+    ) -> tuple[Any, ToolResult | None]:
+        """Avalia hooks-garantia; devolve (contexto, falha|None).
+
+        Qualquer falha de avaliação (registro malformado, import,
+        exceção fora do registro) vira rejeição fail-closed: hook que
+        quebra não libera a ação em silêncio.
+        """
+        try:
+            from app.domain.orchestration.guarantee_hooks import (
+                KIND_TOOL_CALL,
+                ActionContext,
+                HookDecision,
+            )
+
+            if context is None:
+                context = ActionContext(
+                    action=envelope.tool_id,
+                    kind=KIND_TOOL_CALL,
+                    risk=manifest.risk_level,
+                    arguments=dict(envelope.arguments or {}),
+                    confirmed=bool(envelope.approval_id),
+                    # Principal só é conhecido após autorização; não
+                    # rotular task_id como ator na trilha do hook.
+                    actor="",
+                )
+            if phase == "pre":
+                evaluation = self._guarantee_hooks.evaluate_pre(context)
+            else:
+                evaluation = self._guarantee_hooks.evaluate_post(
+                    context, outcome or {}
+                )
+            if evaluation.decision is HookDecision.ALLOW:
+                return context, None
+            if evaluation.decision is HookDecision.CONFIRM:
+                code = "hook_confirmation_required"
+                status = "rejected" if phase == "pre" else "failed"
+                message = (
+                    "Hooks-garantia exigem confirmação antes de "
+                    f"executar: {evaluation.summary()}"
+                )
+            else:
+                code = (
+                    "hook_blocked" if phase == "pre" else "hook_post_blocked"
+                )
+                status = "rejected" if phase == "pre" else "failed"
+                message = (
+                    "Hooks-garantia bloquearam a ação: "
+                    f"{evaluation.summary()}"
+                )
+            return context, self._failure(envelope, status, code, message)
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            return context, self._failure(
+                envelope,
+                "rejected" if phase == "pre" else "failed",
+                "hook_evaluation_failed",
+                "Avaliação de hooks-garantia falhou; ação bloqueada "
+                f"({type(exc).__name__}).",
+            )
 
     def _get_authorizer(self) -> Any:
         if self._authorizer is not None:
