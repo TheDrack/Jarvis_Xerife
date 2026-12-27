@@ -680,6 +680,9 @@ def _authorize_form(self, params: dict, error: str = "") -> _HTMLResponse:
         "<p>Cole o token do agente que você gerou. Ele é validado e não "
         "fica guardado nesta página; o conector recebe acesso somente "
         "leitura às mensagens desse agente.</p>"
+        "<p>Formato: o token inteiro, sem espaços — com prefixo "
+        "jarvisw_ ou o token_urlsafe longo gerado no Termux. Não cole "
+        "o SHA-256; ele é só o hash que o servidor guarda.</p>"
         "<p>Destino após autorizar: <strong>"
         + _html.escape(params.get("redirect_uri", ""))
         + "</strong>. Se você não reconhece esse destino, feche a "
@@ -720,6 +723,10 @@ async def _oauth_authorize(self, request: Request):
     if request.method == "GET":
         return self._authorize_form(params)
     token = params.get("worker_token", "").strip()
+    # Tolerate pasting the whole "TOKEN: ..." line printed by the
+    # generation command; the label is not part of the secret.
+    if token.lower().startswith("token:"):
+        token = token.split(":", 1)[1].strip()
     engine = self._resolve_engine()
     if engine is None:
         return JSONResponse({"error": "temporarily_unavailable"}, status_code=503)

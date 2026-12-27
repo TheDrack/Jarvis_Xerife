@@ -78,6 +78,27 @@ class AgentWorkerCredentialStore:
         return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
     @staticmethod
+    def _token_format_ok(token: str) -> bool:
+        """Accept issued tokens and operator-generated hash-only tokens.
+
+        Tokens minted by ``issue()`` carry the ``jarvisw_`` prefix.
+        Operator-generated tokens (the operator generates the secret on
+        his own device and only the SHA-256 hash reaches the server,
+        as for the Claude/Grok ledger credentials) have no prefix:
+        they are ``secrets.token_urlsafe(48)`` output. Rejecting them
+        on prefix alone made a correctly stored credential
+        unauthenticatable (diagnosed 27/12/2026). The hash lookup is
+        exact either way; the format gate only requires high-entropy
+        shape: urlsafe charset and at least 43 characters (~256 bits
+        when generated as instructed).
+        """
+        if not isinstance(token, str) or not 32 <= len(token) <= 256:
+            return False
+        if token.startswith(WORKER_TOKEN_PREFIX):
+            return True
+        return len(token) >= 43 and re.fullmatch(r"[A-Za-z0-9_-]+", token) is not None
+
+    @staticmethod
     def _normalize_capabilities(capabilities: list[str] | tuple[str, ...]) -> tuple[str, ...]:
         if isinstance(capabilities, str) or not isinstance(capabilities, (list, tuple)):
             raise ValueError("available_tools must be a sequence of capability strings")
@@ -209,11 +230,7 @@ class AgentWorkerCredentialStore:
 
     def authenticate(self, token: str) -> AgentWorkerPrincipal | None:
         """Resolve a bearer token to its immutable, server-stored principal."""
-        if (
-            not isinstance(token, str)
-            or not token.startswith(WORKER_TOKEN_PREFIX)
-            or not 32 <= len(token) <= 256
-        ):
+        if not self._token_format_ok(token):
             return None
 
         now = datetime.now(timezone.utc)
