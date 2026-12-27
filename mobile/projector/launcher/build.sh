@@ -51,6 +51,7 @@ javac -encoding UTF-8 -d build/test-classes \
   src/com/thedrackjesus/jarvislauncher/VoiceGuard.java \
   src/com/thedrackjesus/jarvislauncher/VoiceCommand.java \
   src/com/thedrackjesus/jarvislauncher/VoiceRoute.java \
+  src/com/thedrackjesus/jarvislauncher/VolumeSet.java \
   tests/QrCodeTest.java tests/PendingPairSessionTest.java \
   tests/ConnectQrPayloadTest.java tests/YoutubeAutoLogicTest.java \
   tests/AdSkipDetectTest.java tests/DigestApprovalTest.java \
@@ -76,7 +77,7 @@ rm -f build/res/*.flat
   -I "$ANDROID_JAR" \
   --manifest AndroidManifest.xml \
   --min-sdk-version 26 --target-sdk-version 30 -A assets \
-  --version-code 80 --version-name 4.75 \
+  --version-code 81 --version-name 4.76 \
   build/res/*.flat
 
 echo "== javac =="

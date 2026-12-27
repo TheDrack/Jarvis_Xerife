@@ -35,6 +35,9 @@ PURE_JVM_SOURCES = [
     "VoiceState.java",
     "VoiceCommandParser.java",
     "VoiceActions.java",
+    "VoiceSpeech.java",
+    "VoiceAgent.java",
+    "VoiceHistory.java",
 ]
 PURE_JVM_TESTS = [
     "LaserMathTest",
@@ -46,6 +49,9 @@ PURE_JVM_TESTS = [
     "VoiceStateTest",
     "VoiceCommandParserTest",
     "VoiceActionsTest",
+    "VoiceSpeechTest",
+    "VoiceAgentTest",
+    "VoiceHistoryTest",
 ]
 
 FORBIDDEN_SUFFIXES = {
@@ -288,7 +294,7 @@ def test_launcher_voice_pure_jvm_logic(tmp_path):
     """Voz fatia (a): estados, guardas e parser do Launcher, JVM puro."""
     sources = [
         str(LAUNCHER_PKG / name)
-        for name in ("AgentState.java", "VoiceGuard.java", "VoiceCommand.java")
+        for name in ("AgentState.java", "VoiceGuard.java", "VoiceCommand.java", "VolumeSet.java")
     ]
     tests = ["AgentStateTest", "VoiceGuardTest", "VoiceCommandTest"]
     sources += [str(LAUNCHER / "tests" / f"{name}.java") for name in tests]

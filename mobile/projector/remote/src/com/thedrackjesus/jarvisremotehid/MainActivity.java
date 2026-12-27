@@ -215,6 +215,22 @@ public class MainActivity extends Activity implements SensorEventListener {
     private String voiceChipText = "";
     private String voiceRouteLabel = "";
     private int voiceGeneration;
+    // v5.5: agent fallback (free speech -> brain), session
+    // context in process memory only, pending confirmed action,
+    // and the local conversation history (text only, on phone).
+    private final VoiceAgent.Context voiceAgentContext =
+            new VoiceAgent.Context();
+    private volatile boolean voiceAgentThinking;
+    private volatile HttpURLConnection voiceAgentConnection;
+    private VoiceCommandParser.Result voicePendingAction;
+    private long voicePendingActionUntilMs;
+    private VoiceHistory.Record voiceRecord;
+    private boolean voiceRecordSaved = true;
+    private long voiceListenStartMs;
+    private long voiceSpeechStartMs;
+    private String voiceRecordRouteWire = "";
+    private TextView voiceAgentStatusView;
+    private TextView voiceHistoryStatusView;
 
     private SensorManager sensorManager;
     private Sensor rotationSensor;
@@ -287,6 +303,10 @@ public class MainActivity extends Activity implements SensorEventListener {
         // v5.4: revive voice after an update only if it was
         // enabled before; a cold open never starts it.
         VoiceService.startAfterUpdateIfEnabled(this);
+        // Voice history retention purge on open (7d/500 cap).
+        new Thread(new Runnable() {
+            @Override public void run() { loadVoiceHistory(); }
+        }).start();
         VoiceService.setUiListener(voiceUiListener);
         handler.postDelayed(new Runnable() {
             @Override public void run() { checkRemoteUpdate(false); }
@@ -1402,6 +1422,12 @@ public class MainActivity extends Activity implements SensorEventListener {
                 boolean fromQueue) {
             voiceRouteLabel = route.label;
             renderVoice();
+            if (fromQueue && !voiceRecordSaved
+                    && voiceRecord != null
+                    && text.equals(voiceRecord.reply)) {
+                voiceRecordRouteWire = route.wire;
+                voiceSpeechStartMs = System.currentTimeMillis();
+            }
             if (fromQueue) {
                 if (voiceState == VoiceState.State.IDLE) {
                     voiceState = VoiceState.State.SPEAKING;
@@ -1418,6 +1444,12 @@ public class MainActivity extends Activity implements SensorEventListener {
                 VoiceSpeech.Route route, boolean ok, String error,
                 boolean fromQueue) {
             if (!fromQueue) return;
+            if (!voiceRecordSaved && voiceRecord != null
+                    && !voiceRecord.reply.isEmpty()) {
+                finishVoiceRecord(voiceRecord.reply,
+                        voiceRecordRouteWire);
+                voiceRecordRouteWire = "";
+            }
             handler.removeCallbacks(voiceSpeechEstimateDone);
             if (voiceState != VoiceState.State.SPEAKING) return;
             voiceTransition(ok ? VoiceState.Event.SPEECH_DONE
@@ -1494,6 +1526,19 @@ public class MainActivity extends Activity implements SensorEventListener {
                 showVoiceChip("Escuta cancelada.", 2500);
                 return;
             case THINKING:
+                if (voiceAgentThinking) {
+                    // Declared ceiling is ~12s; the button cancels
+                    // the brain wait at once, buttons never wedge.
+                    cancelVoiceAgent();
+                    voiceTransition(VoiceState.Event.RESET);
+                    markProjectorVoiceState("idle", 1000);
+                    showVoiceChip("Pensamento cancelado.", 2500);
+                    return;
+                }
+                showVoiceChip("Um instante: "
+                        + voiceState.label.toLowerCase(
+                                java.util.Locale.ROOT), 2500);
+                return;
             case EXECUTING:
                 showVoiceChip("Um instante: "
                         + voiceState.label.toLowerCase(
@@ -1539,6 +1584,7 @@ public class MainActivity extends Activity implements SensorEventListener {
             voiceState = VoiceState.State.LISTENING;
             renderVoice();
         }
+        voiceListenStartMs = System.currentTimeMillis();
         showVoiceChip("\uD83C\uDFA4 Ouvindo\u2026 fala o comando",
                 0);
         handler.removeCallbacks(voiceWatchdog);
@@ -1550,21 +1596,70 @@ public class MainActivity extends Activity implements SensorEventListener {
     private void handleVoiceFinal(List<String> alternatives) {
         handler.removeCallbacks(voiceWatchdog);
         if (voiceState != VoiceState.State.LISTENING) return;
+        long parserStart = System.currentTimeMillis();
         VoiceActions.TranscriptChoice choice =
                 VoiceActions.chooseTranscript(alternatives);
         VoiceCommandParser.Result parsed = choice.parsed;
+        long parserMs = System.currentTimeMillis() - parserStart;
         voiceLastHeard = parsed.heard;
         voiceTransition(VoiceState.Event.FINAL_TEXT);
-        markProjectorVoiceState("thinking", 15000);
+        markProjectorVoiceState("thinking", 20000);
         // Usage record: command kind only, never the transcript.
+        // The transcript lives only in the local voice history.
         HidMouseBridge.noteUsageEvent("voice",
                 "kind=" + parsed.kind
                         + " recognized=" + parsed.recognized
                         + " ambiguous=" + parsed.ambiguous);
+        beginVoiceRecord(alternatives, parsed, parserMs);
+
+        // A pending confirmed action hears sim/nao first.
+        if (voicePendingAction != null
+                && System.currentTimeMillis()
+                        <= voicePendingActionUntilMs) {
+            VoiceCommandParser.Result pending = voicePendingAction;
+            if (VoiceAgent.isYes(parsed.heard)) {
+                voicePendingAction = null;
+                voiceRecord.understood = "confirmação: sim";
+                voiceRecord.action = "executou após confirmação: "
+                        + pending.describe();
+                voiceTransition(
+                        VoiceState.Event.PARSED_RECOGNIZED);
+                showVoiceChip("\u2699 " + pending.describe()
+                        + "\u2026", 0);
+                executeVoiceCommand(pending, voiceGeneration);
+                return;
+            }
+            if (VoiceAgent.isNo(parsed.heard)) {
+                voicePendingAction = null;
+                String reply = "Tá, não faço.";
+                voiceRecord.understood = "confirmação: não";
+                voiceRecord.action = "ação cancelada: "
+                        + pending.describe();
+                voiceLastReply = reply;
+                voiceTransition(
+                        VoiceState.Event.PARSED_UNRECOGNIZED);
+                speakVoiceReply(reply, voiceGeneration);
+                return;
+            }
+            // Neither: the pending action dies, this utterance
+            // is processed on its own merits below.
+            voicePendingAction = null;
+        }
+
         if (!parsed.recognized) {
+            if (VoiceAgent.shouldAskAgent(parsed)) {
+                voiceRecord.understood = "fala livre → cérebro "
+                        + "(fallback de agente)";
+                showVoiceChip("\uD83D\uDCAD Pensando\u2026", 0);
+                askVoiceAgent(parsed.heard, voiceGeneration);
+                return;
+            }
             String reply = parsed.ambiguous
                     ? parsed.clarification
                     : VoiceActions.notUnderstoodReply(parsed.heard);
+            voiceRecord.understood = parsed.ambiguous
+                    ? "não executou: " + reply
+                    : "não entendeu";
             voiceLastReply = reply;
             voiceTransition(VoiceState.Event.PARSED_UNRECOGNIZED);
             showVoiceChip("\uD83C\uDFA4 \u201c" + parsed.heard
@@ -1572,9 +1667,613 @@ public class MainActivity extends Activity implements SensorEventListener {
             speakVoiceReply(reply, voiceGeneration);
             return;
         }
+        voiceRecord.understood = "comando: " + parsed.describe();
+        voiceRecord.action = parsed.describe();
         voiceTransition(VoiceState.Event.PARSED_RECOGNIZED);
         showVoiceChip("\u2699 " + parsed.describe() + "\u2026", 0);
         executeVoiceCommand(parsed, voiceGeneration);
+    }
+
+    // ------------------------------------- v5.5 agent fallback
+
+    /**
+     * Mobile session for the brain (server contract PR #970):
+     * login once here, refresh token in private prefs on this
+     * phone only, short access token renewed as needed. The
+     * password is never stored; tokens never logged.
+     */
+    private SharedPreferences voiceAgentPrefs() {
+        return getSharedPreferences("voice_agent", MODE_PRIVATE);
+    }
+
+    private boolean voiceAgentPaired() {
+        String refresh = voiceAgentPrefs()
+                .getString("refresh_token", "");
+        return refresh != null && !refresh.trim().isEmpty();
+    }
+
+    private String voiceAgentDeviceId() {
+        SharedPreferences prefs = voiceAgentPrefs();
+        String id = prefs.getString("device_id", "");
+        if (id == null || id.trim().isEmpty()) {
+            id = "jarvis-remote-"
+                    + java.util.UUID.randomUUID().toString();
+            prefs.edit().putString("device_id", id).apply();
+        }
+        return id;
+    }
+
+    private static final class HttpResult {
+        int code;
+        String body = "";
+        String error = "";
+    }
+
+    /** Blocking JSON POST; call off the main thread. */
+    private HttpResult voiceHttpPost(String url, String bearer,
+                                     String payloadJson,
+                                     int readTimeoutMs) {
+        HttpResult result = new HttpResult();
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(url)
+                    .openConnection();
+            voiceAgentConnection = conn;
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(readTimeoutMs);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type",
+                    "application/json; charset=utf-8");
+            if (bearer != null && !bearer.isEmpty()) {
+                conn.setRequestProperty("Authorization",
+                        "Bearer " + bearer);
+            }
+            OutputStream out = conn.getOutputStream();
+            out.write(payloadJson.getBytes("UTF-8"));
+            out.close();
+            result.code = conn.getResponseCode();
+            InputStream in = result.code >= 200
+                    && result.code < 300
+                    ? conn.getInputStream()
+                    : conn.getErrorStream();
+            if (in != null) {
+                java.io.ByteArrayOutputStream buf =
+                        new java.io.ByteArrayOutputStream();
+                byte[] chunk = new byte[4096];
+                int n;
+                while ((n = in.read(chunk)) > 0) {
+                    buf.write(chunk, 0, n);
+                    if (buf.size() > 65536) break;
+                }
+                in.close();
+                result.body = buf.toString("UTF-8");
+            }
+        } catch (java.net.SocketTimeoutException e) {
+            result.error = "timeout";
+        } catch (Throwable t) {
+            result.error = t.getClass().getSimpleName();
+        } finally {
+            if (voiceAgentConnection == conn) {
+                voiceAgentConnection = null;
+            }
+            if (conn != null) conn.disconnect();
+        }
+        return result;
+    }
+
+    /** Store a login/refresh response; true when usable. */
+    private boolean storeVoiceSession(String body) {
+        String access = VoiceActions.stringField(body,
+                "access_token");
+        String refresh = VoiceActions.stringField(body,
+                "refresh_token");
+        if (access.isEmpty() || refresh.isEmpty()) return false;
+        long expiresInSec = 900L;
+        try {
+            expiresInSec = new org.json.JSONObject(body)
+                    .optLong("expires_in", 900L);
+        } catch (Throwable ignored) {}
+        voiceAgentPrefs().edit()
+                .putString("access_token", access)
+                .putString("refresh_token", refresh)
+                .putLong("access_expires_at",
+                        System.currentTimeMillis()
+                                + expiresInSec * 1000L)
+                .apply();
+        return true;
+    }
+
+    /** Fresh access token, refreshing when near expiry. */
+    private String voiceAccessToken(boolean forceRefresh) {
+        SharedPreferences prefs = voiceAgentPrefs();
+        String access = prefs.getString("access_token", "");
+        long expiresAt = prefs.getLong("access_expires_at", 0L);
+        if (!forceRefresh && access != null
+                && !access.trim().isEmpty()
+                && System.currentTimeMillis()
+                        < expiresAt - 60000L) {
+            return access.trim();
+        }
+        String refresh = prefs.getString("refresh_token", "");
+        if (refresh == null || refresh.trim().isEmpty()) return "";
+        String payload = "{\"refresh_token\":"
+                + VoiceActions.jsonString(refresh.trim())
+                + ",\"device_id\":"
+                + VoiceActions.jsonString(voiceAgentDeviceId())
+                + "}";
+        HttpResult r = voiceHttpPost(VoiceAgent.REFRESH_ENDPOINT,
+                null, payload, 8000);
+        if (r.code >= 200 && r.code < 300
+                && storeVoiceSession(r.body)) {
+            String renewed = voiceAgentPrefs()
+                    .getString("access_token", "");
+            return renewed == null ? "" : renewed.trim();
+        }
+        return "";
+    }
+
+    private void cancelVoiceAgent() {
+        voiceGeneration++;
+        voiceAgentThinking = false;
+        HttpURLConnection conn = voiceAgentConnection;
+        voiceAgentConnection = null;
+        if (conn != null) {
+            try { conn.disconnect(); } catch (Throwable ignored) {}
+        }
+        finishVoiceRecord("cancelado pelo botão", "");
+    }
+
+    /**
+     * Free speech to the brain. Thinking state is already on;
+     * the reply is spoken on the exclusive route, and a proposed
+     * action only runs through validateAction + the existing
+     * deterministic execution path (confirmation first when the
+     * brain asks for it).
+     */
+    private void askVoiceAgent(final String text,
+                               final int generation) {
+        if (!voiceAgentPaired()) {
+            String reply = VoiceAgent.failureReply(0, "not_paired");
+            voiceLastReply = reply;
+            voiceTransition(VoiceState.Event.PARSED_UNRECOGNIZED);
+            speakVoiceReply(reply, generation);
+            return;
+        }
+        voiceAgentThinking = true;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                long start = System.currentTimeMillis();
+                String payload = VoiceAgent.payload(text,
+                        voiceAgentContext);
+                String access = voiceAccessToken(false);
+                HttpResult http = access.isEmpty()
+                        ? null
+                        : voiceHttpPost(VoiceAgent.ENDPOINT, access,
+                                payload, VoiceAgent.TIMEOUT_MS);
+                if (http != null && http.code == 401) {
+                    // One refresh + retry, never a loop.
+                    access = voiceAccessToken(true);
+                    if (!access.isEmpty()) {
+                        http = voiceHttpPost(VoiceAgent.ENDPOINT,
+                                access, payload,
+                                VoiceAgent.TIMEOUT_MS);
+                    }
+                }
+                int code = http == null ? 401 : http.code;
+                String body = http == null ? "" : http.body;
+                String error = http == null ? "" : http.error;
+                final long brainMs =
+                        System.currentTimeMillis() - start;
+                final int httpCode = code;
+                final String responseBody = body;
+                final String transportError = error;
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        voiceAgentThinking = false;
+                        if (generation != voiceGeneration) return;
+                        if (voiceRecord != null) {
+                            voiceRecord.brainMs = brainMs;
+                        }
+                        HidMouseBridge.noteUsageEvent("voice_agent",
+                                "http=" + httpCode
+                                        + " ms=" + brainMs);
+                        VoiceAgent.Response response = httpCode >= 200
+                                && httpCode < 300
+                                ? VoiceAgent.parseResponse(
+                                        responseBody)
+                                : null;
+                        if (response == null
+                                || (response.reply.isEmpty()
+                                        && response
+                                                .actionUtterance
+                                                .isEmpty())) {
+                            String serverReply = VoiceAgent
+                                    .serverFailureReply(
+                                            responseBody);
+                            String reply = !serverReply.isEmpty()
+                                    ? serverReply
+                                    : VoiceAgent.failureReply(
+                                            httpCode,
+                                            transportError);
+                            voiceLastReply = reply;
+                            voiceTransition(VoiceState.Event
+                                    .PARSED_UNRECOGNIZED);
+                            speakVoiceReply(reply, generation);
+                            return;
+                        }
+                        voiceAgentContext.add(text, response.reply);
+                        final VoiceCommandParser.Result action =
+                                VoiceAgent.validateAction(
+                                        response.actionUtterance);
+                        String reply = response.reply;
+                        if (action != null
+                                && response
+                                        .requiresConfirmation) {
+                            voicePendingAction = action;
+                            voicePendingActionUntilMs =
+                                    System.currentTimeMillis()
+                                            + 120000L;
+                            String prompt = VoiceAgent
+                                    .confirmationPrompt(action);
+                            reply = reply.isEmpty() ? prompt
+                                    : reply + " " + prompt;
+                            if (voiceRecord != null) {
+                                voiceRecord.action =
+                                        "aguardando confirmação: "
+                                                + action.describe();
+                            }
+                            voiceLastReply = reply;
+                            voiceTransition(VoiceState.Event
+                                    .PARSED_UNRECOGNIZED);
+                            showVoiceChip("\uD83D\uDD0A " + reply,
+                                    0);
+                            speakVoiceReply(reply, generation);
+                            return;
+                        }
+                        if (voiceRecord != null) {
+                            voiceRecord.action = action == null
+                                    ? "só conversa"
+                                    : "ação do cérebro: "
+                                            + action.describe();
+                        }
+                        voiceLastReply = reply;
+                        if (reply.isEmpty() && action != null) {
+                            voiceTransition(VoiceState.Event
+                                    .PARSED_RECOGNIZED);
+                            executeVoiceCommand(action, generation);
+                            return;
+                        }
+                        voiceTransition(VoiceState.Event
+                                .PARSED_UNRECOGNIZED);
+                        showVoiceChip("\uD83D\uDD0A " + reply, 0);
+                        if (action == null) {
+                            speakVoiceReply(reply, generation);
+                        } else {
+                            // Speak first, then execute through
+                            // the deterministic path.
+                            speakVoiceReply(reply, generation, false,
+                                    new Runnable() {
+                                @Override public void run() {
+                                    if (generation
+                                            != voiceGeneration) {
+                                        return;
+                                    }
+                                    voiceState = VoiceState.State
+                                            .EXECUTING;
+                                    renderVoice();
+                                    beginVoiceRecord(null, action,
+                                            -1);
+                                    voiceRecord.understood =
+                                            "ação proposta pelo "
+                                            + "cérebro, validada";
+                                    voiceRecord.action =
+                                            action.describe();
+                                    executeVoiceCommand(action,
+                                            generation);
+                                }
+                            });
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    // ------------------------------------- v5.5 voice history
+
+    private boolean voiceHistoryEnabled() {
+        return getSharedPreferences("voice_history", MODE_PRIVATE)
+                .getBoolean("enabled", true);
+    }
+
+    private File voiceHistoryFile() {
+        return new File(getFilesDir(), "voice-history.tsv");
+    }
+
+    private List<VoiceHistory.Record> loadVoiceHistory() {
+        try {
+            File file = voiceHistoryFile();
+            if (!file.exists()) return new ArrayList<>();
+            FileInputStream in = new FileInputStream(file);
+            java.io.ByteArrayOutputStream buf =
+                    new java.io.ByteArrayOutputStream();
+            byte[] chunk = new byte[8192];
+            int n;
+            while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+            in.close();
+            List<VoiceHistory.Record> records =
+                    VoiceHistory.decodeAll(buf.toString("UTF-8"));
+            int before = records.size();
+            VoiceHistory.prune(records,
+                    System.currentTimeMillis());
+            if (records.size() != before) saveVoiceHistory(records);
+            return records;
+        } catch (Throwable t) {
+            return new ArrayList<>();
+        }
+    }
+
+    private void saveVoiceHistory(
+            List<VoiceHistory.Record> records) {
+        try {
+            FileOutputStream out = new FileOutputStream(
+                    voiceHistoryFile());
+            out.write(VoiceHistory.encodeAll(records)
+                    .getBytes("UTF-8"));
+            out.close();
+        } catch (Throwable ignored) {}
+    }
+
+    private void beginVoiceRecord(List<String> alternatives,
+                                  VoiceCommandParser.Result parsed,
+                                  long parserMs) {
+        if (!voiceRecordSaved) {
+            finishVoiceRecord("", "");
+        }
+        VoiceHistory.Record record = new VoiceHistory.Record();
+        record.ts = System.currentTimeMillis();
+        if (alternatives != null) {
+            record.alternatives.addAll(alternatives);
+        }
+        record.chosen = parsed.heard;
+        record.normalized = parsed.normalized;
+        record.parserMs = parserMs;
+        record.sttMs = alternatives != null
+                && voiceListenStartMs > 0
+                ? record.ts - voiceListenStartMs : -1;
+        voiceRecord = record;
+        voiceRecordSaved = false;
+    }
+
+    /** Save the pending record once, with reply + route. */
+    private void finishVoiceRecord(String reply, String routeWire) {
+        if (voiceRecordSaved || voiceRecord == null) return;
+        voiceRecordSaved = true;
+        if (reply != null && !reply.isEmpty()) {
+            voiceRecord.reply = reply;
+        }
+        if (routeWire != null && !routeWire.isEmpty()) {
+            voiceRecord.route = "phone".equals(routeWire)
+                    ? "celular" : "projetor";
+        }
+        if (voiceSpeechStartMs > 0) {
+            voiceRecord.speechMs = System.currentTimeMillis()
+                    - voiceSpeechStartMs;
+            voiceSpeechStartMs = 0;
+        }
+        final VoiceHistory.Record done = voiceRecord;
+        final boolean enabled = voiceHistoryEnabled();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                List<VoiceHistory.Record> records =
+                        loadVoiceHistory();
+                if (VoiceHistory.append(records, done, enabled,
+                        System.currentTimeMillis())) {
+                    saveVoiceHistory(records);
+                }
+            }
+        }).start();
+    }
+
+    private void refreshVoiceSettingsLabels() {
+        if (voiceAgentStatusView != null) {
+            voiceAgentStatusView.setText(!voiceAgentPaired()
+                    ? "Cérebro: não conectado neste celular."
+                    : "Cérebro: conectado neste celular \u2713");
+        }
+        if (voiceHistoryStatusView != null) {
+            voiceHistoryStatusView.setText(
+                    (voiceHistoryEnabled()
+                            ? "Histórico ligado. "
+                            : "Histórico desligado: nada é gravado. ")
+                    + VoiceHistory.RETENTION_LABEL);
+        }
+    }
+
+    /**
+     * Login once with the Jarvis account (mobile session). The
+     * password goes only to the Jarvis-api over HTTPS and is
+     * never stored; the refresh token stays in private prefs on
+     * this phone, never on the projector, never in a log.
+     */
+    private void showVoiceAgentPairDialog() {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        final EditText user = new EditText(this);
+        user.setHint("Usuário ou e-mail do Jarvis");
+        user.setSingleLine(true);
+        final EditText pass = new EditText(this);
+        pass.setHint("Senha");
+        pass.setSingleLine(true);
+        pass.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        form.addView(user);
+        form.addView(pass);
+        new AlertDialog.Builder(this)
+                .setTitle("\uD83E\uDDE0 Conectar voz do Jarvis")
+                .setMessage("Entre uma vez com sua conta do Jarvis. "
+                        + "A senha não fica guardada; a sessão "
+                        + "fica só neste celular, nunca no "
+                        + "projetor.")
+                .setView(form)
+                .setPositiveButton("Entrar",
+                        new DialogInterface.OnClickListener() {
+                    @Override public void onClick(
+                            DialogInterface d, int w) {
+                        final String username = user.getText()
+                                .toString().trim();
+                        final String password = pass.getText()
+                                .toString();
+                        if (username.isEmpty()
+                                || password.isEmpty()) {
+                            toast("Preenche usuário e senha.");
+                            return;
+                        }
+                        toast("Conectando\u2026");
+                        new Thread(new Runnable() {
+                            @Override public void run() {
+                                String payload =
+                                        "{\"username\":"
+                                        + VoiceActions.jsonString(
+                                                username)
+                                        + ",\"password\":"
+                                        + VoiceActions.jsonString(
+                                                password)
+                                        + ",\"device_id\":"
+                                        + VoiceActions.jsonString(
+                                                voiceAgentDeviceId())
+                                        + "}";
+                                final HttpResult r = voiceHttpPost(
+                                        VoiceAgent.LOGIN_ENDPOINT,
+                                        null, payload, 10000);
+                                final boolean ok = r.code >= 200
+                                        && r.code < 300
+                                        && storeVoiceSession(
+                                                r.body);
+                                handler.post(new Runnable() {
+                                    @Override public void run() {
+                                        refreshVoiceSettingsLabels();
+                                        toast(ok
+                                                ? "Voz conectada "
+                                                        + "neste "
+                                                        + "celular \u2713"
+                                                : "Não consegui "
+                                                        + "entrar ("
+                                                        + (r.code > 0
+                                                                ? "HTTP "
+                                                                        + r.code
+                                                                : r.error)
+                                                        + "). Confere "
+                                                        + "usuário e "
+                                                        + "senha.");
+                                    }
+                                });
+                            }
+                        }).start();
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .setNeutralButton("Desconectar",
+                        new DialogInterface.OnClickListener() {
+                    @Override public void onClick(
+                            DialogInterface d, int w) {
+                        voiceAgentPrefs().edit()
+                                .remove("access_token")
+                                .remove("refresh_token")
+                                .remove("access_expires_at")
+                                .apply();
+                        refreshVoiceSettingsLabels();
+                        toast("Voz desconectada neste celular.");
+                    }
+                })
+                .show();
+    }
+
+    /** Conversation view: falou / entendeu / respondeu. */
+    private void showVoiceHistoryDialog() {
+        final List<VoiceHistory.Record> records =
+                loadVoiceHistory();
+        TextView body = new TextView(this);
+        body.setText(VoiceHistory.render(records, false));
+        body.setTextColor(Color.WHITE);
+        body.setTextSize(14);
+        body.setPadding(dp(16), dp(8), dp(16), dp(8));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(body);
+        new AlertDialog.Builder(this)
+                .setTitle("\uD83D\uDCAC Histórico de voz")
+                .setView(scroll)
+                .setPositiveButton("Fechar", null)
+                .setNeutralButton("Exportar",
+                        new DialogInterface.OnClickListener() {
+                    @Override public void onClick(
+                            DialogInterface d, int w) {
+                        exportVoiceHistory();
+                    }
+                })
+                .show();
+    }
+
+    private void exportVoiceHistory() {
+        String text = VoiceHistory.render(loadVoiceHistory(),
+                true);
+        Intent share = new Intent(Intent.ACTION_SEND);
+        share.setType("text/plain");
+        share.putExtra(Intent.EXTRA_SUBJECT,
+                "Histórico de voz do Jarvis");
+        share.putExtra(Intent.EXTRA_TEXT, text);
+        try {
+            startActivity(Intent.createChooser(share,
+                    "Exportar histórico de voz"));
+        } catch (Throwable t) {
+            toast("Não consegui abrir o compartilhamento.");
+        }
+    }
+
+    private void confirmClearVoiceHistory() {
+        new AlertDialog.Builder(this)
+                .setTitle("Apagar histórico de voz?")
+                .setMessage("Apaga todas as conversas guardadas "
+                        + "neste celular. Não tem volta.")
+                .setPositiveButton("Apagar tudo",
+                        new DialogInterface.OnClickListener() {
+                    @Override public void onClick(
+                            DialogInterface d, int w) {
+                        saveVoiceHistory(
+                                new ArrayList<VoiceHistory.Record>());
+                        toast("Histórico apagado.");
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void toggleVoiceHistory() {
+        boolean enabled = !voiceHistoryEnabled();
+        getSharedPreferences("voice_history", MODE_PRIVATE)
+                .edit().putBoolean("enabled", enabled).apply();
+        refreshVoiceSettingsLabels();
+        if (!enabled) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Histórico desligado")
+                    .setMessage("Nada novo será gravado. Quer "
+                            + "apagar também o que já está "
+                            + "guardado?")
+                    .setPositiveButton("Apagar existente",
+                            new DialogInterface.OnClickListener() {
+                        @Override public void onClick(
+                                DialogInterface d, int w) {
+                            saveVoiceHistory(new ArrayList<
+                                    VoiceHistory.Record>());
+                            toast("Histórico apagado.");
+                        }
+                    })
+                    .setNegativeButton("Manter", null)
+                    .show();
+        } else {
+            toast("Histórico ligado.");
+        }
     }
 
     private void executeVoiceCommand(
@@ -1666,6 +2365,10 @@ public class MainActivity extends Activity implements SensorEventListener {
                                             : parsed.describe();
                             if (!reply.replyText.isEmpty()) {
                                 voiceLastReply = reply.replyText;
+                                if (voiceRecord != null) {
+                                    voiceRecord.reply =
+                                            reply.replyText;
+                                }
                                 voiceTransition(VoiceState.Event
                                         .EXECUTION_DONE_SPEAKING);
                                 showVoiceChip("\u2713 " + understood
@@ -1692,6 +2395,7 @@ public class MainActivity extends Activity implements SensorEventListener {
                                             generation);
                                 }
                             } else {
+                                finishVoiceRecord("", "");
                                 voiceTransition(VoiceState.Event
                                         .EXECUTION_DONE);
                                 showVoiceChip("\u2713 Entendi: "
@@ -1768,6 +2472,21 @@ public class MainActivity extends Activity implements SensorEventListener {
                     @Override public void run() {
                         if (generation != voiceGeneration) return;
                         if (ok) {
+                            if (parsed.kind
+                                    == VoiceCommandParser.Kind
+                                            .VOLUME_SET) {
+                                // Declare the percent reading
+                                // out loud on the fallback too.
+                                String text = "Volume em "
+                                        + parsed.percent + "%.";
+                                voiceLastReply = text;
+                                voiceTransition(VoiceState.Event
+                                        .EXECUTION_DONE_SPEAKING);
+                                showVoiceChip("\u2713 " + text, 0);
+                                speakVoiceReply(text, generation);
+                                return;
+                            }
+                            finishVoiceRecord("", "");
                             voiceTransition(
                                     VoiceState.Event.EXECUTION_DONE);
                             showVoiceChip("\u2713 Entendi: "
@@ -1818,11 +2537,20 @@ public class MainActivity extends Activity implements SensorEventListener {
     private void speakVoiceReply(final String text,
                                  final int generation,
                                  boolean forcePhone) {
+        speakVoiceReply(text, generation, forcePhone, null);
+    }
+
+    private void speakVoiceReply(final String text,
+                                 final int generation,
+                                 boolean forcePhone,
+                                 final Runnable afterSpeech) {
+        voiceSpeechStartMs = System.currentTimeMillis();
         VoiceService.speak(this, text, forcePhone,
                 new VoiceService.SpeakCallback() {
             @Override public void onDone(VoiceSpeech.Route route,
                                          boolean ok,
                                          String error) {
+                finishVoiceRecord(text, route.wire);
                 if (generation != voiceGeneration) return;
                 if (voiceState != VoiceState.State.SPEAKING) return;
                 handler.removeCallbacks(voiceSpeechEstimateDone);
@@ -1836,6 +2564,7 @@ public class MainActivity extends Activity implements SensorEventListener {
                     showVoiceChip(voiceErrorMessage(route, error),
                             8000);
                 }
+                if (afterSpeech != null) afterSpeech.run();
             }
         });
     }
@@ -2641,6 +3370,58 @@ public class MainActivity extends Activity implements SensorEventListener {
                 + "O microfone s\u00f3 liga nesse toque.",
                 13, Color.rgb(160, 185, 215)));
         updateTutorialSettingsLabel();
+        // v5.5 Voz do Jarvis: brain pairing (token only on this
+        // phone) + local conversation history.
+        settingsPanel.addView(label("Voz do Jarvis", 16,
+                Color.rgb(0, 200, 255)));
+        voiceAgentStatusView = label("", 13,
+                Color.rgb(160, 185, 215));
+        settingsPanel.addView(voiceAgentStatusView);
+        settingsPanel.addView(bigButton(
+                "\uD83E\uDDE0 Conectar voz (entrar uma vez)",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                showVoiceAgentPairDialog();
+            }
+        }));
+        settingsPanel.addView(label(
+                "Comando conhecido executa na hora, sem rede. "
+                + "Fala livre (pergunta, conversa) vai ao cérebro "
+                + "do Jarvis e a resposta é falada. A sessão fica "
+                + "só neste celular, nunca no projetor.",
+                13, Color.rgb(160, 185, 215)));
+        voiceHistoryStatusView = label("", 13,
+                Color.rgb(160, 185, 215));
+        settingsPanel.addView(voiceHistoryStatusView);
+        settingsPanel.addView(bigButton(
+                "\uD83D\uDCAC Histórico de voz",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                showVoiceHistoryDialog();
+            }
+        }));
+        settingsPanel.addView(button(
+                "Exportar histórico (compartilhar)",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                exportVoiceHistory();
+            }
+        }));
+        settingsPanel.addView(button(
+                "Apagar histórico de voz",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                confirmClearVoiceHistory();
+            }
+        }));
+        settingsPanel.addView(button(
+                "Ligar/desligar histórico de voz",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                toggleVoiceHistory();
+            }
+        }));
+        refreshVoiceSettingsLabels();
         settingsPanel.addView(label("Atualização",
                 16, Color.rgb(0, 200, 255)));
         updateView = label("Remote v" + ownVersionName()
@@ -2664,7 +3445,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         laserPanel.addView(label("Laser", 16,
                 Color.rgb(0, 200, 255)));
         laserPanel.addView(label(
-                "Clique no vermelho: liga/desliga · Segurar: modo fino",
+                "Toque em Laser: liga/desliga · Segurar: modo fino",
                 13, Color.rgb(160, 185, 215)));
         cornerButton = button("Definir posicao base do laser (uma vez)",
                 new View.OnClickListener() {
@@ -2945,7 +3726,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         // mira na base fixa; segurar = modo fino lento detalhado.
         // A posicao base e definida uma vez (Configuracoes, ou no
         // primeiro uso) e nunca recalibra ao ligar/desligar.
-        pointButton = button("\u25CF", null);
+        pointButton = button("Laser", null);
         pointButton.setOnTouchListener(new View.OnTouchListener() {
             @Override public boolean onTouch(View v, MotionEvent e) {
                 if (e.getAction() == MotionEvent.ACTION_DOWN) {
@@ -2964,7 +3745,8 @@ public class MainActivity extends Activity implements SensorEventListener {
                 return true;
             }
         });
-        pointButton.setTextSize(34);
+        pointButton.setContentDescription(
+                "Laser: toque liga/desliga a mira, segurar é modo fino");
         pointButton.setMinHeight(dp(50));
         updateLaserButton();
         hv.addView(pointButton, weight());
@@ -4994,23 +5776,31 @@ public class MainActivity extends Activity implements SensorEventListener {
         wifiCmd(o);
     }
 
+    /**
+     * Botao Laser no padrao visual dos vizinhos (mesma posicao e
+     * geometria da barra). Estado ativo nao depende de cor: o
+     * rotulo muda ("Laser ligado"/"Laser fino") junto do fundo
+     * destacado.
+     */
     private void updateLaserButton() {
         if (pointButton == null) return;
         if (fineHeld) {
-            pointButton.setTextColor(Color.rgb(255, 210, 60));
+            pointButton.setText("Laser fino");
+            pointButton.setTextColor(Color.BLACK);
             pointButton.setBackground(rounded(
-                    Color.rgb(70, 45, 5),
-                    Color.rgb(255, 210, 60), 28));
+                    Color.rgb(255, 210, 60),
+                    Color.WHITE, 14));
         } else if (laserOn) {
-            pointButton.setTextColor(Color.WHITE);
+            pointButton.setText("Laser ligado");
+            pointButton.setTextColor(Color.BLACK);
             pointButton.setBackground(rounded(
-                    Color.rgb(220, 30, 30),
-                    Color.rgb(255, 120, 120), 28));
+                    Color.rgb(0, 220, 200),
+                    Color.WHITE, 14));
         } else {
-            pointButton.setTextColor(Color.rgb(255, 40, 40));
-            pointButton.setBackground(rounded(
-                    Color.rgb(48, 10, 16),
-                    Color.rgb(255, 40, 40), 28));
+            pointButton.setText("Laser");
+            pointButton.setTextColor(Color.WHITE);
+            pointButton.setBackground(buttonBg(
+                    Color.rgb(18, 38, 68), Color.rgb(0, 110, 160)));
         }
     }
 
@@ -5050,7 +5840,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         syncLaserToCurrentPose();
         updateLaserButton();
         if (statusView != null) statusView.setText(
-                "laser ligado \u2014 mova o celular, toque no vermelho para congelar");
+                "laser ligado \u2014 mova o celular, toque em Laser para congelar");
         tutorialOnAction(Tutorial.Action.LASER);
     }
 
@@ -5121,7 +5911,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         updateLaserButton();
         HidMouseBridge.noteUsageEvent("laser_fine_end", "");
         if (statusView != null) statusView.setText(fineWasOn
-                ? "laser ligado \u2014 mova o celular, toque no vermelho para congelar"
+                ? "laser ligado \u2014 mova o celular, toque em Laser para congelar"
                 : "laser desligado \u2014 ponteiro congelado onde esta");
     }
 

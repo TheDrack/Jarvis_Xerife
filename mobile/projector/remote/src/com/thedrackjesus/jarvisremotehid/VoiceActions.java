@@ -100,6 +100,9 @@ final class VoiceActions {
             case BACK: return remoteKeyPayload("back");
             case VOLUME_UP: return remoteKeyPayload("vol_up");
             case VOLUME_DOWN: return remoteKeyPayload("vol_down");
+            case VOLUME_SET:
+                return "{\"action\":\"volume_set\",\"percent\":"
+                        + parsed.percent + "}";
             case PAUSE:
             case PLAY:
                 // DPAD_CENTER is the proven pause/resume route in

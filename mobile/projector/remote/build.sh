@@ -41,7 +41,9 @@ javac -encoding UTF-8 -d build/test-classes \
   src/com/thedrackjesus/jarvisremotehid/VoiceCommandParser.java \
   src/com/thedrackjesus/jarvisremotehid/VoiceActions.java \
   src/com/thedrackjesus/jarvisremotehid/VoiceSpeech.java \
-  tests/LaserMathTest.java tests/DiagTest.java tests/UsageLogTest.java tests/HybridPadTest.java tests/HidCommandQueueTest.java tests/FallbackRouterTest.java tests/AppShortcutsTest.java tests/RemoteUpdateTest.java tests/TutorialTest.java tests/ConnectLinkTest.java tests/DiscoveryTest.java tests/QrPayloadTest.java tests/ConnectFlowTest.java tests/VoiceStateTest.java tests/VoiceCommandParserTest.java tests/VoiceActionsTest.java tests/VoiceSpeechTest.java
+  src/com/thedrackjesus/jarvisremotehid/VoiceAgent.java \
+  src/com/thedrackjesus/jarvisremotehid/VoiceHistory.java \
+  tests/LaserMathTest.java tests/DiagTest.java tests/UsageLogTest.java tests/HybridPadTest.java tests/HidCommandQueueTest.java tests/FallbackRouterTest.java tests/AppShortcutsTest.java tests/RemoteUpdateTest.java tests/TutorialTest.java tests/ConnectLinkTest.java tests/DiscoveryTest.java tests/QrPayloadTest.java tests/ConnectFlowTest.java tests/VoiceStateTest.java tests/VoiceCommandParserTest.java tests/VoiceActionsTest.java tests/VoiceSpeechTest.java tests/VoiceAgentTest.java tests/VoiceHistoryTest.java
 java -cp build/test-classes com.thedrackjesus.jarvisremotehid.LaserMathTest
 java -cp build/test-classes com.thedrackjesus.jarvisremotehid.DiagTest
 java -cp build/test-classes com.thedrackjesus.jarvisremotehid.UsageLogTest
@@ -59,6 +61,8 @@ java -cp build/test-classes com.thedrackjesus.jarvisremotehid.VoiceStateTest
 java -cp build/test-classes com.thedrackjesus.jarvisremotehid.VoiceCommandParserTest
 java -cp build/test-classes com.thedrackjesus.jarvisremotehid.VoiceActionsTest
 java -cp build/test-classes com.thedrackjesus.jarvisremotehid.VoiceSpeechTest
+java -cp build/test-classes com.thedrackjesus.jarvisremotehid.VoiceAgentTest
+java -cp build/test-classes com.thedrackjesus.jarvisremotehid.VoiceHistoryTest
 
 echo "== aapt2 compile/link =="
 mkdir -p build/classes build/dex build/res
@@ -68,7 +72,7 @@ rm -f build/res/*.flat
   -I "$ANDROID_JAR" \
   --manifest AndroidManifest.xml \
   --min-sdk-version 28 --target-sdk-version 31 \
-  --version-code 54 --version-name 5.4 \
+  --version-code 55 --version-name 5.5 \
   build/res/*.flat
 
 echo "== javac =="
