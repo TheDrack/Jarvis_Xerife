@@ -421,7 +421,7 @@ class LedgerGateway:
                 if authorization.lower().startswith("bearer "):
                     token = authorization[7:].strip()
             if not token:
-                await gateway._deny(send, 401, "Worker credential is required")
+                await gateway._deny(send, 401, "Worker credential is required", scope=scope)
                 return
             engine = gateway._resolve_engine()
             if engine is None:
@@ -441,7 +441,10 @@ class LedgerGateway:
                 return
             if principal is None:
                 await gateway._deny(
-                    send, 401, "Worker credential is invalid, expired, or revoked"
+                    send,
+                    401,
+                    "Worker credential is invalid, expired, or revoked",
+                    scope=scope,
                 )
                 return
             if LEDGER_READ_CAPABILITY not in tuple(principal.available_tools or ()):
@@ -458,11 +461,24 @@ class LedgerGateway:
         return app
 
     @staticmethod
-    async def _deny(send, status_code: int, detail: str) -> None:
+    async def _deny(send, status_code: int, detail: str, scope=None) -> None:
         body = _json.dumps({"detail": detail}).encode("utf-8")
         headers = [(b"content-type", b"application/json")]
         if status_code == 401:
-            headers.append((b"www-authenticate", b"Bearer"))
+            # MCP authorization discovery: point the client at the
+            # protected-resource metadata so connector forms without a
+            # header field can start the OAuth flow instead of reading
+            # the 401 as an invalid URL.
+            base = _scope_base_url(scope) if scope else ""
+            if base:
+                challenge = (
+                    'Bearer resource_metadata="'
+                    f"{base}/.well-known/oauth-protected-resource/mcp/ledger"
+                    f'", scope="{LEDGER_READ_CAPABILITY}"'
+                )
+            else:
+                challenge = "Bearer"
+            headers.append((b"www-authenticate", challenge.encode("latin-1")))
         await send(
             {
                 "type": "http.response.start",
@@ -475,3 +491,335 @@ class LedgerGateway:
 
 def create_ledger_gateway(**kwargs) -> LedgerGateway:
     return LedgerGateway(**kwargs)
+
+
+# ---------------------------------------------------------------------------
+# OAuth discovery for connector forms without a header field (Grok route,
+# diagnosed 27/12/2026)
+#
+# Some MCP clients (the Grok custom-connector form) offer only name + URL:
+# no header field. They validate the URL with an unauthenticated MCP
+# handshake and, per the MCP authorization spec, expect a 401 carrying
+# WWW-Authenticate: Bearer resource_metadata="<url>", then RFC 9728
+# protected-resource metadata, then an OAuth 2.1 authorization server.
+# A bare 401 with well-known 404s is read as "invalid URL" and the form
+# never offers a token field.
+#
+# This gateway therefore also acts as its own minimal authorization
+# server, behind the same flag:
+# - Discovery documents name only this resource and this issuer; they
+#   leak no tool and no message.
+# - /oauth/authorize is where the operator pastes the per-agent worker
+#   token he generated himself. The token is validated against the
+#   credential store (read grant required) and never stored: the
+#   authorization code is single-use, PKCE-bound, five-minute, in-memory.
+# - /oauth/token exchanges the code (PKCE verifier required) for the
+#   worker token itself as the bearer access token. No new credential
+#   type exists; revocation and expiry stay in the credential store.
+# - Dynamic client registration is accepted for https redirect URIs so
+#   connector forms can register themselves; a client_id that is itself
+#   an https URL (client-id metadata document style) is also accepted.
+# Reading still requires a valid credential on every MCP request: the
+# discovery surface grants nothing by itself.
+# ---------------------------------------------------------------------------
+
+import base64 as _base64
+import hashlib as _hashlib
+import html as _html
+import secrets as _secrets
+import time as _time
+from urllib.parse import urlencode as _urlencode
+
+from starlette.responses import HTMLResponse as _HTMLResponse
+from starlette.responses import RedirectResponse as _RedirectResponse
+from starlette.routing import Route as _Route
+
+_OAUTH_CODE_TTL_SECONDS = 300
+
+
+def _request_base_url(request: Request) -> str:
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip()
+    scheme = proto or request.url.scheme
+    host = request.headers.get("host", "").strip() or request.url.netloc
+    return f"{scheme}://{host}"
+
+
+def _scope_base_url(scope) -> str:
+    headers = {
+        key.decode("latin-1").lower(): value.decode("latin-1")
+        for key, value in scope.get("headers", [])
+    }
+    proto = headers.get("x-forwarded-proto", "").split(",")[0].strip()
+    scheme = proto or scope.get("scheme", "https")
+    host = headers.get("host", "").strip()
+    return f"{scheme}://{host}" if host else ""
+
+
+class _OAuthState:
+    """In-memory client registrations and authorization codes.
+
+    Deliberately ephemeral: a restart drops pending codes and client
+    registrations, and the connector simply re-registers. Nothing here
+    is a credential store.
+    """
+
+    def __init__(self):
+        self.clients: dict[str, dict[str, Any]] = {}
+        self.codes: dict[str, dict[str, Any]] = {}
+
+
+def _pkce_matches(verifier: str, challenge: str) -> bool:
+    digest = _hashlib.sha256(verifier.encode("ascii")).digest()
+    computed = _base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return _secrets.compare_digest(computed, challenge)
+
+
+def _valid_redirect_uri(uri: str) -> bool:
+    if uri.startswith("https://"):
+        return True
+    return uri.startswith("http://127.0.0.1") or uri.startswith(
+        "http://localhost"
+    )
+
+
+# Attach OAuth behaviour to the gateway class defined above.
+def _gateway_oauth_init(self) -> None:
+    if not hasattr(self, "_oauth"):
+        self._oauth = _OAuthState()
+
+
+def _protected_resource_metadata(self, request: Request) -> JSONResponse:
+    base = _request_base_url(request)
+    return JSONResponse(
+        {
+            "resource": f"{base}/mcp/ledger",
+            "authorization_servers": [base],
+            "bearer_methods_supported": ["header"],
+            "scopes_supported": [LEDGER_READ_CAPABILITY],
+            "resource_name": "Jarvis Ledger Gateway",
+        }
+    )
+
+
+def _authorization_server_metadata(self, request: Request) -> JSONResponse:
+    base = _request_base_url(request)
+    return JSONResponse(
+        {
+            "issuer": base,
+            "authorization_endpoint": f"{base}/oauth/authorize",
+            "token_endpoint": f"{base}/oauth/token",
+            "registration_endpoint": f"{base}/oauth/register",
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code"],
+            "code_challenge_methods_supported": ["S256"],
+            "token_endpoint_auth_methods_supported": ["none"],
+            "scopes_supported": [LEDGER_READ_CAPABILITY],
+        }
+    )
+
+
+async def _oauth_register(self, request: Request) -> JSONResponse:
+    _gateway_oauth_init(self)
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    redirect_uris = [
+        str(uri) for uri in (payload.get("redirect_uris") or []) if uri
+    ]
+    if not redirect_uris or not all(_valid_redirect_uri(u) for u in redirect_uris):
+        return JSONResponse(
+            {
+                "error": "invalid_redirect_uri",
+                "error_description": "redirect_uris must be https (or loopback http)",
+            },
+            status_code=400,
+        )
+    client_id = "jarvis-client-" + _secrets.token_urlsafe(24)
+    self._oauth.clients[client_id] = {"redirect_uris": redirect_uris}
+    return JSONResponse(
+        {
+            "client_id": client_id,
+            "redirect_uris": redirect_uris,
+            "grant_types": ["authorization_code"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+        },
+        status_code=201,
+    )
+
+
+def _oauth_client_allowed(self, client_id: str, redirect_uri: str) -> bool:
+    _gateway_oauth_init(self)
+    if not _valid_redirect_uri(redirect_uri):
+        return False
+    registered = self._oauth.clients.get(client_id)
+    if registered is not None:
+        return redirect_uri in registered["redirect_uris"]
+    # Client-id metadata document style: the client_id is an https URL.
+    return client_id.startswith("https://")
+
+
+def _authorize_form(self, params: dict, error: str = "") -> _HTMLResponse:
+    hidden = "".join(
+        f'<input type="hidden" name="{_html.escape(k)}" '
+        f'value="{_html.escape(v)}">'
+        for k, v in params.items()
+        if v
+    )
+    error_html = (
+        f'<p style="color:#c00">{_html.escape(error)}</p>' if error else ""
+    )
+    return _HTMLResponse(
+        "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+        "<title>Jarvis Ledger — autorizar conector</title></head>"
+        "<body style=\"font-family:sans-serif;max-width:28rem;margin:2rem auto;"
+        "padding:0 1rem\">"
+        "<h1>Jarvis Ledger</h1>"
+        "<p>Cole o token do agente que você gerou. Ele é validado e não "
+        "fica guardado nesta página; o conector recebe acesso somente "
+        "leitura às mensagens desse agente.</p>"
+        "<p>Destino após autorizar: <strong>"
+        + _html.escape(params.get("redirect_uri", ""))
+        + "</strong>. Se você não reconhece esse destino, feche a "
+        "página sem colar o token.</p>"
+        f"{error_html}"
+        "<form method=\"post\" action=\"/oauth/authorize\">"
+        f"{hidden}"
+        "<label>Token do agente<br>"
+        "<input type=\"password\" name=\"worker_token\" required "
+        "autocomplete=\"off\" style=\"width:100%;padding:.6rem\"></label>"
+        "<p><button type=\"submit\" style=\"padding:.6rem 1.2rem\">"
+        "Autorizar</button></p></form></body></html>"
+    )
+
+
+async def _oauth_authorize(self, request: Request):
+    _gateway_oauth_init(self)
+    if request.method == "GET":
+        params = dict(request.query_params)
+    else:
+        form = await request.form()
+        params = {k: str(v) for k, v in form.items()}
+    client_id = params.get("client_id", "")
+    redirect_uri = params.get("redirect_uri", "")
+    if params.get("response_type") != "code":
+        return JSONResponse(
+            {"error": "unsupported_response_type"}, status_code=400
+        )
+    if not client_id or not self._oauth_client_allowed(client_id, redirect_uri):
+        return JSONResponse({"error": "invalid_client"}, status_code=400)
+    if params.get("code_challenge_method", "S256") != "S256" or not params.get(
+        "code_challenge"
+    ):
+        return JSONResponse(
+            {"error": "invalid_request", "error_description": "PKCE S256 required"},
+            status_code=400,
+        )
+    if request.method == "GET":
+        return self._authorize_form(params)
+    token = params.get("worker_token", "").strip()
+    engine = self._resolve_engine()
+    if engine is None:
+        return JSONResponse({"error": "temporarily_unavailable"}, status_code=503)
+    try:
+        principal = AgentWorkerCredentialStore(engine).authenticate(token)
+    except Exception:
+        logger.error("ledger-gateway oauth credential lookup failed")
+        return JSONResponse({"error": "temporarily_unavailable"}, status_code=503)
+    if principal is None or LEDGER_READ_CAPABILITY not in tuple(
+        principal.available_tools or ()
+    ):
+        return self._authorize_form(
+            {k: v for k, v in params.items() if k != "worker_token"},
+            error="Token inválido, expirado, revogado ou sem leitura do ledger.",
+        )
+    code = _secrets.token_urlsafe(32)
+    self._oauth.codes[_hashlib.sha256(code.encode()).hexdigest()] = {
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "code_challenge": params["code_challenge"],
+        "worker_token": token,
+        "agent_id": principal.agent_id,
+        "expires_at": _time.time() + _OAUTH_CODE_TTL_SECONDS,
+    }
+    query = {"code": code}
+    if params.get("state"):
+        query["state"] = params["state"]
+    separator = "&" if "?" in redirect_uri else "?"
+    return _RedirectResponse(
+        f"{redirect_uri}{separator}{_urlencode(query)}", status_code=302
+    )
+
+
+async def _oauth_token(self, request: Request) -> JSONResponse:
+    _gateway_oauth_init(self)
+    form = await request.form()
+    params = {k: str(v) for k, v in form.items()}
+    if params.get("grant_type") != "authorization_code":
+        return JSONResponse({"error": "unsupported_grant_type"}, status_code=400)
+    code = params.get("code", "")
+    record = self._oauth.codes.pop(
+        _hashlib.sha256(code.encode()).hexdigest(), None
+    )
+    if record is None or record["expires_at"] < _time.time():
+        return JSONResponse({"error": "invalid_grant"}, status_code=400)
+    if params.get("client_id") != record["client_id"]:
+        return JSONResponse({"error": "invalid_grant"}, status_code=400)
+    if params.get("redirect_uri") != record["redirect_uri"]:
+        return JSONResponse({"error": "invalid_grant"}, status_code=400)
+    verifier = params.get("code_verifier", "")
+    if not verifier or not _pkce_matches(verifier, record["code_challenge"]):
+        return JSONResponse({"error": "invalid_grant"}, status_code=400)
+    logger.info("ledger-gateway oauth token issued agent=%s", record["agent_id"])
+    return JSONResponse(
+        {
+            "access_token": record["worker_token"],
+            "token_type": "Bearer",
+            "scope": LEDGER_READ_CAPABILITY,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def _oauth_routes(self):
+    return [
+        _Route(
+            "/.well-known/oauth-protected-resource/mcp/ledger",
+            lambda r: self._protected_resource_metadata(r),
+            methods=["GET"],
+        ),
+        _Route(
+            "/.well-known/oauth-protected-resource",
+            lambda r: self._protected_resource_metadata(r),
+            methods=["GET"],
+        ),
+        _Route(
+            "/.well-known/oauth-authorization-server",
+            lambda r: self._authorization_server_metadata(r),
+            methods=["GET"],
+        ),
+        _Route(
+            "/.well-known/openid-configuration",
+            lambda r: self._authorization_server_metadata(r),
+            methods=["GET"],
+        ),
+        _Route("/oauth/register", self._oauth_register, methods=["POST"]),
+        _Route(
+            "/oauth/authorize",
+            self._oauth_authorize,
+            methods=["GET", "POST"],
+        ),
+        _Route("/oauth/token", self._oauth_token, methods=["POST"]),
+    ]
+
+
+LedgerGateway._protected_resource_metadata = _protected_resource_metadata
+LedgerGateway._authorization_server_metadata = _authorization_server_metadata
+LedgerGateway._oauth_register = _oauth_register
+LedgerGateway._oauth_client_allowed = _oauth_client_allowed
+LedgerGateway._authorize_form = _authorize_form
+LedgerGateway._oauth_authorize = _oauth_authorize
+LedgerGateway._oauth_token = _oauth_token
+LedgerGateway.oauth_routes = _oauth_routes

@@ -255,3 +255,157 @@ def test_absent_owner_is_null_scope_not_503(gateway_client_no_owner):
     # stays bound to the authenticated agent.
     assert structured["messages"][0]["owner_id"] is None
     assert structured["messages"][0]["visible_to"] == "claude"
+
+
+# --- OAuth discovery (Grok connector form: name + URL, no header field) ---
+
+import base64
+import hashlib
+from urllib.parse import parse_qs, urlparse
+
+
+@pytest.fixture()
+def oauth_client(monkeypatch):
+    monkeypatch.setattr(gateway_module, "AgentMessageService", FakeLedgerService)
+    engine = _engine()
+    gateway = create_ledger_gateway(engine=engine, owner_id=OWNER)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        async with gateway.lifespan():
+            yield
+
+    app = FastAPI(lifespan=lifespan)
+    app.router.routes.extend(gateway.oauth_routes())
+    app.mount("/mcp/ledger", gateway.app)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        yield client, engine
+
+
+def test_401_points_at_protected_resource_metadata(oauth_client):
+    client, _engine = oauth_client
+    response = _rpc(client, None, "initialize")
+    assert response.status_code == 401
+    challenge = response.headers["www-authenticate"]
+    assert "resource_metadata=" in challenge
+    assert "/.well-known/oauth-protected-resource/mcp/ledger" in challenge
+    assert "agent_message.read" in challenge
+
+
+def test_discovery_documents_name_only_this_resource(oauth_client):
+    client, _engine = oauth_client
+    metadata = client.get("/.well-known/oauth-protected-resource/mcp/ledger")
+    assert metadata.status_code == 200
+    body = metadata.json()
+    assert body["resource"].endswith("/mcp/ledger")
+    assert body["bearer_methods_supported"] == ["header"]
+    assert body["scopes_supported"] == ["agent_message.read"]
+    assert "jarvis_message_list" not in metadata.text
+
+    server = client.get("/.well-known/oauth-authorization-server")
+    assert server.status_code == 200
+    doc = server.json()
+    assert doc["authorization_endpoint"].endswith("/oauth/authorize")
+    assert doc["token_endpoint"].endswith("/oauth/token")
+    assert doc["code_challenge_methods_supported"] == ["S256"]
+
+
+def _pkce():
+    verifier = "test-verifier-" + "x" * 40
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+        .rstrip(b"=")
+        .decode()
+    )
+    return verifier, challenge
+
+
+def test_oauth_flow_issues_worker_token_as_bearer(oauth_client):
+    client, engine = oauth_client
+    token = _issue(engine, "grok", ["agent_message.read"])
+    redirect_uri = "https://grok.com/connectors/callback"
+    registration = client.post(
+        "/oauth/register", json={"redirect_uris": [redirect_uri]}
+    )
+    assert registration.status_code == 201
+    client_id = registration.json()["client_id"]
+
+    verifier, challenge = _pkce()
+    params = {
+        "response_type": "code",
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "state": "state-1",
+    }
+    form = client.get("/oauth/authorize", params=params)
+    assert form.status_code == 200
+    assert "worker_token" in form.text
+
+    authorized = client.post(
+        "/oauth/authorize",
+        data={**params, "worker_token": token},
+        follow_redirects=False,
+    )
+    assert authorized.status_code == 302
+    query = parse_qs(urlparse(authorized.headers["location"]).query)
+    assert query["state"] == ["state-1"]
+    code = query["code"][0]
+
+    exchanged = client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "code_verifier": verifier,
+        },
+    )
+    assert exchanged.status_code == 200
+    assert exchanged.json()["access_token"] == token
+    assert exchanged.json()["token_type"] == "Bearer"
+
+    # The issued bearer reads through the gateway as grok.
+    tools = _rpc(client, exchanged.json()["access_token"], "tools/list")
+    assert tools.status_code == 200
+
+    # The code is single-use.
+    replay = client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "code_verifier": verifier,
+        },
+    )
+    assert replay.status_code == 400
+
+
+def test_oauth_authorize_rejects_bad_token_and_bad_redirect(oauth_client):
+    client, engine = oauth_client
+    _issue(engine, "grok", ["agent_message.read"])
+    verifier, challenge = _pkce()
+    params = {
+        "response_type": "code",
+        "client_id": "https://grok.com/client-metadata.json",
+        "redirect_uri": "https://grok.com/connectors/callback",
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    }
+    rejected = client.post(
+        "/oauth/authorize",
+        data={**params, "worker_token": "jarvisw_" + "x" * 48},
+        follow_redirects=False,
+    )
+    assert rejected.status_code == 200
+    assert "inválido" in rejected.text
+
+    bad_redirect = client.get(
+        "/oauth/authorize",
+        params={**params, "redirect_uri": "http://evil.example/callback"},
+    )
+    assert bad_redirect.status_code == 400
