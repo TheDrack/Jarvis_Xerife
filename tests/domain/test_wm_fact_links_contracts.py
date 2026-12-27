@@ -261,8 +261,12 @@ def test_value_change_event_item4():
     assert change.after_assertion_id == b.assertion_id
     assert change.delta_number == 5.5
     entry = result.current_state[0]
-    assert entry.vigente_assertion_id == b.assertion_id
-    assert entry.contradicted is False
+    # Decision 27/12/2026: both still active with incompatible values
+    # is contradiction, even with different valid_from; the change
+    # event above records the transition, no silent winner.
+    assert entry.vigente_assertion_id is None
+    assert entry.contradicted is True
+    assert set(entry.contending_assertion_ids) == {a.assertion_id, b.assertion_id}
 
 
 def test_conflict_preserved_no_silent_winner_item5():
@@ -298,7 +302,10 @@ def test_late_assertion_does_not_regress_item6():
         (current, late), scope_id=SCOPE, now=T0 + timedelta(hours=10)
     )
     entry = result.current_state[0]
-    assert entry.vigente_assertion_id == current.assertion_id
+    # Both active and incompatible: contradiction, no silent winner
+    # (decision 27/12/2026), even though one arrived late.
+    assert entry.vigente_assertion_id is None
+    assert entry.contradicted is True
     # History ordered by validity: 70 -> 85, never rewritten by arrival.
     assert [e.delta_number for e in result.change_events] == [None, 15.0]
 

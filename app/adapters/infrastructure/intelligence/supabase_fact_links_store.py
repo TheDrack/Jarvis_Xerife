@@ -231,16 +231,27 @@ class SupabaseFactLinksStore:
         """
         source_list = tuple(sources)
         assertion_list = tuple(assertions)
-        sustaining = frozenset(s.source_id for s in source_list if s.can_sustain)
+        # Finding A: sustaining uses the COMPLETE known source set
+        # (batch union stored), and the projection runs over all
+        # stored assertions after insert, so persisted state equals
+        # rebuild_projection instead of diverging on partial batches.
+        stored_sources = {s.source_id: s for s in self.load_sources()}
+        for s in source_list:
+            stored_sources[s.source_id] = s
+        sustaining = frozenset(
+            s.source_id for s in stored_sources.values() if s.can_sustain
+        )
+        counts_sources = self.upsert_sources(source_list)
+        counts_assertions = self.insert_assertions(assertion_list)
         projection = project_assertions(
-            assertion_list,
+            self.load_assertions(scope_id),
             scope_id=scope_id,
             now=now,
             sustaining_source_ids=sustaining,
         )
         return {
-            "sources": self.upsert_sources(source_list),
-            "assertions": self.insert_assertions(assertion_list),
+            "sources": counts_sources,
+            "assertions": counts_assertions,
             "change_events": self.insert_change_events(projection.change_events),
             "relations": self.insert_relations(tuple(relations)),
             "link_evaluations": self.insert_link_evaluations(tuple(evaluations)),

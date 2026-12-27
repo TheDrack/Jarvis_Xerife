@@ -65,8 +65,11 @@ def test_bolsa_headline_becomes_percent_change_assertion() -> None:
     assert profile.source_reliability.method == "source-class-default"
     assert profile.observation_confidence is not None
     assert profile.observation_confidence.value == 1.0
-    assert profile.identity_match_confidence is None
-    assert profile.assertion_confidence is None
+    # Slice 4: declared methods for identity and assertion.
+    assert profile.identity_match_confidence is not None
+    assert profile.identity_match_confidence.method == "gazetteer-unambiguous-match"
+    assert profile.assertion_confidence is not None
+    assert profile.assertion_confidence.method == "assertion-completeness"
 
 
 def test_price_headline_with_brl_value() -> None:
@@ -208,7 +211,8 @@ def test_republications_are_one_origin_with_propagations() -> None:
     origin = ingestor.origins[0]
     assert origin.outlet_count == 3
     assert origin.independent_origin_count == 1
-    assert ingestor.independent_origin_count("index:ibovespa", "percent_change") == 1
+    # Quarantined sources never enter the quorum (finding C).
+    assert ingestor.independent_origin_count("index:ibovespa", "percent_change") == 0
 
 
 def test_independent_stories_count_as_two_origins() -> None:
@@ -234,7 +238,7 @@ def test_independent_stories_count_as_two_origins() -> None:
     result = ingestor.ingest_items(items, observed_at=NOW)
     assert len(result.assertions) == 2
     assert result.propagations == ()
-    assert ingestor.independent_origin_count("index:ibovespa", "percent_change") == 2
+    assert ingestor.independent_origin_count("index:ibovespa", "percent_change") == 0
 
 
 def test_unresolved_headline_is_residue_never_assertion() -> None:
