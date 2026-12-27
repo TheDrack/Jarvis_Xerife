@@ -424,9 +424,15 @@ class LedgerGateway:
                 await gateway._deny(send, 401, "Worker credential is required")
                 return
             engine = gateway._resolve_engine()
-            if engine is None or gateway._resolve_owner() is None:
+            if engine is None:
                 await gateway._deny(send, 503, "Ledger gateway is not configured")
                 return
+            # No configured owner is not a misconfiguration: messages
+            # published via PostgREST carry owner_id NULL, so an absent
+            # JARVIS_LEDGER_WORKER_OWNER_ID scopes reads to owner_id
+            # IS NULL and visible_to_agent remains the isolation rule.
+            # Authentication still runs first, so an invalid token is
+            # 401 here, never 503.
             try:
                 principal = AgentWorkerCredentialStore(engine).authenticate(token)
             except Exception:
