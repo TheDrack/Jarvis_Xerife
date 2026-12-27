@@ -373,12 +373,21 @@ consulta de ligações na ferramenta dos agentes.
 
 ### Fatia 4 — decisões de 2026-12-27 (revisão adversarial do Claude)
 
-- **Método de confiança:** `identity_match_confidence`
-  (`gazetteer-unambiguous-match` v1) e `assertion_confidence`
-  (`assertion-completeness` v1) ganham método declarado e versionado;
-  `supported` exige corroboração independente sustentante acima do
-  limiar, sem contraprova e dimensões não nulas. Sem método, fica
-  `candidate`.
+- **Método de confiança (desenho aprovado em 2026-12-27):**
+  `identity_match_confidence` pelo método `identity-namespace-match`
+  v1 — 1,0 só com identificador oficial único em namespace da
+  allowlist versionada; nome/posição/score é candidato com `null`;
+  identificador sensível só via HMAC com segredo versionado, sem
+  chave ativa é `null` e nada persiste em claro; rotação de chave
+  com re-hash auditado em lote, chave antiga só aposenta após prova.
+  `assertion_confidence` pelo método
+  `assertion-independent-corroboration` v1 — quarentena não
+  contribui, contraprova sustentante derruba para `null` com
+  evidências preservadas, identidade `null` não herda confiança.
+  Limiar de `supported`: duas origens independentes com
+  independência por cadeia de fonte (mesma agência/agregador conta
+  uma origem só; cadeia não declarada pesa metade no valor).
+  Produtor deixa as duas dimensões `null`; o julgador computa.
 - **Conflito temporal é contradição:** assertions ativas incompatíveis
   com `valid_from` diferentes geram `contradicted` com as duas
   evidências preservadas, sem vencedor silencioso (projetor v2).

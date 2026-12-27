@@ -62,12 +62,11 @@ EXTRACTION_METHOD = "deterministic-headline-extraction"
 EXTRACTION_VERSION = "1"
 COMPLETENESS_METHOD = "extraction-completeness"
 COMPLETENESS_VERSION = "1"
-# Slice 4 confidence methods (decision 27/12/2026): declared, versioned.
-IDENTITY_METHOD = "gazetteer-unambiguous-match"
-IDENTITY_VERSION = "1"
-IDENTITY_UNAMBIGUOUS_VALUE = 0.95
-ASSERTION_METHOD = "assertion-completeness"
-ASSERTION_VERSION = "1"
+# Approved design 27/12/2026: identity (identity-namespace-match v1)
+# and assertion (assertion-independent-corroboration v1) confidence
+# are judged later by the cluster judge, never baked into the
+# producer profile. A gazetteer name match is an IdentityCandidate
+# with null identity; corroboration is unknown at production time.
 
 # Title-similarity threshold for same-origin grouping. Declared policy,
 # versioned with the ingestor; republications of one wire text sit far
@@ -475,13 +474,12 @@ def extract_assertions(title: str) -> tuple[tuple[_Extraction, ...], Optional[st
 def _confidence_profile(
     source: SourceRecord, completeness: float
 ) -> ObservationConfidenceProfile:
-    """Full profile with declared methods for every dimension.
+    """Producer profile: reliability + completeness only.
 
-    Identity: extraction only emits on an unambiguous single gazetteer
-    candidate, so the match quality is the declared policy value.
-    Assertion: extraction completeness of the emitted predicate;
-    corroboration is judged later by the cluster judge, never baked
-    into the producer number.
+    Identity and assertion stay null at production (approved design
+    27/12/2026): a gazetteer name match is a candidate, not an
+    official namespace match, and corroboration does not exist yet.
+    The deterministic judge computes assertion confidence later.
     """
     return ObservationConfidenceProfile(
         source_reliability=source_class_reliability(source.source_class),
@@ -490,16 +488,8 @@ def _confidence_profile(
             method=COMPLETENESS_METHOD,
             version=COMPLETENESS_VERSION,
         ),
-        identity_match_confidence=ConfidenceDimension(
-            value=IDENTITY_UNAMBIGUOUS_VALUE,
-            method=IDENTITY_METHOD,
-            version=IDENTITY_VERSION,
-        ),
-        assertion_confidence=ConfidenceDimension(
-            value=completeness,
-            method=ASSERTION_METHOD,
-            version=ASSERTION_VERSION,
-        ),
+        identity_match_confidence=None,
+        assertion_confidence=None,
     )
 
 

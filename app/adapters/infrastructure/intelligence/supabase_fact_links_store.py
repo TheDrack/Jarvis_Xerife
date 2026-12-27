@@ -278,6 +278,7 @@ class SupabaseFactLinksStore:
                 corroborations=int(row.get("corroborations") or 0),
                 contradictions=int(row.get("contradictions") or 0),
                 quarantined=bool(row["quarantined"]),
+                chain_id=row.get("chain_id"),
             )
             for row in self._select(SOURCES_TABLE)
         )
