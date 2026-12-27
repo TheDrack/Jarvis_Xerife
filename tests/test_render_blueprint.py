@@ -108,3 +108,93 @@ def test_prod_cloud_declares_llm_deps_with_version_bounds():
         assert ">=" in declared[package] and "<" in declared[package], (
             f"{package} needs lower and upper version bounds: {declared[package]}"
         )
+
+
+def _declared_requirements(path: Path, _seen: set[Path] | None = None) -> dict[str, str]:
+    """Package -> requirement line, resolving ``-r`` includes."""
+    seen = _seen if _seen is not None else set()
+    path = path.resolve()
+    if path in seen:
+        return {}
+    seen.add(path)
+    declared: dict[str, str] = {}
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("-r "):
+            declared.update(
+                _declared_requirements(path.parent / line[3:].strip(), seen)
+            )
+            continue
+        name = line
+        for separator in (">=", "<=", "==", "~=", "!=", ">", "<", "["):
+            name = name.split(separator)[0]
+        declared[name.strip().lower()] = line
+    return declared
+
+
+def test_cloud_requirement_sets_declare_mcp_for_ledger_gateway():
+    """Regression: PR #982 gateway never mounted in production.
+
+    ``jarvis_ledger_mcp`` imports ``mcp.server.fastmcp`` at module import
+    and ``api_server`` skips the mount on any import error, so a cloud
+    set without ``mcp`` turns the flag on and still answers 404. The
+    live Render build installs the root ``requirements.txt``; the
+    blueprint in ``render.yaml`` installs ``requirements/prod-cloud.txt``
+    and the headless API set is ``requirements/api.txt``. Every set that
+    can run ``api_server`` must declare ``mcp`` with version bounds.
+    """
+    repo = BLUEPRINT_PATH.parent
+    for relative in (
+        "requirements.txt",
+        "requirements/prod-cloud.txt",
+        "requirements/api.txt",
+    ):
+        declared = _declared_requirements(repo / relative)
+        assert "mcp" in declared, (
+            f"{relative} must declare mcp or the ledger gateway "
+            "silently fails to mount"
+        )
+        assert ">=1.30" in declared["mcp"] and "<2" in declared["mcp"], (
+            f"mcp needs the tested bounds in {relative}: {declared['mcp']}"
+        )
+
+
+def test_ledger_gateway_mounts_and_refuses_unauthenticated():
+    """The gateway must mount with the declared cloud dependencies.
+
+    No ``importorskip`` here on purpose: the full-suite CI job installs
+    only the root cloud set, and skipping is exactly how the missing
+    dependency shipped. Mounted and unauthenticated means 401, not the
+    404 production answered while ``mcp`` was undeclared.
+    """
+    from contextlib import asynccontextmanager
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.adapters.edge.jarvis_ledger_mcp import (
+        create_ledger_gateway,
+        ledger_gateway_enabled,
+    )
+
+    assert ledger_gateway_enabled(
+        {"JARVIS_LEDGER_MCP_GATEWAY_ENABLED": "true"}
+    ) is True
+    gateway = create_ledger_gateway()
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        async with gateway.lifespan():
+            yield
+
+    app = FastAPI(lifespan=lifespan)
+    app.mount("/mcp/ledger", gateway.app)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/mcp/ledger/",
+            headers={"Accept": "application/json, text/event-stream"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        )
+    assert response.status_code == 401
