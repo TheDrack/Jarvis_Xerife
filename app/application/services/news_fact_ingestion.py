@@ -49,6 +49,7 @@ from app.domain.intelligence.contracts import (
 from app.domain.intelligence.fact_links import (
     Assertion,
     AssertionValue,
+    ChainStatus,
     SourceClass,
     SourceRecord,
     source_class_reliability,
@@ -73,6 +74,56 @@ COMPLETENESS_VERSION = "1"
 # above it, distinct stories about one entity sit far below.
 SAME_ORIGIN_SIMILARITY_THRESHOLD = 0.8
 
+# Source-chain policy (owner decision 2026-12-27): curated map,
+# entry only by evidence, starts EMPTY, never inferred from the
+# domain. A domain absent from the map is honestly chain-unknown:
+# reduced corroboration weight, never sustains supported alone,
+# never excluded. Adding an entry requires its evidence reference
+# and a policy version bump; the map restricts nothing -- every
+# source still enters as evidence (B1).
+CHAIN_POLICY_METHOD = "curated-evidence-chain-map"
+CHAIN_POLICY_VERSION = "1"
+
+
+class ChainAssignment(BaseModel):
+    """Chain attribution for one publisher domain, before grouping."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    chain_id: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    chain_status: ChainStatus = ChainStatus.UNKNOWN
+    chain_method: str = Field(default=CHAIN_POLICY_METHOD, min_length=1, max_length=80)
+    chain_version: str = Field(default=CHAIN_POLICY_VERSION, min_length=1, max_length=20)
+
+
+class ChainPolicyEntry(BaseModel):
+    """One curated domain -> chain mapping, evidence mandatory."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    chain_id: str = Field(min_length=1, max_length=200)
+    evidence_ref: str = Field(min_length=1, max_length=500)
+
+
+class SourceChainPolicy(BaseModel):
+    """Versioned server-side chain map; empty by construction."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    version: str = Field(default=CHAIN_POLICY_VERSION, min_length=1, max_length=20)
+    entries: dict[str, ChainPolicyEntry] = Field(default_factory=dict)
+
+    def assign(self, domain: str) -> ChainAssignment:
+        normalized = domain.strip().lower().removeprefix("www.")
+        entry = self.entries.get(normalized)
+        if entry is None:
+            return ChainAssignment(chain_version=self.version)
+        return ChainAssignment(
+            chain_id=entry.chain_id,
+            chain_status=ChainStatus.DECLARED,
+            chain_version=self.version,
+        )
+
+
+EMPTY_CHAIN_POLICY = SourceChainPolicy()
+
 
 # ---------------------------------------------------------------------------
 # Raw observation: the immutable evidence record for one briefing item.
@@ -93,6 +144,12 @@ class RawNewsObservation(BaseModel):
     published_at: Optional[datetime] = None
     observed_at: datetime
     content_hash: str = Field(min_length=64, max_length=64)
+    # Chain attributed at observation creation, before origin
+    # grouping, so grouping/judging never see an unattributed item.
+    chain_id: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    chain_status: ChainStatus = ChainStatus.UNKNOWN
+    chain_method: str = Field(default=CHAIN_POLICY_METHOD, min_length=1, max_length=80)
+    chain_version: str = Field(default=CHAIN_POLICY_VERSION, min_length=1, max_length=20)
 
     @property
     def evidence_ref(self) -> str:
@@ -508,10 +565,15 @@ class NewsFactIngestor:
     activates production or changes flags.
     """
 
-    def __init__(self, scope_id: str = "global:public-news") -> None:
+    def __init__(
+        self,
+        scope_id: str = "global:public-news",
+        chain_policy: SourceChainPolicy = EMPTY_CHAIN_POLICY,
+    ) -> None:
         if not scope_id.strip():
             raise ValueError("scope_id is required")
         self.scope_id = scope_id
+        self.chain_policy = chain_policy
         self._sources: dict[str, SourceRecord] = {}
         self._observations: dict[str, RawNewsObservation] = {}
         self._origins: dict[str, OriginGroup] = {}
@@ -662,6 +724,7 @@ class NewsFactIngestor:
         source_name = str(item.get("source") or "").strip()
         domain = publisher_domain_for(url, source_name)
         published_at = _parse_datetime(item.get("published_at"))
+        chain = self.chain_policy.assign(domain)
         return RawNewsObservation(
             scope_id=self.scope_id,
             topic_id=topic_id[:80],
@@ -673,6 +736,10 @@ class NewsFactIngestor:
             published_at=published_at,
             observed_at=now,
             content_hash=_content_hash(title, source_name, url),
+            chain_id=chain.chain_id,
+            chain_status=chain.chain_status,
+            chain_method=chain.chain_method,
+            chain_version=chain.chain_version,
         )
 
     def _register_source(
@@ -680,12 +747,22 @@ class NewsFactIngestor:
     ) -> tuple[SourceRecord, bool]:
         existing = self._sources.get(observation.source_id)
         if existing is not None:
-            updated = existing.model_copy(
-                update={
-                    "last_seen_at": max(existing.last_seen_at, now),
-                    "items_seen": existing.items_seen + 1,
-                }
-            )
+            update: dict[str, Any] = {
+                "last_seen_at": max(existing.last_seen_at, now),
+                "items_seen": existing.items_seen + 1,
+            }
+            # Curated evidence may arrive after first sight: a newly
+            # declared chain upgrades the record. The reverse never
+            # happens silently -- an empty/unknown policy does not
+            # erase a declared chain already on record.
+            if observation.chain_status is ChainStatus.DECLARED:
+                update.update(
+                    chain_id=observation.chain_id,
+                    chain_status=observation.chain_status,
+                    chain_method=observation.chain_method,
+                    chain_version=observation.chain_version,
+                )
+            updated = existing.model_copy(update=update)
             self._sources[observation.source_id] = updated
             return updated, False
         record = SourceRecord(
@@ -697,6 +774,10 @@ class NewsFactIngestor:
             last_seen_at=now,
             items_seen=1,
             quarantined=True,
+            chain_id=observation.chain_id,
+            chain_status=observation.chain_status,
+            chain_method=observation.chain_method,
+            chain_version=observation.chain_version,
         )
         self._sources[record.source_id] = record
         return record, True

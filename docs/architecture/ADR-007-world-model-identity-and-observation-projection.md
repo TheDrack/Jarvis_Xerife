@@ -398,3 +398,19 @@ consulta de ligações na ferramenta dos agentes.
   projeção sobre todas as assertions armazenadas; quórum só com
   origens `can_sustain`; título curto não colapsa por tokens;
   `touched_sources` persiste `items_seen`.
+
+- **Cadeia de origem completa (2026-12-27):** mapa curado por
+  evidência, começando vazio, sem inferir pelo domínio; entrada só
+  com `evidence_ref` e versão de política
+  (`curated-evidence-chain-map`). Ingestão atribui
+  `chain_id/chain_status/chain_method/chain_version` na observação,
+  antes do agrupamento de origem, e no registro dinâmico da fonte;
+  evidência tardia promove `unknown -> declared`, política vazia
+  nunca apaga cadeia declarada. Cadeia desconhecida reduz peso,
+  é nomeada pelo julgador e nunca sustenta `supported` sozinha
+  (F1, PR #988), sem excluir a fonte da contagem de evidência.
+  Migration `20261227140000_fact_links_source_chain.sql` preparada
+  e provada em descartável, não aplicada; produção e flag seguem
+  gate separado, junto das migrations anteriores. Reescrita de
+  agência com similaridade abaixo de 0,8 não agrupada como mesma
+  origem é limitação declarada (teste g, xfail estrito).
