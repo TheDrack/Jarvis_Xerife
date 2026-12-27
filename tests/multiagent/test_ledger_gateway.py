@@ -46,6 +46,7 @@ class FakeLedgerService:
                     "recipient_agent": "claude",
                     "content": "ola claude",
                     "visible_to": kwargs.get("visible_to_agent"),
+                    "owner_id": kwargs.get("owner_id"),
                 }
             ],
             "next_cursor": None,
@@ -195,3 +196,62 @@ def test_revoked_token_fails_closed(gateway_client):
     assert _rpc(client, token, "tools/list").status_code == 200
     AgentWorkerCredentialStore(engine).revoke_agent("claude")
     assert _rpc(client, token, "tools/list").status_code == 401
+
+
+@pytest.fixture()
+def gateway_client_no_owner(monkeypatch):
+    """Gateway with no JARVIS_LEDGER_WORKER_OWNER_ID: null scope."""
+    monkeypatch.setattr(gateway_module, "AgentMessageService", FakeLedgerService)
+    monkeypatch.delenv("JARVIS_LEDGER_WORKER_OWNER_ID", raising=False)
+    engine = _engine()
+    gateway = create_ledger_gateway(engine=engine, owner_id=None)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        async with gateway.lifespan():
+            yield
+
+    app = FastAPI(lifespan=lifespan)
+    app.mount("/mcp/ledger", gateway.app)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        yield client, engine
+
+
+def test_absent_owner_is_null_scope_not_503(gateway_client_no_owner):
+    client, engine = gateway_client_no_owner
+    # No token and invalid token are 401 even without a configured
+    # owner: authentication runs before any owner scoping.
+    assert _rpc(client, None, "tools/list").status_code == 401
+    assert _rpc(client, "jarvisw_" + "x" * 48, "tools/list").status_code == 401
+
+    token = _issue(engine, "claude", ["agent_message.read", "agent_message.publish"])
+    init = _rpc(
+        client,
+        token,
+        "initialize",
+        {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"},
+        },
+    )
+    assert init.status_code == 200
+
+    # Read-only by construction even in the null scope.
+    tools = _rpc(client, token, "tools/list", request_id=2)
+    names = [tool["name"] for tool in tools.json()["result"]["tools"]]
+    assert sorted(names) == sorted(GATEWAY_READ_TOOLS)
+
+    call = _rpc(
+        client,
+        token,
+        "tools/call",
+        {"name": "jarvis_message_list", "arguments": {"limit": 5}},
+        request_id=3,
+    )
+    assert call.status_code == 200
+    structured = call.json()["result"]["structuredContent"]
+    # Null scope reaches the service as owner_id=None and visibility
+    # stays bound to the authenticated agent.
+    assert structured["messages"][0]["owner_id"] is None
+    assert structured["messages"][0]["visible_to"] == "claude"
