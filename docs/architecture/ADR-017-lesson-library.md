@@ -64,7 +64,8 @@ uso — injetada na tarefa certa, sem custo de modelo por tarefa.
   verificação do host e evidência referenciada, e exige uso
   registrado antes. Útil fecha 25% da distância até 1 (nunca
   certeza); não útil multiplica por 0,70 — mesmos fatores da
-  cristalização. Três não úteis seguidos quarentenam; confiança
+  cristalização. Duas falhas verificadas seguidas quarentenam
+  (critério aprovado pelo Comandante em 27/12/2026, ADR-018); confiança
   abaixo de 0,20 com 5+ usos aposenta. Sair de circulação não
   apaga histórico. Liberação de quarentena é só dele, com motivo,
   sem restaurar confiança; aposentada é terminal — lição nova com
