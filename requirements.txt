@@ -49,5 +49,11 @@ httpx>=0.25.0
 requests>=2.31.0
 google-auth>=2.40.0
 
+# Ledger MCP gateway (api_server mounts /mcp/ledger behind
+# JARVIS_LEDGER_MCP_GATEWAY_ENABLED; jarvis_ledger_mcp imports
+# mcp.server.fastmcp at module import, so the cloud set that the
+# Render build installs must declare it or the mount is skipped).
+mcp>=1.30,<2
+
 # Respan SDK tracing for direct Python LLM SDK calls (optional without RESPAN_API_KEY).
 respan-ai==4.2.4
