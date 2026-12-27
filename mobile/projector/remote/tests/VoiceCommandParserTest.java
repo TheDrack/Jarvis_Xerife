@@ -194,6 +194,11 @@ public final class VoiceCommandParserTest {
         kind("Abrir Galinha Pintadinha no YouTube",
                 VoiceCommandParser.Kind.PLAY_MEDIA);
         kind("abre o YouTube", VoiceCommandParser.Kind.OPEN_APP);
+        kind("quero ouvir Galinha Pintadinha",
+                VoiceCommandParser.Kind.PLAY_MEDIA);
+        check("galinha pintadinha".equals(
+                p("quero ouvir Galinha Pintadinha").argument),
+                "media quero arg");
 
         System.out.println("VoiceCommandParserTest: all checks passed");
     }

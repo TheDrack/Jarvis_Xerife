@@ -159,6 +159,9 @@ public final class VoiceCommandTest {
                 "media youtube arg");
         kind(VoiceCommand.Kind.OPEN_APP, "abre o YouTube");
         kind(VoiceCommand.Kind.MUSICAS_BOAS, "toca musicas boas");
+        kind(VoiceCommand.Kind.PLAY_MEDIA,
+                "quero ouvir Galinha Pintadinha");
+        kind(VoiceCommand.Kind.NONE, "por favor");
 
         System.out.println("VoiceCommandTest OK (" + checks + " checks)");
     }

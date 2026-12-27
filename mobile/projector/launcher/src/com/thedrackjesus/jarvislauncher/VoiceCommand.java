@@ -211,7 +211,7 @@ final class VoiceCommand {
         // toca no YouTube do projetor; metodo cristalizado
         // parametrizado "tocar <conteudo> no YouTube" (ADR-015).
         String[] mediaVerbs = {"coloca ", "colocar ", "toca ",
-                "tocar ", "poe ", "por ", "bota ", "botar ",
+                "tocar ", "poe ", "bota ", "botar ",
                 "quero ouvir ", "quero assistir "};
         for (String verb : mediaVerbs) {
             if (n.startsWith(verb)) {

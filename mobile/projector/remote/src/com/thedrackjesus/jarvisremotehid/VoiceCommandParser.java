@@ -281,11 +281,20 @@ final class VoiceCommandParser {
         // named X. Mirror of the Launcher parser.
         int mediaAt = indexOfAny(core, "coloca", "colocar", "toca",
                 "tocar", "poe", "bota", "botar");
-        if (mediaAt == 0 && core.size() >= 2) {
+        int mediaSkip = 1;
+        if (mediaAt != 0 && core.size() >= 3
+                && core.get(0).equals("quero")
+                && (core.get(1).equals("ouvir")
+                        || core.get(1).equals("assistir"))) {
+            mediaAt = 0;
+            mediaSkip = 2;
+        }
+        if (mediaAt == 0 && core.size() > mediaSkip) {
             List<String> name = new ArrayList<>(
-                    core.subList(1, core.size()));
+                    core.subList(mediaSkip, core.size()));
             List<String> nameOrig = new ArrayList<>(
-                    orig.subList(Math.min(1, orig.size()), orig.size()));
+                    orig.subList(Math.min(mediaSkip, orig.size()),
+                            orig.size()));
             stripMediaEdges(name, nameOrig);
             if (!name.isEmpty()) {
                 return recognized(Kind.PLAY_MEDIA, heard, joined,
