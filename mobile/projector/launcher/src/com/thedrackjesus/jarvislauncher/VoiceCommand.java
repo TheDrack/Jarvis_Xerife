@@ -33,6 +33,7 @@ final class VoiceCommand {
         NAV_UP("nav_up"), NAV_DOWN("nav_down"),
         NAV_LEFT("nav_left"), NAV_RIGHT("nav_right"),
         VOLUME_UP("volume_up"), VOLUME_DOWN("volume_down"),
+        VOLUME_SET("volume_set"),
         VOLUME_MUTE("volume_mute"), VOLUME_UNMUTE("volume_unmute"),
         PAUSE("pause"), RESUME("resume"),
         OPEN_APP("open_app"), MUSICAS_BOAS("musicas_boas"),
@@ -50,12 +51,23 @@ final class VoiceCommand {
         final String arg;         // nome do app (open_app) ou ""
         final int repeat;         // passos de volume (1..5)
         final String normalized;  // texto normalizado que casou
+        final int percent;        // volume absoluto 0..100, ou -1
+        // Forma de volume absoluto fora de 0..100: nao executa,
+        // quem chama recusa falando (nunca chute).
+        final boolean percentOutOfRange;
 
         Parsed(Kind kind, String arg, int repeat, String normalized) {
+            this(kind, arg, repeat, normalized, -1, false);
+        }
+
+        Parsed(Kind kind, String arg, int repeat, String normalized,
+               int percent, boolean percentOutOfRange) {
             this.kind = kind;
             this.arg = arg;
             this.repeat = repeat;
             this.normalized = normalized;
+            this.percent = percent;
+            this.percentOutOfRange = percentOutOfRange;
         }
 
         boolean recognized() {
@@ -151,6 +163,11 @@ final class VoiceCommand {
             return new Parsed(Kind.NAV_RIGHT, "", 1, n);
         }
 
+        // Volume absoluto percentual ("volume 40" = 40%, numero
+        // por extenso ate cem), espelho do parser do Remote.
+        Parsed volumeSet = parseVolumeSet(n);
+        if (volumeSet != null) return volumeSet;
+
         // Volume com repeticao opcional ("aumenta o volume 3 vezes").
         int repeat = repeatCount(n);
         String base = stripRepeat(n);
@@ -168,7 +185,7 @@ final class VoiceCommand {
             return new Parsed(Kind.VOLUME_DOWN, "", repeat, n);
         }
         if (oneOf(n, "mudo", "mutar", "silencia", "silenciar",
-                "tira o som", "sem som", "volume zero")) {
+                "tira o som", "sem som")) {
             return new Parsed(Kind.VOLUME_MUTE, "", 1, n);
         }
         if (oneOf(n, "desmutar", "volta o som", "com som",
@@ -203,6 +220,133 @@ final class VoiceCommand {
         }
 
         return new Parsed(Kind.NONE, "", 1, n);
+    }
+
+    // ---- volume absoluto percentual (espelho do Remote) ----
+
+    private static final String[] UNITS = {
+            "zero", "um", "dois", "tres", "quatro", "cinco",
+            "seis", "sete", "oito", "nove", "dez", "onze", "doze",
+            "treze", "catorze", "quinze", "dezesseis", "dezessete",
+            "dezoito", "dezenove"};
+    private static final String[] TENS = {
+            "", "", "vinte", "trinta", "quarenta", "cinquenta",
+            "sessenta", "setenta", "oitenta", "noventa"};
+
+    /**
+     * "volume 40" / "coloca o volume em quarenta" / "abaixa pra
+     * dez por cento" -> VOLUME_SET. Null se nao e essa forma;
+     * NONE com percentOutOfRange se e a forma mas fora de 0..100.
+     */
+    private static Parsed parseVolumeSet(String n) {
+        java.util.List<String> t = new java.util.ArrayList<>(
+                java.util.Arrays.asList(n.split(" ")));
+        boolean verb = false;
+        if (!t.isEmpty() && oneOf(t.get(0), "coloca", "colocar",
+                "poe", "bota", "botar", "deixa", "deixar", "ajusta",
+                "ajustar", "muda", "mudar", "define", "definir",
+                "abaixa", "abaixar", "baixa", "baixar", "diminui",
+                "diminuir", "aumenta", "aumentar", "sobe", "subir")) {
+            verb = true;
+            t.remove(0);
+        }
+        if (!t.isEmpty() && t.get(0).equals("o")) t.remove(0);
+        boolean named = false;
+        if (!t.isEmpty() && (t.get(0).equals("volume")
+                || t.get(0).equals("som"))) {
+            named = true;
+            t.remove(0);
+        }
+        if (!named && !verb) return null;
+        if (!named && (t.isEmpty() || !oneOf(t.get(0), "pra",
+                "para", "em"))) {
+            return null;
+        }
+        if (!t.isEmpty() && oneOf(t.get(0), "pra", "para", "em",
+                "no", "na")) {
+            t.remove(0);
+        }
+        if (!t.isEmpty() && t.get(0).equals("o")) t.remove(0);
+        if (t.size() >= 2 && t.get(t.size() - 2).equals("por")
+                && t.get(t.size() - 1).equals("cento")) {
+            t = new java.util.ArrayList<>(
+                    t.subList(0, t.size() - 2));
+        }
+        if (t.isEmpty()) return null;
+        Integer value = parsePercentNumber(t);
+        if (value == null) return null;
+        if (value < 0 || value > 100) {
+            return new Parsed(Kind.NONE, "", 1, n, value, true);
+        }
+        return new Parsed(Kind.VOLUME_SET, "", 1, n, value, false);
+    }
+
+    /** Digitos ou extenso ate cem; "cento e X" passa de 100. */
+    static Integer parsePercentNumber(java.util.List<String> t) {
+        if (t == null || t.isEmpty()) return null;
+        if (t.size() == 1 && t.get(0).matches("[0-9]+")) {
+            try {
+                return Integer.parseInt(t.get(0));
+            } catch (NumberFormatException e) {
+                return 101;
+            }
+        }
+        if (t.size() == 1 && t.get(0).equals("cem")) return 100;
+        int total = 0;
+        int i = 0;
+        if (t.get(0).equals("cento")) {
+            total = 100;
+            i = 1;
+            if (i < t.size() && t.get(i).equals("e")) i++;
+            if (i >= t.size()) return null;
+        }
+        for (int d = 2; d < TENS.length; d++) {
+            if (t.get(i).equals(TENS[d])) {
+                total += d * 10;
+                i++;
+                if (i == t.size()) return total;
+                if (t.get(i).equals("e")) i++;
+                if (i >= t.size()) return null;
+                Integer unit = unitValue(t.get(i));
+                if (unit == null || unit == 0 || unit > 9) {
+                    return null;
+                }
+                total += unit;
+                i++;
+                return i == t.size() ? total : null;
+            }
+        }
+        Integer unit = unitValue(t.get(i));
+        if (unit == null) return null;
+        total += unit;
+        i++;
+        return i == t.size() ? total : null;
+    }
+
+    private static Integer unitValue(String token) {
+        for (int i = 0; i < UNITS.length; i++) {
+            if (UNITS[i].equals(token)) return i;
+        }
+        if (token.equals("uma")) return 1;
+        if (token.equals("duas")) return 2;
+        if (token.equals("quatorze")) return 14;
+        if (token.equals("dezasseis")) return 16;
+        if (token.equals("dezassete")) return 17;
+        return null;
+    }
+
+    /** Percentual -> nivel da faixa real (max lido do aparelho). */
+    static int percentToLevel(int percent, int maxLevel) {
+        if (maxLevel <= 0) return 0;
+        int p = Math.max(0, Math.min(100, percent));
+        return (int) Math.round(p * (double) maxLevel / 100.0);
+    }
+
+    /** Nivel aplicado -> percentual inteiro p/ declarar. */
+    static int levelToPercent(int level, int maxLevel) {
+        if (maxLevel <= 0) return 0;
+        int l = Math.max(0, Math.min(maxLevel, level));
+        return (int) Math.round(l * 100.0 / maxLevel);
     }
 
     private static String stripArticle(String s) {

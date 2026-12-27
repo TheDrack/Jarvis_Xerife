@@ -77,14 +77,14 @@ final class Tutorial {
                 + "YouTube, músicas e os apps favoritos, a um toque.",
                 Target.SHORTCUTS, Action.SHORTCUTS),
         new Step("6. Laser — tente você! 🔴",
-                "Toque no botão vermelho destacado para ligar a "
+                "Toque no botão Laser destacado para ligar a "
                 + "mira, mova o celular apontando para a tela e "
-                + "toque de novo para congelar. Segurar o vermelho "
+                + "toque de novo para congelar. Segurar o Laser "
                 + "é o modo fino, bem devagarinho.",
                 Target.LASER, Action.LASER),
         new Step("7. Home e Voltar — tente você! ⌂",
                 "Home sempre volta para a tela inicial do Jarvis, "
-                + "de qualquer lugar. Voltar (ao lado do vermelho) "
+                + "de qualquer lugar. Voltar (ao lado do Laser) "
                 + "retorna uma tela. Aperte o Home destacado agora.",
                 Target.HOME, Action.HOME),
         new Step("8. Conectar a IA (Jarvis)",

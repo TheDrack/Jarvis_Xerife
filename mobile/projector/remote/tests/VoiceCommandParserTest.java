@@ -153,6 +153,38 @@ public final class VoiceCommandParserTest {
         check(p("conta uma piada").heard.equals("conta uma piada"),
                 "heard text preserved for the spoken reply");
 
+        // v5.5 absolute volume percent: digits, words, forms.
+        check(p("volume 40").kind
+                == VoiceCommandParser.Kind.VOLUME_SET
+                && p("volume 40").percent == 40, "volume 40 = 40%");
+        check(p("volume 10").percent == 10, "volume 10 = 10%");
+        check(p("coloca o volume em 40").percent == 40,
+                "coloca o volume em N");
+        check(p("abaixa pra 40").percent == 40, "abaixa pra N");
+        check(p("volume quarenta").percent == 40,
+                "volume quarenta (extenso)");
+        check(p("volume dez por cento").percent == 10,
+                "volume dez por cento");
+        check(p("volume quarenta e cinco").percent == 45,
+                "extenso composto");
+        check(p("volume cem").percent == 100, "volume cem");
+        check(p("volume zero").percent == 0, "volume zero");
+        check(p("volume 40").describe().contains("40%"),
+                "describe declares percent");
+        ambiguous("volume 150");
+        ambiguous("volume cento e vinte");
+        // Case/punctuation normalization never regresses.
+        check(p("Volume 40").percent == 40, "Volume 40 maiuscula");
+        check(p("VOLUME 10").percent == 10, "VOLUME 10 caixa alta");
+        check(p("Volume quarenta.").percent == 40,
+                "Volume quarenta. pontuacao");
+        kind("VOLTAR", VoiceCommandParser.Kind.BACK);
+        kind("M\u00fasicas Boas!", VoiceCommandParser.Kind.MUSIC_GOOD);
+        // Regression: steps and mute unchanged.
+        kind("volume mais", VoiceCommandParser.Kind.VOLUME_UP);
+        kind("abaixa o volume", VoiceCommandParser.Kind.VOLUME_DOWN);
+        kind("mudo", VoiceCommandParser.Kind.MUTE);
+
         System.out.println("VoiceCommandParserTest: all checks passed");
     }
 }
