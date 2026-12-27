@@ -252,3 +252,220 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+# ---------------------------------------------------------------------------
+# Public gateway (Claude ledger route, approved 27/12/2026)
+#
+# The per-agent server above binds loopback and fixes one agent at
+# startup. A remote MCP client (Claude as a custom connector) cannot use
+# that shape: it connects to the public API service and presents its own
+# worker token per request. This gateway is that shape, mounted by
+# api_server at /mcp/ledger ONLY when JARVIS_LEDGER_MCP_GATEWAY_ENABLED
+# is truthy (default off; enabling it in production and issuing the
+# token are operator gates).
+#
+# Boundaries, all fail-closed:
+# - No token, an invalid/expired/revoked token, or a token without
+#   agent_message.read never reaches a tool (401/403 before MCP).
+# - Initial scope is READ-ONLY by construction: only list/get tools are
+#   exposed, and the client is built with the read capability alone, so
+#   even a token that also carries agent_message.publish cannot publish
+#   or supersede through this gateway. Receipt writing is a later slice,
+#   after this route is proven.
+# - Identity comes from the credential principal, never from tool
+#   arguments. Visibility is the service's visible_to_agent rule.
+# - Only the token hash exists server-side (AgentWorkerCredentialStore);
+#   the audit log records agent/credential/tool, never the token.
+# ---------------------------------------------------------------------------
+
+import contextvars
+import json as _json
+
+from app.adapters.infrastructure.agent_worker_credentials import (
+    LEDGER_READ_CAPABILITY,
+)
+
+GATEWAY_FLAG_ENV = "JARVIS_LEDGER_MCP_GATEWAY_ENABLED"
+GATEWAY_READ_TOOLS = ("jarvis_message_list", "jarvis_message_get")
+
+_gateway_principal: contextvars.ContextVar = contextvars.ContextVar(
+    "jarvis_ledger_gateway_principal", default=None
+)
+
+
+def ledger_gateway_enabled(env: dict | None = None) -> bool:
+    source = os.environ if env is None else env
+    return str(source.get(GATEWAY_FLAG_ENV, "")).strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+class LedgerGateway:
+    """Stateless MCP gateway over the ledger, authenticated per request."""
+
+    def __init__(self, *, engine=None, database_url: str | None = None, owner_id: str | None = None):
+        self._engine = engine
+        self._database_url = database_url
+        self._owner_id = (owner_id or "").strip() or None
+        try:
+            from mcp.server.transport_security import TransportSecuritySettings
+
+            # Public host: DNS-rebinding host allowlists are a loopback
+            # control; here the per-request worker token is the boundary.
+            transport_security = TransportSecuritySettings(
+                enable_dns_rebinding_protection=False
+            )
+        except Exception:  # pragma: no cover - older SDK without the setting
+            transport_security = None
+        self.mcp = FastMCP(
+            "Jarvis Ledger Gateway",
+            instructions=(
+                "Read-only view of the append-only inter-agent message "
+                "ledger (ADR-009/010). Tools run as the agent whose "
+                "worker token authenticated this request; identity is "
+                "never a tool parameter. Poll jarvis_message_list with "
+                "the returned next_cursor to resume without loss or "
+                "duplication. Publishing is not available on this route."
+            ),
+            stateless_http=True,
+            json_response=True,
+            streamable_http_path="/",
+            transport_security=transport_security,
+        )
+        self._register_tools()
+        self.app = self._auth_middleware(self.mcp.streamable_http_app())
+
+    # -- plumbing ------------------------------------------------------
+    def _resolve_engine(self):
+        if self._engine is None:
+            url = self._database_url or _database_url()
+            if url:
+                self._engine = create_engine(url, pool_pre_ping=True, pool_recycle=300)
+        return self._engine
+
+    def _resolve_owner(self) -> str | None:
+        return self._owner_id or os.getenv("JARVIS_LEDGER_WORKER_OWNER_ID", "").strip() or None
+
+    @contextlib.asynccontextmanager
+    async def lifespan(self):
+        async with self.mcp.session_manager.run():
+            yield
+
+    def _client(self) -> LedgerAgentClient:
+        principal = _gateway_principal.get()
+        if principal is None:  # pragma: no cover - middleware guarantees it
+            raise PermissionError("gateway request was not authenticated")
+        return LedgerAgentClient(
+            AgentMessageService(self._resolve_engine()),
+            agent_id=principal.agent_id,
+            owner_id=self._resolve_owner(),
+            # Read-only by construction, whatever else the token grants.
+            capabilities=(LEDGER_READ_CAPABILITY,),
+        )
+
+    def _register_tools(self) -> None:
+        @self.mcp.tool()
+        def jarvis_message_list(
+            cursor: str | None = None,
+            limit: int = 50,
+            message_type: str | None = None,
+            correlation_id: str | None = None,
+            status: str | None = None,
+        ) -> dict[str, Any]:
+            """List messages visible to the authenticated agent, paged by cursor."""
+            principal = _gateway_principal.get()
+            logger.info(
+                "ledger-gateway list agent=%s credential=%s",
+                getattr(principal, "agent_id", "-"),
+                getattr(principal, "credential_id", "-"),
+            )
+            return self._client().list_page(
+                cursor=cursor,
+                limit=limit,
+                message_type=message_type,
+                correlation_id=correlation_id,
+                status=status,
+            )
+
+        @self.mcp.tool()
+        def jarvis_message_get(message_id: str) -> dict[str, Any] | None:
+            """Read one message visible to the authenticated agent."""
+            principal = _gateway_principal.get()
+            logger.info(
+                "ledger-gateway get agent=%s credential=%s message=%s",
+                getattr(principal, "agent_id", "-"),
+                getattr(principal, "credential_id", "-"),
+                message_id,
+            )
+            return self._client().get(message_id)
+
+    # -- auth boundary ---------------------------------------------------
+    def _auth_middleware(self, inner):
+        gateway = self
+
+        async def app(scope, receive, send):
+            if scope.get("type") != "http":
+                await inner(scope, receive, send)
+                return
+            headers = {
+                key.decode("latin-1").lower(): value.decode("latin-1")
+                for key, value in scope.get("headers", [])
+            }
+            token = headers.get("x-jarvis-worker-token", "").strip()
+            if not token:
+                authorization = headers.get("authorization", "")
+                if authorization.lower().startswith("bearer "):
+                    token = authorization[7:].strip()
+            if not token:
+                await gateway._deny(send, 401, "Worker credential is required")
+                return
+            engine = gateway._resolve_engine()
+            if engine is None or gateway._resolve_owner() is None:
+                await gateway._deny(send, 503, "Ledger gateway is not configured")
+                return
+            try:
+                principal = AgentWorkerCredentialStore(engine).authenticate(token)
+            except Exception:
+                logger.error("ledger-gateway credential lookup failed")
+                await gateway._deny(send, 503, "Worker credential registry is unavailable")
+                return
+            if principal is None:
+                await gateway._deny(
+                    send, 401, "Worker credential is invalid, expired, or revoked"
+                )
+                return
+            if LEDGER_READ_CAPABILITY not in tuple(principal.available_tools or ()):
+                await gateway._deny(
+                    send, 403, f"Worker credential does not grant {LEDGER_READ_CAPABILITY}"
+                )
+                return
+            reset = _gateway_principal.set(principal)
+            try:
+                await inner(scope, receive, send)
+            finally:
+                _gateway_principal.reset(reset)
+
+        return app
+
+    @staticmethod
+    async def _deny(send, status_code: int, detail: str) -> None:
+        body = _json.dumps({"detail": detail}).encode("utf-8")
+        headers = [(b"content-type", b"application/json")]
+        if status_code == 401:
+            headers.append((b"www-authenticate", b"Bearer"))
+        await send(
+            {
+                "type": "http.response.start",
+                "status": status_code,
+                "headers": headers,
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
+
+
+def create_ledger_gateway(**kwargs) -> LedgerGateway:
+    return LedgerGateway(**kwargs)

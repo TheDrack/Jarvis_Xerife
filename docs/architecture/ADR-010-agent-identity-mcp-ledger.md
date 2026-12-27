@@ -126,3 +126,34 @@ autônomo, sem credencial de usuário compartilhada e sem Rota B.
 - O cliente MCP é por agente; uma instância não serve dois agentes.
 - Supersede de mensagem alheia é 404 para workers; o dono pode
   superseder como supervisor via JWT.
+
+## Adendo 27/12/2026 — gateway público do Claude (somente leitura)
+
+O Claude entrou como terceiro agente (estudo/revisão) sem rota própria
+para o ledger. A rota definitiva aprovada pelo Comandante é um gateway
+MCP no serviço público, atrás da flag `JARVIS_LEDGER_MCP_GATEWAY_ENABLED`
+(desligada por padrão; ligar em produção e emitir o token são gates do
+operador):
+
+- Montado em `/mcp/ledger` pelo `api_server` só com a flag ligada;
+  Streamable HTTP stateless, autenticação por requisição com o token de
+  worker do agente (`Authorization: Bearer` ou `X-Jarvis-Worker-Token`).
+  Só o hash do token existe no servidor; revogação é a do
+  `AgentWorkerCredentialStore`.
+- Escopo inicial somente leitura por construção: só
+  `jarvis_message_list` e `jarvis_message_get` são expostas, e o cliente
+  interno é montado só com `agent_message.read`, mesmo que a credencial
+  também carregue `agent_message.publish`. Escrita de recibo é fatia
+  posterior, após esta rota ser provada em uso.
+- Sem token, token inválido/expirado/revogado ou sem
+  `agent_message.read`: 401/403 antes de qualquer ferramenta. Identidade
+  vem do principal da credencial, nunca de parâmetro; visibilidade é a
+  regra `visible_to_agent` do serviço. Auditoria registra
+  agente/credencial/ferramenta, nunca o token.
+- O nome `claude` entra em `RESERVED_AGENT_NAMES` ao lado de `muse` e
+  `chatgpt`: JWT de usuário não publica como nenhum dos três.
+- Sem DDL novo: ledger, recibos e credenciais de agente já existem.
+  Passo do operador para ativar: emitir credencial do agente `claude`
+  com `agent_message.read`, ligar a flag no Render e adicionar o custom
+  connector no Claude apontando para `/mcp/ledger` com o header do token
+  digitado por ele na tela do conector.
