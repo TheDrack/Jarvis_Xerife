@@ -26,7 +26,8 @@ import java.util.Set;
  */
 final class VoiceCommandParser {
     enum Kind {
-        NONE, HOME, BACK, VOLUME_UP, VOLUME_DOWN, MUTE, UNMUTE,
+        NONE, HOME, BACK, VOLUME_UP, VOLUME_DOWN, VOLUME_SET,
+        MUTE, UNMUTE,
         PAUSE, PLAY, UP, DOWN, LEFT, RIGHT, OK,
         OPEN_APP, MUSIC_GOOD, TRANSMIT_SCREEN, SPEAK, REPEAT_LAST,
         STOP_SPEAKING
@@ -48,6 +49,8 @@ final class VoiceCommandParser {
         final int count;
         /** Spoken clarification when ambiguous; "" otherwise. */
         final String clarification;
+        /** Absolute volume percent 0..100 (VOLUME_SET), else -1. */
+        final int percent;
 
         Result(Kind kind, boolean recognized, boolean ambiguous,
                String heard, String normalized, String argument,
@@ -64,6 +67,25 @@ final class VoiceCommandParser {
             this.count = Math.max(1, Math.min(10, count));
             this.clarification = clarification == null
                     ? "" : clarification;
+            this.percent = -1;
+        }
+
+        Result(Kind kind, boolean recognized, boolean ambiguous,
+               String heard, String normalized, String argument,
+               String argumentDisplay, int count,
+               String clarification, int percent) {
+            this.kind = kind;
+            this.recognized = recognized;
+            this.ambiguous = ambiguous;
+            this.heard = heard == null ? "" : heard;
+            this.normalized = normalized == null ? "" : normalized;
+            this.argument = argument == null ? "" : argument;
+            this.argumentDisplay = argumentDisplay == null
+                    ? "" : argumentDisplay;
+            this.count = Math.max(1, Math.min(10, count));
+            this.clarification = clarification == null
+                    ? "" : clarification;
+            this.percent = percent;
         }
 
         /** Short pt-BR description of what will happen. */
@@ -79,6 +101,8 @@ final class VoiceCommandParser {
                     return count > 1
                             ? "abaixar o volume " + count + " vezes"
                             : "abaixar o volume";
+                case VOLUME_SET:
+                    return "colocar o volume em " + percent + "%";
                 case MUTE: return "deixar mudo";
                 case UNMUTE: return "tirar o mudo";
                 case PAUSE: return "pausar";
@@ -192,6 +216,12 @@ final class VoiceCommandParser {
                     + "\u201d e n\u00e3o vou adivinhar. Fala o "
                     + "comando direto, por favor.");
         }
+
+        // Absolute volume percent ("volume 40" = 40%): before the
+        // family detection, so "abaixa pra 40" is not a step down
+        // and never a guess. Out of 0..100 asks, never executes.
+        Result volumeSet = parseVolumeSet(heard, joined, norm);
+        if (volumeSet != null) return volumeSet;
 
         // Musicas boas wins over the generic open/play verbs that
         // naturally come with it ("abre/toca as musicas boas").
@@ -537,6 +567,130 @@ final class VoiceCommandParser {
                     + "voltar de tela, fala s\u00f3 \u201cvoltar"
                     + "\u201d.";
         }
+        return null;
+    }
+
+    // -------------------------------------- absolute volume %
+
+    private static final String[] UNITS = {
+            "zero", "um", "dois", "tres", "quatro", "cinco",
+            "seis", "sete", "oito", "nove", "dez", "onze", "doze",
+            "treze", "catorze", "quinze", "dezesseis", "dezessete",
+            "dezoito", "dezenove"};
+    private static final String[] TENS = {
+            "", "", "vinte", "trinta", "quarenta", "cinquenta",
+            "sessenta", "setenta", "oitenta", "noventa"};
+
+    /**
+     * "volume 40" / "coloca o volume em quarenta" / "abaixa pra
+     * dez por cento" -> VOLUME_SET percent. Null when the
+     * utterance is not this shape at all; ambiguous (spoken
+     * refusal, no execution) when it is this shape but the
+     * percent is outside 0..100.
+     */
+    private static Result parseVolumeSet(String heard, String joined,
+                                         List<String> norm) {
+        List<String> t = new ArrayList<>(norm);
+        boolean verb = false;
+        if (!t.isEmpty() && hasAny(t.subList(0, 1), "coloca",
+                "colocar", "poe", "bota", "botar", "deixa",
+                "deixar", "ajusta", "ajustar", "muda", "mudar",
+                "define", "definir", "abaixa", "abaixar", "baixa",
+                "baixar", "diminui", "diminuir", "aumenta",
+                "aumentar", "sobe", "subir")) {
+            verb = true;
+            t.remove(0);
+        }
+        if (!t.isEmpty() && t.get(0).equals("o")) t.remove(0);
+        boolean named = false;
+        if (!t.isEmpty() && (t.get(0).equals("volume")
+                || t.get(0).equals("som"))) {
+            named = true;
+            t.remove(0);
+        }
+        if (!named && !verb) return null;
+        if (!named) {
+            // Verb-only form needs the target marker: "abaixa pra
+            // 40". Without it ("abaixa") it is the step command.
+            if (t.isEmpty() || !hasAny(t.subList(0, 1), "pra",
+                    "para", "em")) return null;
+        }
+        if (!t.isEmpty() && hasAny(t.subList(0, 1), "pra", "para",
+                "em", "no", "na")) {
+            t.remove(0);
+        }
+        if (!t.isEmpty() && t.get(0).equals("o")) t.remove(0);
+        if (t.size() >= 2 && t.get(t.size() - 2).equals("por")
+                && t.get(t.size() - 1).equals("cento")) {
+            t = new ArrayList<>(t.subList(0, t.size() - 2));
+        }
+        if (t.isEmpty()) return null;
+        Integer value = parsePercentNumber(t);
+        if (value == null) return null;
+        if (value < 0 || value > 100) {
+            return ambiguous(heard, joined,
+                    "Volume vai de zero a cem por cento. Fala por "
+                    + "exemplo: volume quarenta.");
+        }
+        return new Result(Kind.VOLUME_SET, true, false, heard,
+                joined, "", "", 1, "", value);
+    }
+
+    /**
+     * Whole-token-list number: digits, or Portuguese words up to
+     * cem ("quarenta e cinco"). "cento e X" parses above 100 so
+     * the caller refuses it out loud. Null when not a number.
+     */
+    static Integer parsePercentNumber(List<String> t) {
+        if (t == null || t.isEmpty()) return null;
+        if (t.size() == 1 && t.get(0).matches("[0-9]+")) {
+            try {
+                return Integer.parseInt(t.get(0));
+            } catch (NumberFormatException e) {
+                return 101; // huge digit string: out of range
+            }
+        }
+        if (t.size() == 1 && t.get(0).equals("cem")) return 100;
+        int total = 0;
+        int i = 0;
+        if (t.get(0).equals("cento")) {
+            total = 100;
+            i = 1;
+            if (i < t.size() && t.get(i).equals("e")) i++;
+            if (i >= t.size()) return null;
+        }
+        for (int d = 2; d < TENS.length; d++) {
+            if (t.get(i).equals(TENS[d])) {
+                total += d * 10;
+                i++;
+                if (i == t.size()) return total;
+                if (t.get(i).equals("e")) i++;
+                if (i >= t.size()) return null;
+                Integer unit = unitValue(t.get(i));
+                if (unit == null || unit == 0 || unit > 9) {
+                    return null;
+                }
+                total += unit;
+                i++;
+                return i == t.size() ? total : null;
+            }
+        }
+        Integer unit = unitValue(t.get(i));
+        if (unit == null) return null;
+        total += unit;
+        i++;
+        return i == t.size() ? total : null;
+    }
+
+    private static Integer unitValue(String token) {
+        for (int i = 0; i < UNITS.length; i++) {
+            if (UNITS[i].equals(token)) return i;
+        }
+        if (token.equals("uma")) return 1;
+        if (token.equals("duas")) return 2;
+        if (token.equals("quatorze")) return 14;
+        if (token.equals("dezasseis")) return 16;
+        if (token.equals("dezassete")) return 17;
         return null;
     }
 

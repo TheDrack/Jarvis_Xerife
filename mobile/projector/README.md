@@ -3,7 +3,7 @@
 Código-fonte do Jarvis que roda no projetor HY320 (Android 11) e do
 controle no celular. Importado para o repositório em 21/12/2026
 (Launcher 4.53 / Remote 4.2) para sair da VM e entrar no CI: a lógica
-pura roda no pytest (`tests/projector/`). Snapshot sincronizado com a fonte que buildou o Launcher 4.75 (versionCode 80, embutindo o Remote 5.4) e o Remote 5.4 (versionCode 54) em 26/12/2026 — voz com roteamento exclusivo: síntese no Remote, fala em um aparelho por vez (celular disponível = celular; tela fechada = projetor reproduz o áudio sintetizado). Build verde não é prova em aparelho: ver "prova física
+pura roda no pytest (`tests/projector/`). Snapshot sincronizado com a fonte que buildou o Launcher 4.76 (versionCode 81, embutindo o Remote 5.5) e o Remote 5.5 (versionCode 55) em 26/12/2026 — voz com roteamento exclusivo, volume absoluto percentual ("volume 40" = 40%), fallback de agente para fala livre (cérebro em POST /v1/voice/chat, sessão mobile só no celular), histórico de voz local no Remote (7 dias/500, só texto) e botão Laser rotulado. Build verde não é prova em aparelho: ver "prova física
 pendente".
 
 ## Estrutura

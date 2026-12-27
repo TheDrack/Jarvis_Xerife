@@ -96,6 +96,57 @@ public final class VoiceCommandTest {
         eq(-1, VoiceCommand.matchApp("", labels, candidates),
                 "arg vazio");
 
+        // v5.5 volume absoluto percentual, espelho do Remote.
+        eq(VoiceCommand.Kind.VOLUME_SET,
+                VoiceCommand.parse("volume 40").kind, "volume 40");
+        eq(40, VoiceCommand.parse("volume 40").percent, "40%");
+        eq(10, VoiceCommand.parse("volume 10").percent, "10%");
+        eq(40, VoiceCommand.parse("coloca o volume em 40").percent,
+                "coloca em N");
+        eq(40, VoiceCommand.parse("abaixa pra 40").percent,
+                "abaixa pra N");
+        eq(40, VoiceCommand.parse("volume quarenta").percent,
+                "extenso");
+        eq(10, VoiceCommand.parse("volume dez por cento").percent,
+                "dez por cento");
+        eq(45, VoiceCommand.parse("volume quarenta e cinco").percent,
+                "composto");
+        eq(100, VoiceCommand.parse("volume cem").percent, "cem");
+        eq(0, VoiceCommand.parse("volume zero").percent, "zero");
+        eq(true, VoiceCommand.parse("volume 150").percentOutOfRange,
+                "150 fora da faixa, nao executa");
+        eq(false, VoiceCommand.parse("volume 150").recognized(),
+                "150 nao reconhecido");
+        // Caixa/pontuacao: normalizacao travada por teste.
+        eq(40, VoiceCommand.parse("Volume 40").percent, "Volume 40");
+        eq(10, VoiceCommand.parse("VOLUME 10").percent, "VOLUME 10");
+        eq(40, VoiceCommand.parse("Volume quarenta.").percent,
+                "Volume quarenta.");
+        kind(VoiceCommand.Kind.BACK, "VOLTAR");
+        kind(VoiceCommand.Kind.MUSICAS_BOAS, "Músicas Boas!");
+        // Regressao passos/mudo.
+        kind(VoiceCommand.Kind.VOLUME_UP, "volume mais");
+        kind(VoiceCommand.Kind.VOLUME_DOWN, "abaixa o volume");
+        kind(VoiceCommand.Kind.VOLUME_MUTE, "mudo");
+        // Mapeamento percentual <-> faixa real (max lido, nao fixo).
+        eq(6, VoiceCommand.percentToLevel(40, 15), "40% de 15 = 6");
+        eq(2, VoiceCommand.percentToLevel(10, 15), "10% de 15 = 2");
+        eq(15, VoiceCommand.percentToLevel(100, 15), "100% = max");
+        eq(0, VoiceCommand.percentToLevel(0, 15), "0% = 0");
+        eq(25, VoiceCommand.percentToLevel(50, 50), "50% de 50");
+        eq(40, VoiceCommand.levelToPercent(6, 15), "6/15 = 40%");
+        // Duck: volume_set do usuario vira alvo de restauracao.
+        VolumeSet.DuckState duck = new VolumeSet.DuckState();
+        eq(1, duck.onDuckTick(9, 1), "duck aplica piso");
+        eq(true, duck.onUserSet(6), "set durante duck declarado");
+        eq(6, duck.onRestore(6), "restaura p/ pedido do usuario");
+        VolumeSet.DuckState duck2 = new VolumeSet.DuckState();
+        eq(1, duck2.onDuckTick(9, 1), "duck2 piso");
+        eq(9, duck2.onRestore(1), "sem set restaura anterior");
+        VolumeSet.DuckState duck3 = new VolumeSet.DuckState();
+        eq(false, duck3.onUserSet(6), "sem duck, set comum");
+        eq(-1, duck3.onRestore(6), "sem duck nada restaura");
+
         System.out.println("VoiceCommandTest OK (" + checks + " checks)");
     }
 }
