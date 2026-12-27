@@ -29,7 +29,7 @@ final class VoiceCommandParser {
         NONE, HOME, BACK, VOLUME_UP, VOLUME_DOWN, VOLUME_SET,
         MUTE, UNMUTE,
         PAUSE, PLAY, UP, DOWN, LEFT, RIGHT, OK,
-        OPEN_APP, MUSIC_GOOD, TRANSMIT_SCREEN, SPEAK, REPEAT_LAST,
+        OPEN_APP, PLAY_MEDIA, MUSIC_GOOD, TRANSMIT_SCREEN, SPEAK, REPEAT_LAST,
         STOP_SPEAKING
     }
 
@@ -115,6 +115,10 @@ final class VoiceCommandParser {
                 case OPEN_APP:
                     return "abrir " + (argumentDisplay.isEmpty()
                             ? argument : argumentDisplay);
+                case PLAY_MEDIA:
+                    return "tocar " + (argumentDisplay.isEmpty()
+                            ? argument : argumentDisplay)
+                            + " no YouTube (m\u00e9todo autom\u00e1tico)";
                 case MUSIC_GOOD: return "abrir M\u00fasicas boas";
                 case TRANSMIT_SCREEN: return "transmitir a tela";
                 case SPEAK: return "falar: " + argumentDisplay;
@@ -272,6 +276,23 @@ final class VoiceCommandParser {
         if (volumeFamily) removeCountWords(core);
         String coreJoined = join(core);
 
+        // Media intent (ADR-015, caso real 26/12/2026): "coloca/
+        // toca/poe X" is content to play on YouTube, never an app
+        // named X. Mirror of the Launcher parser.
+        int mediaAt = indexOfAny(core, "coloca", "colocar", "toca",
+                "tocar", "poe", "bota", "botar");
+        if (mediaAt == 0 && core.size() >= 2) {
+            List<String> name = new ArrayList<>(
+                    core.subList(1, core.size()));
+            List<String> nameOrig = new ArrayList<>(
+                    orig.subList(Math.min(1, orig.size()), orig.size()));
+            stripMediaEdges(name, nameOrig);
+            if (!name.isEmpty()) {
+                return recognized(Kind.PLAY_MEDIA, heard, joined,
+                        join(name), join(nameOrig), 1);
+            }
+        }
+
         // Open app by name: everything after the verb is the name.
         int openAt = indexOfAny(core, "abre", "abrir", "abra",
                 "inicia", "iniciar", "lanca", "lancar");
@@ -312,6 +333,21 @@ final class VoiceCommandParser {
                         + heard + "\u201d. Fala um de cada vez, "
                         + "por favor.");
             }
+            // "abrir X no YouTube" is media, not an app named
+            // "X no youtube".
+            int yt = name.size();
+            if (yt >= 3 && name.get(yt - 2).equals("no")
+                    && name.get(yt - 1).equals("youtube")) {
+                List<String> media = new ArrayList<>(
+                        name.subList(0, yt - 2));
+                List<String> mediaOrig = new ArrayList<>(nameOrig
+                        .subList(0, Math.min(yt - 2, nameOrig.size())));
+                stripMediaEdges(media, mediaOrig);
+                if (!media.isEmpty()) {
+                    return recognized(Kind.PLAY_MEDIA, heard, joined,
+                            join(media), join(mediaOrig), 1);
+                }
+            }
             return recognized(Kind.OPEN_APP, heard, joined,
                     join(name), join(nameOrig), 1);
         }
@@ -330,6 +366,29 @@ final class VoiceCommandParser {
         }
         return new Result(Kind.NONE, false, false, heard, joined,
                 "", "", 1, "");
+    }
+
+    private static void stripMediaEdges(List<String> name,
+                                        List<String> nameOrig) {
+        while (!name.isEmpty() && FILLER.contains(name.get(0))) {
+            name.remove(0);
+            if (!nameOrig.isEmpty()) nameOrig.remove(0);
+        }
+        int yt = name.size();
+        if (yt >= 3 && name.get(yt - 2).equals("no")
+                && name.get(yt - 1).equals("youtube")) {
+            name.subList(yt - 2, yt).clear();
+            if (nameOrig.size() >= yt) {
+                nameOrig.subList(yt - 2, yt).clear();
+            }
+        }
+        while (!name.isEmpty()
+                && FILLER.contains(name.get(name.size() - 1))) {
+            name.remove(name.size() - 1);
+            if (!nameOrig.isEmpty()) {
+                nameOrig.remove(nameOrig.size() - 1);
+            }
+        }
     }
 
     private static Result parseSpeak(String heard, String joined,
