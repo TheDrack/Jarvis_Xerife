@@ -81,6 +81,20 @@ def source_class_reliability(source_class: SourceClass) -> ConfidenceDimension:
     )
 
 
+class ChainStatus(str, Enum):
+    """Whether a source chain (agency/aggregator) is declared.
+
+    ``declared`` only with curated evidence (owner decision
+    2026-12-27: map starts empty, never inferred from the domain).
+    ``unknown`` is honest absence: it reduces corroboration weight
+    and never sustains ``supported`` alone (Buffy audit F1), but it
+    does not exclude the source from counting as evidence.
+    """
+
+    DECLARED = "declared"
+    UNKNOWN = "unknown"
+
+
 class SourceRecord(BaseModel):
     """Dynamically registered source; no human approves individual sources.
 
@@ -101,11 +115,15 @@ class SourceRecord(BaseModel):
     corroborations: int = Field(default=0, ge=0)
     contradictions: int = Field(default=0, ge=0)
     quarantined: bool = True
-    # Declared source chain (agency/aggregator) for corroboration
-    # independence (approved design 27/12/2026). None = undeclared:
-    # treated as independent with lower confidence, never perfect.
-    # Persistence of the column waits for the DDL gate.
+    # Source chain (agency/aggregator) for corroboration
+    # independence (approved design 27/12/2026, completed same day):
+    # declared only from the curated evidence map, never inferred
+    # from the domain; unknown carries the policy method/version
+    # that looked and found nothing, so absence is auditable.
     chain_id: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    chain_status: ChainStatus = ChainStatus.UNKNOWN
+    chain_method: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    chain_version: Optional[str] = Field(default=None, min_length=1, max_length=20)
 
     @model_validator(mode="after")
     def validate_quarantine_start(self) -> "SourceRecord":
@@ -113,6 +131,14 @@ class SourceRecord(BaseModel):
             raise ValueError("last_seen_at must not precede first_seen_at")
         if self.source_class is SourceClass.UNKNOWN and not self.quarantined:
             raise ValueError("unknown-class source must start quarantined (B1)")
+        if self.chain_status is ChainStatus.DECLARED:
+            if not (self.chain_id and self.chain_method and self.chain_version):
+                raise ValueError(
+                    "declared chain requires chain_id, chain_method and "
+                    "chain_version (curated evidence, never inferred)"
+                )
+        elif self.chain_id is not None:
+            raise ValueError("unknown chain must not carry a chain_id")
         return self
 
     @property
