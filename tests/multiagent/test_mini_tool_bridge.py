@@ -95,6 +95,33 @@ def _world_model_task(entity_id):
     }
 
 
+def _world_model_task_via_constraints(entity_id):
+    """The real queue shape: no ``context`` anywhere.
+
+    ``EnqueueTaskRequest`` has no ``context`` field and the task table
+    has no such column, so ``claim_next`` can only return columns. The
+    structured ``tool_call`` travels in ``constraints`` (``list[Any]``
+    on enqueue, ``jsonb`` in the table).
+    """
+    return {
+        "task_id": "task-wm-constraints-1",
+        "attempt_id": "00000000-0000-0000-0000-000000000103",
+        "objective": "Consultar memoria do mundo",
+        "leader_id": "muse",
+        "required_tools": [CAPABILITY],
+        "constraints": [
+            "somente leitura",
+            {
+                "tool_call": {
+                    "tool_id": "intelligence.world_model.query_entity",
+                    "arguments": {"entity_id": entity_id, "limit": 10},
+                }
+            },
+        ],
+        "acceptance_criteria": [],
+    }
+
+
 def test_flag_off_by_default_and_capability_not_advertised():
     assert bridge_enabled({}) is False
     assert advertised_tools(
@@ -147,6 +174,61 @@ def test_claim_execution_result_with_grant():
     assert finish["result"]["output"]["records"]
     assert text_handler.messages == []  # tool task never hits the text model
     assert repo.calls > 0
+
+
+def test_claim_via_constraints_executes_tool_without_context():
+    # Regression: a real claimed task has no context; deriving it from
+    # the tool_call constraint is what lets the bridge execute instead
+    # of failing with mini_tool_call_missing.
+    obs, view = global_fixture()
+    repo, history = FakeRepository([view]), FakeHistory([obs])
+    entity_id = view.active_projection.projection.entity_id
+    calls = []
+    text_handler = FakeTextHandler()
+    worker, client = _worker(
+        task=_world_model_task_via_constraints(entity_id),
+        granted=("text_reasoning", CAPABILITY),
+        enabled=True,
+        adapter=_adapter(repo, history),
+        calls=calls,
+        text_handler=text_handler,
+    )
+    try:
+        result = worker.run_once()
+    finally:
+        client.close()
+
+    assert result["status"] == "completed"
+    finish = calls[-1][1]
+    assert finish["status"] == "completed"
+    assert finish["result"]["success"] is True
+    assert finish["result"]["output"]["entity_id"] == entity_id
+    assert finish["result"]["output"]["records"]
+    assert text_handler.messages == []
+    assert repo.calls > 0
+
+
+def test_claim_via_constraints_without_grant_refused_before_any_read():
+    obs, view = global_fixture()
+    repo, history = FakeRepository([view]), FakeHistory([obs])
+    entity_id = view.active_projection.projection.entity_id
+    calls = []
+    worker, client = _worker(
+        task=_world_model_task_via_constraints(entity_id),
+        granted=("text_reasoning",),
+        enabled=True,
+        adapter=_adapter(repo, history),
+        calls=calls,
+    )
+    try:
+        result = worker.run_once()
+    finally:
+        client.close()
+
+    assert result["status"] == "failed"
+    assert result["result"]["error_code"] == "mini_tool_grant_missing"
+    assert repo.calls == 0
+    assert history.calls == 0
 
 
 def test_without_grant_refused_before_any_read():
