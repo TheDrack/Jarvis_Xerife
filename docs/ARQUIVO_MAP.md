@@ -81,7 +81,7 @@ graph LR
     app_core_meta["<b>meta</b><br/><hr/>📄 compile_lock.py: acquire_compile_lock<br/>📄 decision_engine.py: class, DecisionEngine<br/>📄 exploration_controller.py: ExplorationController, execute<br/>📄 jrvs_compiler.py: SchemaVersionError, JRVSCompiler<br/>📄 policy_store.py: PolicyStore, get_policies_by_module"]
     class app_core_meta core
     app_core --> app_core_meta
-    app_domain["<b>domain</b>"]
+    app_domain["<b>domain</b><br/><hr/>📄 action_crystallization.py: normalize_intent, MethodStep"]
     class app_domain support
     app --> app_domain
     app_domain_ai["<b>ai</b><br/><hr/>📄 gemini_service.py: GeminiService, execute"]
