@@ -92,13 +92,33 @@ def create_api_server(
     start_proactive_monitor = getattr(assistant_service, "start_proactive_monitor", None)
     stop_proactive_monitor = getattr(assistant_service, "stop_proactive_monitor", None)
 
+    # Ledger MCP gateway (Claude route): mounted only behind its flag,
+    # default off. Enabling it in production is an operator gate.
+    ledger_gateway = None
+    try:
+        from app.adapters.edge.jarvis_ledger_mcp import (
+            create_ledger_gateway,
+            ledger_gateway_enabled,
+        )
+
+        if ledger_gateway_enabled():
+            ledger_gateway = create_ledger_gateway()
+    except Exception:
+        logger.exception("Ledger MCP gateway unavailable; not mounting it")
+        ledger_gateway = None
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if callable(start_proactive_monitor):
             start_proactive_monitor()
+        gateway_cm = ledger_gateway.lifespan() if ledger_gateway else None
+        if gateway_cm is not None:
+            await gateway_cm.__aenter__()
         try:
             yield
         finally:
+            if gateway_cm is not None:
+                await gateway_cm.__aexit__(None, None, None)
             if callable(stop_proactive_monitor):
                 pending = stop_proactive_monitor()
                 if asyncio.isfuture(pending) or asyncio.iscoroutine(pending):
@@ -237,6 +257,8 @@ def create_api_server(
     app.include_router(create_assistant_router(assistant_service, db_adapter, get_current_user, limiter))
     app.include_router(create_agent_tasks_router(db_adapter, get_current_user))
     app.include_router(create_agent_messages_router(db_adapter, get_current_user))
+    if ledger_gateway is not None:
+        app.mount("/mcp/ledger", ledger_gateway.app)
     app.include_router(create_health_router(db_adapter, get_current_user))
     app.include_router(create_extensions_router(extension_manager, get_current_user))
     app.include_router(create_network_discovery_router(get_current_user))
