@@ -210,6 +210,12 @@ final class VoiceAgent {
                 return percent == null ? ""
                         : "volume " + percent;
             }
+            case "play_media": case "tocar_midia": case "midia": {
+                String query = firstNonEmpty(body, "query",
+                        "conteudo", "busca");
+                if (query.isEmpty()) query = arg;
+                return query.isEmpty() ? "" : "coloca " + query;
+            }
             case "open_app": case "abrir_app": case "abrir":
                 return arg.isEmpty() ? "" : "abre o " + arg;
             default:
