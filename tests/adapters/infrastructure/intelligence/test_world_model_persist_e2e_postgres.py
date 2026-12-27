@@ -1113,8 +1113,10 @@ def test_fact_links_change_event_relation_and_evaluation_persist(fact_links_e2e)
         e.change_event_id for e in expected.change_events
     ]
     assert rebuilt.current_state == expected.current_state
-    vigente = rebuilt.current_state[0].vigente_assertion_id
-    assert vigente == assertions[1].assertion_id
+    # Decision 27/12/2026: both active, incompatible values =
+    # contradiction, no silent winner by newer valid_from.
+    assert rebuilt.current_state[0].vigente_assertion_id is None
+    assert rebuilt.current_state[0].contradicted is True
 
 
 def test_fact_links_grants_fail_closed(fact_links_e2e):
