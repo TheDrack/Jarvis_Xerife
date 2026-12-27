@@ -641,9 +641,13 @@ def project_assertions(
 # ---------------------------------------------------------------------------
 
 JUDGE_METHOD = "deterministic-cluster-judge"
-JUDGE_VERSION = "1"
+# v2 (Buffy audit F1, owner decision 27/12/2026): unknown chain
+# reduces confidence and never sustains supported on its own;
+# supported requires declared, distinct chains.
+JUDGE_VERSION = "2"
 # Declared policy, versioned: supported needs at least this many
-# independent sustaining origin groups (after chain grouping).
+# independent sustaining origin groups with declared distinct
+# chains (after chain grouping).
 SUPPORTED_MIN_SUSTAINING_ORIGINS = 2
 CORROBORATION_POLICY_VERSION = "1"
 
@@ -805,6 +809,11 @@ class ClusterJudgement(BaseModel):
     status: RelationStatus
     contradicted: bool
     sustaining_origin_count: int
+    # F1: only declared distinct chains can sustain supported.
+    # Unknown-chain origins are named here, count with reduced
+    # weight in assertion_confidence, and never sustain alone.
+    declared_chain_origin_count: int = 0
+    unknown_chain_origin_ids: tuple[str, ...] = ()
     assertion_ids: tuple[str, ...]
     # Quarantined contenders are recorded, never silent and never
     # enough to mark contradicted on their own.
@@ -827,9 +836,13 @@ def judge_cluster(
     supported requires: no incompatible values among sustaining
     assertions, no sustaining counterevidence, at least
     SUPPORTED_MIN_SUSTAINING_ORIGINS independent sustaining origin
-    groups (chain-grouped when origins are given), identity known
+    groups with declared distinct chains, identity known
     with a declared method on every sustaining assertion, and a
-    computed assertion_confidence. Temporal conflict is
+    computed assertion_confidence. Unknown-chain origins count
+    with reduced weight and are named in the judgement, but never
+    sustain supported on their own (owner decision 27/12/2026,
+    Buffy audit F1); a count-only caller proves no declared chain,
+    so it can never reach supported. Temporal conflict is
     contradiction; valid_from never breaks the tie. Anything else
     stays candidate with evidence preserved.
     """
@@ -837,8 +850,18 @@ def judge_cluster(
         raise ValueError("sustaining_origin_count must be >= 0")
     if origins:
         group_count, _ = independent_origin_groups(origins)
+        declared_chain_count = len({
+            origin.chain_id for origin in origins
+            if origin.can_sustain and origin.chain_id
+        })
+        unknown_chain_ids = tuple(sorted({
+            origin.origin_id for origin in origins
+            if origin.can_sustain and not origin.chain_id
+        }))
     else:
         group_count = sustaining_origin_count
+        declared_chain_count = 0
+        unknown_chain_ids = ()
     sustaining = tuple(
         a for a in assertions
         if sustaining_source_ids is None or a.source_id in sustaining_source_ids
@@ -888,7 +911,7 @@ def judge_cluster(
         )
     supported = (
         not contradicted
-        and group_count >= SUPPORTED_MIN_SUSTAINING_ORIGINS
+        and declared_chain_count >= SUPPORTED_MIN_SUSTAINING_ORIGINS
         and identity_known
         and other_dims_known
         and computed is not None
@@ -897,6 +920,8 @@ def judge_cluster(
         status=RelationStatus.SUPPORTED if supported else RelationStatus.CANDIDATE,
         contradicted=contradicted,
         sustaining_origin_count=group_count,
+        declared_chain_origin_count=declared_chain_count,
+        unknown_chain_origin_ids=unknown_chain_ids,
         assertion_ids=tuple(sorted(a.assertion_id for a in assertions)),
         quarantined_contender_ids=quarantined_contenders,
         assertion_confidence=computed,
