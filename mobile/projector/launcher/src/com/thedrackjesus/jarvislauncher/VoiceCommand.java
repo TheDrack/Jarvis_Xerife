@@ -218,6 +218,13 @@ final class VoiceCommand {
                 String arg = stripArticle(
                         n.substring(verb.length()).trim());
                 arg = stripYoutubeSuffix(arg);
+                // Referencia vaga ("toca aquela musica do filme")
+                // nao e conteudo identificavel: nao vira chute
+                // cristalizado, cai para o cerebro com contexto.
+                if (startsWithAny(arg, "aquela ", "aquele ",
+                        "essa ", "esse ", "isso", "aquilo")) {
+                    return new Parsed(Kind.NONE, "", 1, n);
+                }
                 if (!arg.isEmpty() && arg.length() <= 80) {
                     return new Parsed(Kind.PLAY_MEDIA, arg, 1, n);
                 }
