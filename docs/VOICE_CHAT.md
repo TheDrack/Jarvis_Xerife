@@ -36,7 +36,8 @@ Resposta 200:
 ação do vocabulário determinístico do Remote (`home`, `back`, `volume`,
 `pause`, `open_app`, `musicas_boas`, `cast_screen`); nunca executa e
 nunca shell. Ação fora do vocabulário é descartada pelo servidor.
-`open_app` e `cast_screen` saem sempre com `requires_confirmation=true`,
+`cast_screen` sai sempre com `requires_confirmation=true` (confirmar é só
+para risco real; tocar mídia e abrir app conhecido não pedem confirmação),
 decidido pelo servidor.
 
 Erro é sempre estruturado, pronto para o Remote falar
@@ -65,9 +66,10 @@ token carregar claim de escopo (`scope`/`scopes`), ela precisa conter
 ## Cérebro, limites e falha honesta
 
 - Rota gratuita existente via `AIGateway`: Gemini free primeiro
-  (`gemini-2.5-flash`, salvo `JARVIS_VOICE_CHAT_MODEL`/`GEMINI_MODEL`),
-  com o fallback já existente do gateway (Groq) em rate limit ou
-  indisponibilidade. Chave lida das envs já usadas pelo gateway
+  (`gemini-3.5-flash-lite`, salvo `JARVIS_VOICE_CHAT_MODEL`/`GEMINI_MODEL`;
+  o `gemini-2.5-flash` foi aposentado para usuários novos em 26/12/2026),
+  com fallback Groq em qualquer falha do provedor primário (erro,
+  timeout ou resposta vazia), dentro do teto de timeout. Chave lida das envs já usadas pelo gateway
   (`GOOGLE_API_KEY`/`GEMINI_API_KEY`, `GROQ_API_KEY`); nenhuma chave no
   celular nem no projetor.
 - Timeout declarado: `JARVIS_VOICE_CHAT_TIMEOUT_SECONDS` (padrão 12s).
@@ -80,7 +82,9 @@ token carregar claim de escopo (`scope`/`scopes`), ela precisa conter
 
 ## Ativação em produção (gate separado do merge)
 
-O endpoint nasce **desligado**: sem a flag, responde 503
+Estado em 27/12/2026: **ativado** com aprovação do Comandante
+(`JARVIS_VOICE_CHAT_ENABLED` ligada no Render, deploy live, cérebro
+provado no uso real). O desenho original nasce desligado: sem a flag, responde 503
 `voice_chat_desativado` depois da auth e antes do modelo. Merge na
 `main` faz deploy automático no Render, mas não ativa a conversa.
 
