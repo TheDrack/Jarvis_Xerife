@@ -134,3 +134,52 @@ append-only de versões + ponteiro ativo, padrão dos recibos do ledger)
 
 O contrato espelha para celular e desktop; cada plataforma tem seu
 executor de passos e seu conferidor de pós-condição.
+
+## Formato único portátil (fila C, fatia 3 — 2026-12-27)
+
+Aprovada pelo Comandante em 27/12/2026. Inspirado no frontmatter
+padronizado (nome/descrição/metadados, como nas skills do
+repositório e no ECC), sem importar catálogo nem dependência:
+ferramenta própria leve em `app/domain/skill_format.py`.
+
+A unidade que viaja entre projetor, celular e desktop é um
+documento JSON canônico versionado (`jarvis.skill`, formato 1),
+com o mesmo contrato nas três superfícies: identidade (nome,
+descrição, versão, `skill_id` derivado de nome+intenção+versão+
+passos), intenção parametrizada (template normalizado com
+`{parametro}` e parâmetros tipados texto/número/app/URL),
+escopo/confiança/contadores apenas *declarados* da origem, risco
+com confirmação derivada, pré/pós-condição, passos com alvo
+estável, executor declarado por plataforma (projetor
+launcher/remote, celular remote/termux, desktop pilot/desktop) e
+origem. O frontmatter é vista humana gerada do pacote validado,
+nunca segunda fonte de verdade.
+
+Validação fail-closed na deserialização: versão desconhecida,
+campo extra em qualquer nível, chave duplicada, tipo errado,
+digest SHA-256 divergente, `skill_id` ou `requires_confirmation`
+divergentes e segredo/dado pessoal embutido (senha/token/CPF/
+login da cristalização, mais e-mail, celular BR, URL com
+credencial ou token opaco longo) recusam o pacote inteiro — nada
+é sanitizado em silêncio nem interpretado "no melhor esforço".
+
+Exportar/importar sem carregar segredo nem dado pessoal:
+histórico e contadores não viajam como evidência, quarentena e
+método inativo não exportam, e importar para plataforma sem
+executor declarado é recusado. O método importado nasce em
+escopo de aparelho, contadores zerados e confiança recalculada
+pela origem declarada; `user_confirmed` vindo de outro aparelho
+só vale com confirmação nova dele no destino, senão nasce como
+trajetória comum. Global e confiança alta nunca vêm no pacote —
+reconquistam-se com evidência local (fatia 1). Método de risco
+importado sem confirmação local nasce inativo e confirmar uma
+execução não o ativa por tabela.
+
+Execução importada casa a intenção parametrizada, valida valores
+(tipo, segredo, parâmetro não declarado), confere a pré-condição
+antes dos passos (pré-condição falsa não executa nem pune a
+confiança: ambiente não pronto não é método quebrado) e delega
+ao executor determinístico da fatia 1, sem chamada de modelo.
+Sem DDL: o pacote é dado versionado que a persistência existente
+guarda; ligar export/import aos executores reais de cada
+plataforma é fatia seguinte.
