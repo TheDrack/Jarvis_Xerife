@@ -55,14 +55,17 @@ class LedgerAgentClient:
         service: AgentMessageService,
         *,
         agent_id: str,
-        owner_id: str,
+        owner_id: str | None,
         capabilities: tuple[str, ...] = (LEDGER_PUBLISH_CAPABILITY, LEDGER_READ_CAPABILITY),
     ) -> None:
         agent = str(agent_id or "").strip()
-        owner = str(owner_id or "").strip()
+        # owner_id=None is the null scope: rows published without an
+        # owner (owner_id IS NULL). Reads stay isolated by
+        # visible_to_agent; publish/supersede still require an owner.
+        owner = None if owner_id is None else str(owner_id).strip()
         if not agent or len(agent) > 200:
             raise ValueError("agent_id must contain between 1 and 200 characters")
-        if not owner or len(owner) > 200:
+        if owner is not None and (not owner or len(owner) > 200):
             raise ValueError("owner_id must contain between 1 and 200 characters")
         self.service = service
         self.agent_id = agent
@@ -81,6 +84,8 @@ class LedgerAgentClient:
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         _require(self.capabilities, LEDGER_PUBLISH_CAPABILITY)
+        if self.owner_id is None:
+            raise PermissionError("owner_id is required to publish to the ledger")
         return self.service.publish_message(
             self.agent_id,
             message_type,
@@ -129,6 +134,8 @@ class LedgerAgentClient:
 
     def supersede(self, message_id: str, *, superseded_by: str | None = None) -> dict[str, Any] | None:
         _require(self.capabilities, LEDGER_PUBLISH_CAPABILITY)
+        if self.owner_id is None:
+            raise PermissionError("owner_id is required to supersede in the ledger")
         existing = self.service.get_message(str(message_id), owner_id=self.owner_id)
         if existing is None or existing.get("sender_agent") != self.agent_id:
             return None
