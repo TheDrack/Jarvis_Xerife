@@ -210,6 +210,25 @@ def test_volume_valida_params_e_abrir_app_nao_exige_confirmacao():
     assert acao_app["requires_confirmation"] is False
 
 
+def test_play_media_no_vocabulario_sem_confirmacao():
+    reply = json.dumps(
+        {
+            "resposta": "Tocando Galinha Pintadinha.",
+            "acao": {
+                "tipo": "play_media",
+                "params": {"query": "galinha pintadinha"},
+            },
+        }
+    )
+    client, _ = _client(gateway=FakeGateway(reply=reply))
+    acao = _post(
+        client, {"texto": "coloca a galinha pintadinha"}
+    ).json()["acao_proposta"]
+    assert acao["tipo"] == "play_media"
+    assert acao["params"] == {"query": "galinha pintadinha"}
+    assert acao["requires_confirmation"] is False
+
+
 def test_texto_puro_do_modelo_vira_resposta_curta_sem_markdown():
     client, _ = _client(gateway=FakeGateway(reply="**Claro**, Comandante! " + "palavra " * 200))
     resposta = _post(client).json()["resposta"]
@@ -253,4 +272,43 @@ def test_rate_limit_por_principal():
     response = _post(client)
     assert response.status_code == 429
     assert response.json()["erro"]["codigo"] == "limite_de_conversa"
+    assert len(gateway.calls) == 2
+
+
+class FlakyGateway(FakeGateway):
+    """Falha no Gemini (404 de modelo aposentado), responde no Groq."""
+
+    async def generate_completion(self, messages, **kwargs):
+        self.calls.append((messages, kwargs))
+        if kwargs["force_provider"].value == "gemini":
+            raise RuntimeError(
+                "404 NOT_FOUND. This model is no longer available to new users."
+            )
+        return {
+            "provider": "groq",
+            "model": "llama-3.3-70b-versatile",
+            "response": self.reply,
+        }
+
+
+def test_fallback_groq_quando_gemini_404_modelo_aposentado():
+    client, gateway = _client(gateway=FlakyGateway())
+    response = _post(client, {"texto": "Quem é você?"})
+    assert response.status_code == 200
+    assert response.json()["resposta"] == "Estou aqui, Comandante."
+    providers = [kwargs["force_provider"].value for _, kwargs in gateway.calls]
+    assert providers == ["gemini", "groq"]
+
+
+def test_erro_especifico_quando_todos_provedores_falham():
+    gateway = FakeGateway(
+        error=RuntimeError("404 NOT_FOUND no longer available")
+    )
+    client, gateway = _client(gateway=gateway)
+    response = _post(client, {"texto": "Quem é você?"})
+    assert response.status_code == 502
+    erro = response.json()["erro"]
+    assert erro["codigo"] == "modelo_aposentado"
+    assert "aposentado" in erro["mensagem_falavel"]
+    # Tentou os dois provedores antes de desistir.
     assert len(gateway.calls) == 2
