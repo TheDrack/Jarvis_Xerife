@@ -185,7 +185,7 @@ def test_acao_fora_do_vocabulario_e_descartada():
     assert response.json()["acao_proposta"] is None
 
 
-def test_volume_valida_params_e_open_app_exige_confirmacao():
+def test_volume_valida_params_e_abrir_app_nao_exige_confirmacao():
     reply = json.dumps(
         {"resposta": "Volume em cem.", "acao": {"tipo": "volume", "params": {"level": 250}}}
     )
@@ -205,7 +205,28 @@ def test_volume_valida_params_e_open_app_exige_confirmacao():
     )
     client_app, _ = _client(gateway=FakeGateway(reply=reply_app))
     acao_app = _post(client_app, {"texto": "abre o youtube"}).json()["acao_proposta"]
-    assert acao_app["requires_confirmation"] is True
+    # Abrir app/tocar midia e simples e reversivel (ADR-015, caso
+    # real 26/12/2026): confirmacao so para risco real.
+    assert acao_app["requires_confirmation"] is False
+
+
+def test_play_media_no_vocabulario_sem_confirmacao():
+    reply = json.dumps(
+        {
+            "resposta": "Tocando Galinha Pintadinha.",
+            "acao": {
+                "tipo": "play_media",
+                "params": {"query": "galinha pintadinha"},
+            },
+        }
+    )
+    client, _ = _client(gateway=FakeGateway(reply=reply))
+    acao = _post(
+        client, {"texto": "coloca a galinha pintadinha"}
+    ).json()["acao_proposta"]
+    assert acao["tipo"] == "play_media"
+    assert acao["params"] == {"query": "galinha pintadinha"}
+    assert acao["requires_confirmation"] is False
 
 
 def test_texto_puro_do_modelo_vira_resposta_curta_sem_markdown():

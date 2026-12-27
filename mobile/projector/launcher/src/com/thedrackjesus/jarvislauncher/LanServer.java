@@ -2437,6 +2437,7 @@ final class LanServer {
         switch (kind) {
             case HOME:
             case OPEN_APP:
+            case PLAY_MEDIA:
             case MUSICAS_BOAS:
                 return "open";
             case STOP_SPEAKING:
@@ -2682,11 +2683,10 @@ final class LanServer {
                     return;
                 }
                 if (match < 0) {
-                    o.put("ok", true);
-                    o.put("executed", false);
-                    o.put("error", "app_not_found");
-                    o.put("reply_text", "Não achei o aplicativo "
-                            + parsed.arg + ".");
+                    // Nao e app conhecido: conteudo de midia e a
+                    // leitura certa de "abrir X" (ADR-015). Busca e
+                    // toca no YouTube em vez de falhar.
+                    playMediaOnYoutube(o, parsed.arg);
                     return;
                 }
                 AppCatalog.AppEntry app = apps.get(match);
@@ -2700,6 +2700,10 @@ final class LanServer {
                 if (mode == null) o.put("error", "launch_failed");
                 o.put("reply_text", mode != null
                         ? "Abrindo " + app.label + "." : "");
+                return;
+            }
+            case PLAY_MEDIA: {
+                playMediaOnYoutube(o, parsed.arg);
                 return;
             }
             case MUSICAS_BOAS: {
@@ -2741,6 +2745,32 @@ final class LanServer {
                 o.put("error", "command_not_recognized");
                 o.put("reply_text", "");
         }
+    }
+
+    /**
+     * Metodo cristalizado de midia (ADR-015): buscar e tocar o
+     * conteudo no YouTube do projetor pelo deep link de busca,
+     * reusando dispatchOpenLink + YoutubeAutoOpen (troca de perfil
+     * Kids quando necessario, como no atalho "musicas boas").
+     * Simples e reversivel: sem confirmacao.
+     */
+    private void playMediaOnYoutube(JSONObject o, String query)
+            throws Exception {
+        String url = "https://www.youtube.com/results?search_query="
+                + java.net.URLEncoder.encode(query, "UTF-8");
+        String mode = MainActivity.dispatchOpenLink(
+                appContext, url, query, "");
+        if (mode != null) {
+            YoutubeAutoOpen.start(appContext, url, query);
+        }
+        o.put("ok", mode != null);
+        o.put("executed", mode != null);
+        o.put("method", "play_media_youtube");
+        o.put("query", query);
+        o.put("dispatch_mode", mode == null ? "failed" : mode);
+        if (mode == null) o.put("error", "launch_failed");
+        o.put("reply_text", mode != null
+                ? "Tocando " + query + " no YouTube." : "");
     }
 
     /** Tecla pelo mesmo caminho do remote_key (helper + reservas). */
