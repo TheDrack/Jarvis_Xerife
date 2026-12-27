@@ -62,6 +62,11 @@ EXTRACTION_METHOD = "deterministic-headline-extraction"
 EXTRACTION_VERSION = "1"
 COMPLETENESS_METHOD = "extraction-completeness"
 COMPLETENESS_VERSION = "1"
+# Approved design 27/12/2026: identity (identity-namespace-match v1)
+# and assertion (assertion-independent-corroboration v1) confidence
+# are judged later by the cluster judge, never baked into the
+# producer profile. A gazetteer name match is an IdentityCandidate
+# with null identity; corroboration is unknown at production time.
 
 # Title-similarity threshold for same-origin grouping. Declared policy,
 # versioned with the ingestor; republications of one wire text sit far
@@ -140,6 +145,9 @@ class IngestionResult(BaseModel):
     observations: tuple[RawNewsObservation, ...] = ()
     duplicates: int = 0
     new_sources: tuple[SourceRecord, ...] = ()
+    # Every source created OR updated in the batch (items_seen etc.),
+    # so persistence upserts counters, not only creations (finding G).
+    touched_sources: tuple[SourceRecord, ...] = ()
     assertions: tuple[Assertion, ...] = ()
     propagations: tuple[PropagationRecord, ...] = ()
     residue: tuple[ResidueRecord, ...] = ()
@@ -180,6 +188,12 @@ def _shingles(title: str, size: int = 3) -> frozenset[str]:
 
 def title_similarity(a: str, b: str) -> float:
     """Jaccard similarity over word shingles; 1.0 for identical titles."""
+    # Short titles (<3 tokens): token-set equality is not evidence of
+    # same origin (finding F); only identical folded titles match.
+    if len(_title_fingerprint(a).split()) < 3 or len(
+        _title_fingerprint(b).split()
+    ) < 3:
+        return 1.0 if _title_fingerprint(a) == _title_fingerprint(b) else 0.0
     sa, sb = _shingles(a), _shingles(b)
     if not sa or not sb:
         return 0.0
@@ -460,10 +474,12 @@ def extract_assertions(title: str) -> tuple[tuple[_Extraction, ...], Optional[st
 def _confidence_profile(
     source: SourceRecord, completeness: float
 ) -> ObservationConfidenceProfile:
-    """Full profile: class reliability + extraction completeness.
+    """Producer profile: reliability + completeness only.
 
-    Identity and assertion confidence stay null: no method declares
-    them yet, and unknown is never dressed up as a number.
+    Identity and assertion stay null at production (approved design
+    27/12/2026): a gazetteer name match is a candidate, not an
+    official namespace match, and corroboration does not exist yet.
+    The deterministic judge computes assertion confidence later.
     """
     return ObservationConfidenceProfile(
         source_reliability=source_class_reliability(source.source_class),
@@ -525,13 +541,23 @@ class NewsFactIngestor:
         return tuple(self._residue[k] for k in sorted(self._residue))
 
     def independent_origin_count(self, entity_id: str, predicate: str) -> int:
-        """Origins asserting (entity, predicate); republications add 0."""
-        hashes = {
-            a.evidence_ref.removeprefix("news-observation:")
-            for a in self._assertions.values()
-            if a.entity_id == entity_id and a.predicate == predicate
-        }
-        return len({self._origin_by_hash[h] for h in hashes if h in self._origin_by_hash})
+        """Sustaining origins asserting (entity, predicate).
+
+        Finding C: quarantined sources are weak evidence and never
+        enter the corroboration quorum; only origins whose asserting
+        source can_sustain count. Republications add 0.
+        """
+        origins = set()
+        for a in self._assertions.values():
+            if a.entity_id != entity_id or a.predicate != predicate:
+                continue
+            source = self._sources.get(a.source_id)
+            if source is None or not source.can_sustain:
+                continue
+            h = a.evidence_ref.removeprefix("news-observation:")
+            if h in self._origin_by_hash:
+                origins.add(self._origin_by_hash[h])
+        return len(origins)
 
     # -- ingestion ----------------------------------------------------------
     def ingest_briefing(
@@ -557,6 +583,7 @@ class NewsFactIngestor:
         now = observed_at or datetime.now(timezone.utc)
         new_observations: list[RawNewsObservation] = []
         new_sources: list[SourceRecord] = []
+        touched: dict[str, SourceRecord] = {}
         new_assertions: list[Assertion] = []
         new_propagations: list[PropagationRecord] = []
         new_residue: list[ResidueRecord] = []
@@ -579,6 +606,7 @@ class NewsFactIngestor:
                 duplicates += 1
                 continue
             source, created = self._register_source(observation, now)
+            touched[source.source_id] = source
             if created:
                 new_sources.append(source)
             self._observations[observation.content_hash] = observation
@@ -612,6 +640,7 @@ class NewsFactIngestor:
             observations=tuple(new_observations),
             duplicates=duplicates,
             new_sources=tuple(new_sources),
+            touched_sources=tuple(touched[k] for k in sorted(touched)),
             assertions=tuple(new_assertions),
             propagations=tuple(new_propagations),
             residue=tuple(new_residue),
@@ -675,7 +704,7 @@ class NewsFactIngestor:
     def _assign_origin(
         self, observation: RawNewsObservation, now: datetime
     ) -> tuple[OriginGroup, Optional[PropagationRecord]]:
-        for origin in self._origins.values():
+        for origin in [self._origins[k] for k in sorted(self._origins)]:
             representative = self._observations[origin.representative_hash]
             if (
                 title_similarity(observation.title, representative.title)
