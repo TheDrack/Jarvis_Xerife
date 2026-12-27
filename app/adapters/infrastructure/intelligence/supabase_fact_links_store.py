@@ -25,6 +25,7 @@ from app.domain.intelligence.contracts import ObservationConfidenceProfile
 from app.domain.intelligence.fact_links import (
     Assertion,
     AssertionValue,
+    ChainStatus,
     ChangeEvent,
     LinkEvaluation,
     ProjectionResult,
@@ -112,6 +113,10 @@ class SupabaseFactLinksStore:
                 "items_seen": s.items_seen,
                 "corroborations": s.corroborations,
                 "contradictions": s.contradictions,
+                "chain_id": s.chain_id,
+                "chain_status": s.chain_status.value,
+                "chain_method": s.chain_method,
+                "chain_version": s.chain_version,
             }
             for s in sources
         ]
@@ -279,6 +284,9 @@ class SupabaseFactLinksStore:
                 contradictions=int(row.get("contradictions") or 0),
                 quarantined=bool(row["quarantined"]),
                 chain_id=row.get("chain_id"),
+                chain_status=ChainStatus(row.get("chain_status") or "unknown"),
+                chain_method=row.get("chain_method"),
+                chain_version=row.get("chain_version"),
             )
             for row in self._select(SOURCES_TABLE)
         )
