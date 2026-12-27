@@ -1,7 +1,7 @@
 # Estado do projeto — leitura do código versionado
 
-**Data da revisão documental:** 2026-12-24 (checkpoint C1-STATUS-RECONCILIATION-01; revisão anterior 2026-12-10)
-**Base de código auditada:** main @ 24131cadbaa484416d91802724abc36292e786cb (merge da PR #956)
+**Data da revisão documental:** 2026-12-27 (refatoração documental; revisão anterior 2026-12-24, checkpoint C1-STATUS-RECONCILIATION-01)
+**Base de código auditada:** main @ 79181401 (merge da PR #977)
 **Escopo:** árvore de código e documentação versionada. Não foi realizada nesta página uma inspeção autenticada do deploy, banco, dispositivos ou serviços externos.
 
 ## Como interpretar este documento
@@ -17,6 +17,45 @@
 | Planejado | Existe como objetivo/documento, mas não deve ser apresentado como comportamento entregue. |
 
 A presença de arquivo, migration, manifest, skill ou variável de ambiente não é prova de integração ativa. Um teste existente não é prova de que ele passou no commit atual.
+
+
+## Checkpoint 2026-12-27 — estado atual consolidado
+
+Seções datadas abaixo são histórico; onde divergirem deste checkpoint,
+vale este. Evidências detalhadas nas PRs citadas e no ledger de agentes.
+
+- **C1-WORLD-MODEL: `verified`** (26/12/2026, PRs #958–#963, merge de
+  fechamento `c89cc4da`; ADR-007 §13). Assertions/change events/estado
+  atual por entidade ficaram fora do C1 como próximo critério; HMAC de
+  identificadores sensíveis é pendência conhecida.
+- **Consulta ao World Model como ferramenta**: PR #964; grant de leitura
+  ativado em produção no Render (principal interno, só
+  `usgs_earthquakes`/`nasa_eonet`). Mini-agentes seguem text-only e não
+  consultam sozinhos.
+- **WM-FACT-LINKS-01, fatias 1–3 mescladas** (PRs #965–#967): contratos/
+  projetor puro, ingestão do fluxo de notícias do desktop e persistência
+  provada em banco descartável. **Produção em gate**: migration
+  `20261226193000_fact_links_persistence.sql` não aplicada no Supabase
+  real e flag `JARVIS_FACT_LINKS_PERSISTENCE_ENABLED` desligada.
+- **Voz instalada e provada no uso** (26/12/2026): Launcher v4.77 no
+  HY320 (sem motor TTS/STT na build; síntese pelo Remote), Remote v5.6
+  embutido, roteamento exclusivo um aparelho por vez, volume percentual,
+  histórico local três lados (7 dias/500, só texto no celular), botão
+  Laser escrito. Cérebro de fala livre ativo em produção
+  (`JARVIS_VOICE_CHAT_ENABLED` ligada, modelo
+  `gemini-3.5-flash-lite` após aposentadoria do `gemini-2.5-flash`,
+  PR #972, fallback Groq em qualquer falha). Prova pendente: repetir
+  "coloca a Galinha Pintadinha" com histórico declarando método
+  automático. Wake word, Voice ID e loop Pilot seguem não implementados.
+- **Cristalização de ação** (PR #973, ADR-015) + **confiança/promoção**
+  (PR #975) + **hooks-garantia** (PR #977) + **skill espelhável**
+  (PR #976): contratos puros mesclados e testados, **nada ativado em
+  produção** além dos merges; persistência de métodos e executores
+  reais consumindo confiança/quarentena são fatias seguintes, DDL em
+  produção segue gate.
+- **Intenção de mídia** `PLAY_MEDIA` (PR #974): "coloca/toca X" e
+  "abrir X no YouTube" são conteúdo, não aplicativo; confirmação só
+  para risco real.
 
 ## Inventário por subsistema
 
@@ -37,7 +76,7 @@ A presença de arquivo, migration, manifest, skill ou variável de ambiente não
 | Auto-evolução e reparo | Serviços, gatekeeper, sandbox, scripts e workflows estão presentes; `homeostase.yml` usa código confiável de `main` e `scripts/jarvis_healer.py` para falhas elegíveis. | `homeostase.yml` não dispara para PR Validation/Task Queue; o endpoint protegido `/v1/github/ci-heal/{run_id}` baixa logs e registra pensamento, mas não produz patch/PR. Não declarar autocorreção automática de PRs ponta a ponta. |
 | Deploy e persistência | Manifestos, migrations e adapters estão presentes. | Só inspeção no ambiente confirma deploy, schema aplicado, RLS/grants, feature flags e saúde. |
 
-## Voz projetor + celular — fatia (a) (2026-12-26)
+## Voz projetor + celular — fatia (a) (2026-12-26, histórico superseded pelo checkpoint 2026-12-27)
 
 Frente de voz aprovada pelo Comandante (opção C). Fatia (a)
 implementada e buildada em 26/12/2026, registrada no snapshot
@@ -562,7 +601,7 @@ e executada pelo Muse com verificação própria. Sem migration, DDL ou alteraç
 - Fila: 13 `completed`, 2 `ready`, 3 `cancelled`, 0 claimed/in-progress. As 2 `ready`
   exigem `repository_read`, `github_read` e `production_read`; nenhum agente elegível.
 
-### C1 formal — continua pendente
+### C1 formal — continua pendente (histórico de 2026-12-24, superseded: C1 verified em 2026-12-26)
 
 Ingestão/projeção operacional **não** marca `C1-WORLD-MODEL` como `verified`. Critérios do
 ADR-007 ainda sem evidência integrada completa:
@@ -577,7 +616,7 @@ ADR-007 ainda sem evidência integrada completa:
 
 O ledger de critérios cognitivos acima permanece com `C1-WORLD-MODEL` em `pending`.
 
-### Conversa de voz com o agente — endpoint pronto, desligado (2026-12-26)
+### Conversa de voz com o agente — endpoint pronto, desligado (2026-12-26, histórico superseded: flag ligada e modelo atualizado, ver checkpoint 2026-12-27)
 
 - `POST /v1/voice/chat` no Jarvis-api: cérebro da fala livre do Remote
   (parser determinístico segue cobrindo comandos conhecidos). Auth é a

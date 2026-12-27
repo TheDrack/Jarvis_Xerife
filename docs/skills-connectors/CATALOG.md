@@ -52,7 +52,7 @@ Consulte [skills/jarvis-context-memory/SKILL.md](../../skills/jarvis-context-mem
 - Dispatcher e toolchains: app/runtime/toolbox/.
 - Toolchains declarativas: config/toolchains/.
 
-O manifest catalog declara dez ferramentas no schema 1.0.0 do commit de referência; consulte config/tool_registry.json para a lista e schemas exatos. O registry valida e resolve metadados por tool_id/versão. Ele não prova que o adapter está conectado ou saudável.
+O manifest catalog declara 17 ferramentas no schema 1.0.0 (conferido em 27/12/2026 contra `config/tool_registry.json`); consulte config/tool_registry.json para a lista e schemas exatos. O registry valida e resolve metadados por tool_id/versão. Ele não prova que o adapter está conectado ou saudável.
 
 O dispatcher valida o pedido, exige decisão de autorização, resolve o adapter e registra resultado/eventos. Sem política/principal/sessão válidos, deve recusar. Idempotência, rate limits e circuit breaker locais não são garantias distribuídas ou duráveis.
 
