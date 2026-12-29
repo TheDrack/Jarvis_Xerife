@@ -25,15 +25,15 @@ object DotParser {
     private val sensitivePatterns = listOf(
         "power" to listOf("desliga", "desligar", "apaga a tela", "apertar o power", "power"),
         "payment" to listOf("paga", "pagar", "pix", "transfere", "transferir", "compra", "comprar"),
-        "credential" to listOf("senha", "token", "código de pareamento", "codigo de pareamento"),
+        "credential" to listOf("senha", "token", "codigo de pareamento"),
         "agent.dispatch" to listOf("manda o agente", "despacha", "executa no termux", "roda no termux")
     )
 
     private val mediaHints = listOf(
-        "coloca", "põe", "poe", "assistir", "assiste", "quero ver", "toca",
-        "desenho", "vídeo", "video", "música", "musica", "youtube",
-        "pausa", "pausar", "continua", "próximo", "proximo", "anterior",
-        "perfil kids", "quem está assistindo", "quem esta assistindo"
+        "coloca", "poe", "assistir", "assiste", "quero ver", "toca",
+        "desenho", "video", "musica", "youtube",
+        "pausa", "pausar", "continua", "proximo", "anterior",
+        "perfil kids", "quem esta assistindo"
     )
 
     private val numberWords = mapOf(
@@ -42,9 +42,27 @@ object DotParser {
         "setenta" to 70, "oitenta" to 80, "noventa" to 90, "cem" to 100
     )
 
+    /** Remove a wake word transcrita junto: "hey jarvis, abaixa o volume". */
+    fun stripWakePrefix(raw: String): String {
+        val cleaned = raw.trim().trimStart(',', '.', '!', '?', ' ')
+        val lower = fold(cleaned)
+        for (prefix in listOf("hey jarvis", "ei jarvis", "oi jarvis", "ola jarvis", "jarvis")) {
+            if (lower == prefix) return ""
+            if (lower.startsWith("$prefix ") || lower.startsWith("$prefix,")) {
+                return cleaned.substring(prefix.length).trimStart(',', '.', '!', '?', ' ')
+            }
+        }
+        return cleaned
+    }
+
+    /** Minúsculas sem acento: STT varia "põe/poe", "música/musica". */
+    fun fold(text: String): String =
+        java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{Mn}+"), "")
+
     fun parse(raw: String): DotIntent {
-        val text = raw.trim()
-        val lower = text.lowercase()
+        val text = stripWakePrefix(raw)
+        val lower = fold(text)
         if (lower.isBlank()) return DotIntent.Agent(text)
 
         // Sensível primeiro: "desliga o som" é mudo, não power.
@@ -75,7 +93,7 @@ object DotParser {
                 // Mas "coloca o volume em 30%" é só volume: verbo genérico
                 // sozinho não é mídia; exige substantivo de mídia ou uma
                 // cláusula separada por " e " antes do ajuste de volume.
-                val genericVerbs = setOf("coloca", "põe", "poe", "toca")
+                val genericVerbs = setOf("coloca", "poe", "toca")
                 val strongMedia = mediaHints.any { it !in genericVerbs && it in lower }
                 val compoundClause = genericVerbs.any { it in lower } && " e " in lower
                 return if (strongMedia || compoundClause) {
@@ -93,14 +111,14 @@ object DotParser {
 
     /** Resposta de confirmação falada: só "sim" explícito confirma. */
     fun isConfirmation(raw: String): Boolean {
-        val lower = raw.trim().lowercase()
+        val lower = fold(raw.trim())
         return lower == "sim" || lower.startsWith("sim ") ||
             lower in setOf("confirma", "confirmo", "pode", "pode sim", "isso")
     }
 
     fun isRefusal(raw: String): Boolean {
-        val lower = raw.trim().lowercase()
-        return lower == "não" || lower == "nao" || lower.startsWith("não ") ||
+        val lower = fold(raw.trim())
+        return lower == "nao" ||
             lower.startsWith("nao ") || lower in setOf("cancela", "cancelar", "para")
     }
 }

@@ -142,14 +142,25 @@ class DotService : Service() {
             return
         }
         val frame = ShortArray(WakePipeline.CHUNK)
+        var recording = false
         try {
-            recorder.startRecording()
             while (running) {
                 if (capturing) {
-                    // Durante captura/resposta o motor pausa: o comando não
-                    // retrigga a wake word e o microfone fica com o STT.
-                    Thread.sleep(120)
+                    // Entrega o microfone ao STT: enquanto o AudioRecord da
+                    // wake word segura o mic, o SpeechRecognizer (outro
+                    // processo) ouve silêncio e devolve "não entendi".
+                    // Parar de ler não basta; tem que parar de gravar.
+                    if (recording) {
+                        runCatching { recorder.stop() }
+                        recording = false
+                    }
+                    Thread.sleep(80)
                     continue
+                }
+                if (!recording) {
+                    recorder.startRecording()
+                    recording = true
+                    eng.pipeline.reset()
                 }
                 val read = readFully(recorder, frame)
                 if (read < frame.size) continue
@@ -167,7 +178,7 @@ class DotService : Service() {
         } catch (error: Exception) {
             if (running) failAndStop("DOT não conseguiu usar o microfone.")
         } finally {
-            runCatching { recorder.stop() }
+            if (recording) runCatching { recorder.stop() }
             recorder.release()
         }
     }
@@ -193,18 +204,20 @@ class DotService : Service() {
         main.postDelayed({
             val v = voice
             if (v == null || !v.available) {
-                finishTurn("", "", "Reconhecimento de voz indisponível neste aparelho.")
+                finishTurn("", "reconhecedor indisponível", "Reconhecimento de voz indisponível neste aparelho.")
                 return@postDelayed
             }
             v.listen(
                 onPartialText = {},
                 onFinalText = { heard -> route(heard) },
-                onFailure = { error -> finishTurn("", "", error) }
+                onFailure = { error -> finishTurn("", "falha de reconhecimento", error) }
             )
-        }, 350)
+        }, 450)
     }
 
-    private fun route(heard: String) {
+    private fun route(rawHeard: String) {
+        // O STT às vezes transcreve a própria wake word junto do comando.
+        val heard = DotParser.stripWakePrefix(rawHeard)
         // Confirmação pendente de escopo sensível tem prioridade e expira.
         val pending = pendingSensitive
         if (pending != null) {
