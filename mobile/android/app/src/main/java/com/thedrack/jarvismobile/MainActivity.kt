@@ -17,6 +17,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.LaunchedEffect
@@ -24,7 +25,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.background
 import androidx.compose.material3.Button
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -98,8 +103,8 @@ class MainActivity : ComponentActivity() {
             if (status == TextToSpeech.SUCCESS) speech?.language = Locale("pt", "BR")
         }
         setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
+            JarvisTheme {
+                Surface(modifier = Modifier.fillMaxSize(), color = JarvisColors.Void) {
                     JarvisMobileScreen(
                         initialBaseUrl = getSharedPreferences("jarvis_session", MODE_PRIVATE)
                             .getString("api_base_url", BuildConfig.DEFAULT_API_BASE_URL) ?: BuildConfig.DEFAULT_API_BASE_URL,
@@ -338,6 +343,7 @@ class MainActivity : ComponentActivity() {
                     else {
                         vault.save(token, refreshToken)
                         prefs.edit().putString("api_base_url", normalized).apply()
+
                         null
                     }
                 }
@@ -523,6 +529,11 @@ private fun JarvisMobileScreen(
                 .getString("vpn_mode_preference", VpnModePreference.AUTO.wireValue)
         ))
     }
+    var gamerOn by remember { mutableStateOf(GamerModeController.isOn(context)) }
+    var gamerMessage by remember { mutableStateOf<String?>(null) }
+    val dotStore = remember { DotVoiceStore(context) }
+    var dotConsent by remember { mutableStateOf(dotStore.state().consentGiven) }
+    var showAccessibility by remember { mutableStateOf(false) }
 
     fun newId(): Long {
         val id = nextId
@@ -662,32 +673,151 @@ private fun JarvisMobileScreen(
         else -> "Entre para conversar."
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(24.dp)) {
-        Text("J.A.R.V.I.S.", style = MaterialTheme.typography.headlineLarge)
-        Text("Companheiro Android", modifier = Modifier.padding(top = 4.dp))
-        Row(modifier = Modifier.padding(top = 12.dp)) {
-            if (loggedIn) {
-                Button(onClick = { tab = 0 }, enabled = tab != 0) { Text("Presença") }
-                Button(onClick = { tab = 1 }, enabled = tab != 1, modifier = Modifier.padding(start = 8.dp)) {
-                    Text("Conversa")
-                }
-            }
-            Button(onClick = { tab = 2 }, enabled = tab != 2, modifier = Modifier.padding(start = 8.dp)) {
-                Text("HUD")
-            }
-            Button(onClick = { tab = 3 }, enabled = tab != 3, modifier = Modifier.padding(start = 8.dp)) {
-                Text("Acessibilidade")
-            }
-        }
-        Button(
-            onClick = {
-                context.startActivity(Intent(context, PairingAnchorActivity::class.java))
-            },
-            modifier = Modifier.padding(top = 8.dp)
+    Column(modifier = Modifier.fillMaxSize().background(JarvisColors.Void)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Âncora de pareamento")
+            JarvisOrb(active = loggedIn && status?.isActive == true)
+            Column(modifier = Modifier.padding(start = 12.dp)) {
+                Text("J.A.R.V.I.S.", style = MaterialTheme.typography.headlineLarge)
+                Text(
+                    statusLine.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = JarvisColors.Muted
+                )
+            }
         }
-        if (tab == 2) {
+        if (tab == 0) {
+            Column(
+                modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                HudPanel("DOT · falar sem abrir tela", tag = "VOZ") {
+                    Text(
+                        if (dotStore.state().wakeEngineReady)
+                            "Wake word local ativa: nenhum áudio sai do celular antes de \"Hey Jarvis\"."
+                        else
+                            "Motor de wake word local ainda não embutido neste APK. " +
+                                "Núcleo e registro prontos; escuta não é fingida.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Registro de comandos acessível ao Muse")
+                            Text(
+                                "Só texto redigido, com consentimento. Revogar apaga a fila. " +
+                                    "Entradas locais: ${dotStore.state().logEntries}.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Switch(
+                            checked = dotConsent,
+                            onCheckedChange = { given ->
+                                dotConsent = given
+                                dotStore.setConsent(given)
+                            }
+                        )
+                    }
+                    Button(onClick = { tab = 1 }, modifier = Modifier.padding(top = 8.dp)) {
+                        Text("Falar agora na Conversa")
+                    }
+                }
+                HudPanel("Modo Gamer · jogar sem travar", tag = "JOGO") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(if (gamerOn) "Ligado" else "Desligado")
+                            Text(
+                                "Pausa processos próprios, rádio Wi-Fi sem dormir e " +
+                                    "Não Perturbe exceto ligações, se concedido.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Switch(
+                            checked = gamerOn,
+                            onCheckedChange = { on ->
+                                val controller = GamerModeController(context)
+                                val result = if (on) controller.turnOn() else controller.turnOff()
+                                gamerOn = result.on
+                                gamerMessage = (result.applied +
+                                    result.skipped.map { "pulado: ${it.first} (${it.second})" })
+                                    .joinToString(" · ")
+                            }
+                        )
+                    }
+                    gamerMessage?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(top = 6.dp))
+                    }
+                }
+                HudPanel("Projetor · HY320", tag = "CASA") {
+                    Text(
+                        "Controle continua no Jarvis Remote, fechado no projetor. " +
+                            "Aqui é status e atalho, sem fundir os apps.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Button(
+                        onClick = {
+                            val intent = context.packageManager
+                                .getLaunchIntentForPackage("com.thedrackjesus.jarvisremotehid")
+                            if (intent != null) context.startActivity(intent)
+                            else message = "Jarvis Remote não encontrado neste aparelho."
+                        },
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) { Text("Abrir Jarvis Remote") }
+                }
+                HudPanel("Agentes e presença", tag = "CORE") {
+                    Text(statusLine, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        if (presenceActive) "Presença em segundo plano ativa."
+                        else "Presença em segundo plano inativa.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (!loggedIn) {
+                        Button(onClick = { tab = 4 }, modifier = Modifier.padding(top = 8.dp)) {
+                            Text("Entrar no Jarvis")
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.padding(bottom = 16.dp))
+            }
+        } else if (tab == 2) {
+            Column(
+                modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                HudPanel("Controle · projetor", tag = "HY320") {
+                    Text(
+                        "D-pad, touchpad, laser e voz moram no Jarvis Remote. " +
+                            "O Mobile é identidade, presença e DOT.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Button(
+                        onClick = {
+                            val intent = context.packageManager
+                                .getLaunchIntentForPackage("com.thedrackjesus.jarvisremotehid")
+                            if (intent != null) context.startActivity(intent)
+                            else message = "Jarvis Remote não encontrado neste aparelho."
+                        },
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) { Text("Abrir Jarvis Remote") }
+                    Button(
+                        onClick = onSpeak,
+                        enabled = speechReady,
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) { Text("Testar voz neste aparelho") }
+                }
+                Text(message, style = MaterialTheme.typography.bodySmall)
+            }
+        } else if (tab == 3) {
             Column(modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp)) {
                 JarvisHudScreen(
                     initialUrl = hudUrl,
@@ -698,10 +828,7 @@ private fun JarvisMobileScreen(
                     },
                     onClose = { tab = 0 }
                 )
-            }
-        } else if (tab == 3) {
-            Column(modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
-                AccessibilitySetupPanel(context)
+
             }
         } else if (loggedIn && tab == 1) {
             ChatPanel(
@@ -719,9 +846,30 @@ private fun JarvisMobileScreen(
             )
         } else {
             Column(
-                modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            context.startActivity(Intent(context, PairingAnchorActivity::class.java))
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Âncora de pareamento") }
+                    Button(
+                        onClick = { showAccessibility = !showAccessibility },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Acessibilidade") }
+                }
+                if (showAccessibility) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                        AccessibilitySetupPanel(context)
+                    }
+                }
+                HudLabel("Sessão, presença e avançado", tag = "MAIS")
                 Text(
                     if (speechReady) "Voz local disponível" else "Inicializando mecanismo de voz…",
                     modifier = Modifier.padding(top = 12.dp)
@@ -1059,6 +1207,24 @@ private fun JarvisMobileScreen(
                 }
                 Text(message, modifier = Modifier.padding(top = 16.dp), style = MaterialTheme.typography.bodySmall)
             }
+        }
+        NavigationBar(containerColor = JarvisColors.Bg) {
+            listOf("Início" to "◈", "Conversa" to "◎", "Controle" to "▣", "Mundo" to "◉", "Mais" to "≡")
+                .forEachIndexed { index, (label, glyph) ->
+                    NavigationBarItem(
+                        selected = tab == index,
+                        onClick = { tab = index },
+                        icon = { Text(glyph, color = JarvisColors.Mint) },
+                        label = { Text(label) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = JarvisColors.Mint,
+                            selectedTextColor = JarvisColors.Mint,
+                            unselectedIconColor = JarvisColors.Muted,
+                            unselectedTextColor = JarvisColors.Muted,
+                            indicatorColor = JarvisColors.Panel
+                        )
+                    )
+                }
         }
     }
 }
