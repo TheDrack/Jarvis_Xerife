@@ -61,6 +61,21 @@ def _restore_default_event_loop():
 
 
 @pytest.fixture(autouse=True)
+def _pin_da_ancora_isolado(tmp_path, monkeypatch):
+    """A suíte não pode depender do pin real commitado no repositório.
+
+    Com o enrollment, `config/session_anchor_pin.json` existe na árvore e
+    todo gateway sem `anchor_pin_path` explícito passaria a exigir grant
+    assinado — os testes legados de sessão quebrariam pelo estado do repo,
+    não pelo comportamento sob teste. Apontamos o pin padrão para um caminho
+    inexistente em tmp; testes da âncora passam o caminho explicitamente.
+    """
+    monkeypatch.setenv(
+        "JARVIS_SESSION_ANCHOR_PIN", str(tmp_path / "no-anchor-pin.json")
+    )
+
+
+@pytest.fixture(autouse=True)
 def _ambiente_sem_chaves_de_api(monkeypatch):
     """Os testes não podem depender de chaves reais do ambiente.
 
