@@ -57,7 +57,7 @@ object JarvisApi {
     fun sendVoiceMessage(context: Context, text: String): VoiceReply {
         val trimmed = text.trim().take(500)
         if (trimmed.isEmpty()) return VoiceReply(false, "", "Não ouvi o comando.", "nenhum")
-        val body = JSONObject().put("texto", trimmed).toString()
+        val body = JarvisParsing.voicePayload(trimmed)
         val result = MobilePushClient.authenticatedRequestDetailed(
             context, "/v1/voice/chat", "POST", body, readTimeoutMs = 20_000
         )
@@ -103,6 +103,17 @@ object JarvisApi {
 
 /** Interpretação pura das respostas, sem tipos Android, para testes unitários na JVM. */
 object JarvisParsing {
+    /**
+     * Corpo de /v1/voice/chat do DOT. O contexto declara o aparelho
+     * (o Remote já declara "projetor"): sem isso o cérebro não sabe
+     * que quem fala é o celular, sem canal com o projetor, e propõe
+     * ação de mídia como se pudesse executá-la daqui.
+     */
+    fun voicePayload(text: String): String = JSONObject()
+        .put("texto", text)
+        .put("contexto", JSONObject().put("aparelho", "celular-dot"))
+        .toString()
+
     fun parseChatReply(code: Int, body: String): ChatReply {
         if (code == 401) return ChatReply(false, "", "Sessão expirada. Entre novamente.")
         if (code == 429) return ChatReply(false, "", "Muitas mensagens em pouco tempo. Aguarde um instante.")

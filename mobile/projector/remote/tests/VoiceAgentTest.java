@@ -84,6 +84,13 @@ public final class VoiceAgentTest {
         check(VoiceAgent.confirmationPrompt(action)
                 .contains("40%"), "prompt declara a acao");
 
+        // Client waits past the 12s server ceiling (fallback
+        // included); equal ceilings made the Remote quit first.
+        check(VoiceAgent.TIMEOUT_MS > 12000,
+                "timeout do cliente acima do teto do servidor");
+        check(VoiceAgent.TIMEOUT_MS == 20000,
+                "timeout do cliente 20s igual ao DOT");
+
         // Honest failure.
         check(VoiceAgent.failureReply(401, "")
                 .contains("sessão"), "401 pede entrar de novo");
