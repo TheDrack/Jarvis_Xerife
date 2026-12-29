@@ -135,5 +135,16 @@ class DotParserTest {
         assertTrue(!DotParser.isConfirmation("talvez"))
         assertTrue(DotParser.isRefusal("não"))
         assertTrue(DotParser.isRefusal("cancela"))
+        // Wake word transcrita junto não pode poluir o comando.
+        assertEquals(
+            DotIntent.Volume(-2, null),
+            DotParser.parse("Hey Jarvis, abaixa o volume")
+        )
+        assertEquals("abaixa o volume", DotParser.stripWakePrefix("ei jarvis abaixa o volume"))
+        assertEquals("", DotParser.stripWakePrefix("jarvis"))
+        // STT sem acento casa igual.
+        assertTrue(DotParser.parse("poe uma musica") is DotIntent.Media)
+        assertTrue(DotParser.parse("desliga o projetor") is DotIntent.Sensitive)
+        assertTrue(DotParser.isRefusal("nao"))
     }
 }
