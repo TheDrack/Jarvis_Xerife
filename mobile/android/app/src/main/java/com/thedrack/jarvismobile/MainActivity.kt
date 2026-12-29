@@ -534,6 +534,16 @@ private fun JarvisMobileScreen(
     val dotStore = remember { DotVoiceStore(context) }
     var dotConsent by remember { mutableStateOf(dotStore.state().consentGiven) }
     var dotListening by remember { mutableStateOf(DotService.isListening(context)) }
+    var dotPairCode by remember { mutableStateOf("") }
+    var dotPairStatus by remember {
+        mutableStateOf(
+            if (DotProjectorStore(context).isPaired()) {
+                "DOT pareado com o projetor: comando de mídia executa nele."
+            } else {
+                "DOT ainda não pareado: mídia por voz não executa no projetor."
+            }
+        )
+    }
     val dotMicLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -811,6 +821,54 @@ private fun JarvisMobileScreen(
                             "Aqui é status e atalho, sem fundir os apps.",
                         style = MaterialTheme.typography.bodySmall
                     )
+                    Text(
+                        dotPairStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                    Text(
+                        "Para parear o DOT: no projetor, Configurações → " +
+                            "Conectar outra IA gera um código de 6 dígitos. " +
+                            "Digite aqui uma vez; o token fica cifrado neste celular.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                    OutlinedTextField(
+                        value = dotPairCode,
+                        onValueChange = { dotPairCode = it.filter { c -> c.isDigit() }.take(6) },
+                        label = { Text("Código do projetor") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                    )
+                    Row(modifier = Modifier.padding(top = 8.dp)) {
+                        Button(onClick = {
+                            dotPairStatus = "Procurando o projetor na rede…"
+                            Thread {
+                                val result = DotProjectorClient(context).pair(dotPairCode)
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    dotPairStatus = when (result) {
+                                        is DotProjectorClient.PairResult.Paired -> {
+                                            dotPairCode = ""
+                                            "DOT pareado com o projetor. Prova: Hey Jarvis, coloca desenho."
+                                        }
+                                        is DotProjectorClient.PairResult.Failed -> result.reason
+                                    }
+                                }
+                            }.start()
+                        }) { Text("Parear DOT") }
+                        Button(
+                            onClick = {
+                                dotPairStatus = "Testando o canal com o projetor…"
+                                Thread {
+                                    val status = DotProjectorClient(context).testChannel()
+                                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                        dotPairStatus = status
+                                    }
+                                }.start()
+                            },
+                            modifier = Modifier.padding(start = 8.dp)
+                        ) { Text("Testar canal") }
+                    }
                     Button(
                         onClick = {
                             val intent = context.packageManager

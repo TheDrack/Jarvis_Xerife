@@ -1,0 +1,475 @@
+package com.thedrack.jarvismobile
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.NetworkInterface
+import java.net.URL
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Canal LAN pareado DOT -> projetor (fatia nomeada em 29/12/2026).
+ *
+ * Reaproveita o protocolo que o Remote já usa, sem fundir os apps:
+ * descoberta UDP na porta 18766 (`{"action":"discover"}` responde só
+ * identidade, sem token), pareamento de IA existente do Launcher
+ * (`POST /pair/claim` com o código de 6 dígitos da tela do projetor,
+ * token por cliente guardado só como hash lá) e comando de voz
+ * determinístico do projetor (`POST /cmd` `voice_command`, escopo
+ * navigate + escopo do comando; os escopos padrão do pareamento --
+ * status/navigate/open/message -- cobrem mídia, sem power/capture).
+ *
+ * O token do DOT fica cifrado no Android Keystore neste aparelho,
+ * nunca em log, chat ou registro de supervisão. Comando de mídia só
+ * declara sucesso com `executed=true` do projetor (pós-condição);
+ * qualquer outro desfecho declara o motivo exato: não pareado,
+ * projetor não encontrado na rede, escopo negado, não reconhecido
+ * ou falha de transporte -- nunca "tenta mais tarde" genérico.
+ */
+object DotProjectorContract {
+    const val HTTP_PORT = 18765
+    const val UDP_PORT = 18766
+    const val SOURCE = "dot"
+    const val CLIENT_NAME = "Jarvis Mobile DOT"
+
+    data class Candidate(
+        val ip: String,
+        val deviceId: String,
+        val name: String,
+        val port: Int
+    )
+
+    /** Resposta de descoberta; null se não for um Jarvis Launcher. */
+    fun parseDiscovery(fromIp: String, json: String): Candidate? {
+        if (!isPrivateIpv4(fromIp)) return null
+        val root = runCatching { JSONObject(json) }.getOrNull() ?: return null
+        if (root.optString("app") != "jarvis-launcher") return null
+        val deviceId = root.optString("device_id")
+        if (deviceId.isBlank()) return null
+        val port = root.optInt("port", HTTP_PORT)
+        return Candidate(
+            ip = fromIp,
+            deviceId = deviceId,
+            name = root.optString("name", "Jarvis Projetor"),
+            port = if (port in 1024..65535) port else HTTP_PORT
+        )
+    }
+
+    /**
+     * Com device_id conhecido, só o mesmo projetor físico conta (IP
+     * de DHCP muda; identidade não). Sem conhecido, candidato único
+     * pode parear -- o código de 6 dígitos da tela é a prova.
+     */
+    fun choose(candidates: List<Candidate>, knownDeviceId: String?): Candidate? {
+        if (!knownDeviceId.isNullOrBlank()) {
+            return candidates.firstOrNull { it.deviceId == knownDeviceId }
+        }
+        val distinct = candidates.distinctBy { it.deviceId }
+        return if (distinct.size == 1) distinct[0] else null
+    }
+
+    fun isPrivateIpv4(ip: String): Boolean {
+        val parts = ip.trim().split(".")
+        if (parts.size != 4) return false
+        val octets = parts.map { it.toIntOrNull() ?: return false }
+        if (octets.any { it !in 0..255 }) return false
+        return octets[0] == 10 ||
+            (octets[0] == 172 && octets[1] in 16..31) ||
+            (octets[0] == 192 && octets[1] == 168) ||
+            octets[0] == 127
+    }
+
+    /** Broadcast /24 do IP local, ou null se não parseável. */
+    fun subnetBroadcast(ip: String): String? {
+        if (!isPrivateIpv4(ip)) return null
+        val parts = ip.trim().split(".")
+        return "${parts[0]}.${parts[1]}.${parts[2]}.255"
+    }
+
+    fun voiceCommandPayload(text: String): String = JSONObject()
+        .put("action", "voice_command")
+        .put("text", text)
+        .put("source", SOURCE)
+        // O DOT fala a resposta neste aparelho: um aparelho por vez,
+        // sem fila de síntese do Remote no meio.
+        .put("speak_reply", false)
+        .toString()
+
+    fun pairClaimPayload(code: String): String = JSONObject()
+        .put("code", code.trim())
+        .put("name", CLIENT_NAME)
+        .toString()
+
+    sealed interface Outcome {
+        /** Projetor executou: pós-condição é o executed=true dele. */
+        data class Executed(val command: String, val replyText: String) : Outcome
+        /** Parser do projetor não reconheceu: cérebro pode tentar. */
+        data object NotRecognized : Outcome
+        /** Não executou, com motivo falável exato. */
+        data class Failed(val reason: String) : Outcome
+    }
+
+    /** Julga a resposta HTTP do voice_command sem fingir sucesso. */
+    fun judgeVoiceReply(httpCode: Int, body: String): Outcome {
+        val root = runCatching { JSONObject(body) }.getOrNull()
+        if (httpCode == 401 || httpCode == 403) {
+            return Outcome.Failed(
+                "o projetor recusou o pareamento do DOT; pareie de novo " +
+                    "no painel Projetor do Jarvis Mobile"
+            )
+        }
+        if (root == null) {
+            return Outcome.Failed("o projetor respondeu de um jeito que não entendi")
+        }
+        val error = root.optString("error")
+        if (error.startsWith("scope_denied")) {
+            return Outcome.Failed(
+                "o pareamento do DOT não tem permissão para esse comando no projetor"
+            )
+        }
+        if (error == "rate_limited") {
+            return Outcome.Failed("o projetor pediu para esperar um pouco entre comandos")
+        }
+        if (root.optBoolean("executed", false)) {
+            return Outcome.Executed(
+                command = root.optString("command", "voice_command"),
+                replyText = root.optString("reply_text")
+            )
+        }
+        if (!root.optBoolean("recognized", false)) return Outcome.NotRecognized
+        val reply = root.optString("reply_text")
+        return Outcome.Failed(
+            if (reply.isNotBlank()) reply
+            else "o projetor reconheceu, mas não executou o comando"
+        )
+    }
+
+    const val NOT_PAIRED_REASON =
+        "o DOT ainda não está pareado com o projetor; o pareamento é " +
+            "no painel Projetor do Jarvis Mobile, com o código da tela dele"
+    const val NOT_FOUND_REASON =
+        "não encontrei o projetor nesta rede; ele pode estar desligado " +
+            "ou em outra rede Wi-Fi"
+}
+
+/** Pareamento guardado: identidade em claro, token cifrado (Keystore). */
+class DotProjectorStore(private val ctx: Context) {
+    private val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    data class Pairing(
+        val ip: String,
+        val port: Int,
+        val deviceId: String,
+        val clientId: String,
+        val token: String
+    )
+
+    fun pairing(): Pairing? {
+        val deviceId = prefs.getString(KEY_DEVICE, null) ?: return null
+        val token = readToken() ?: return null
+        return Pairing(
+            ip = prefs.getString(KEY_IP, "") ?: "",
+            port = prefs.getInt(KEY_PORT, DotProjectorContract.HTTP_PORT),
+            deviceId = deviceId,
+            clientId = prefs.getString(KEY_CLIENT, "") ?: "",
+            token = token
+        )
+    }
+
+    fun isPaired(): Boolean = pairing() != null
+
+    fun save(pairing: Pairing) {
+        saveToken(pairing.token)
+        prefs.edit()
+            .putString(KEY_IP, pairing.ip)
+            .putInt(KEY_PORT, pairing.port)
+            .putString(KEY_DEVICE, pairing.deviceId)
+            .putString(KEY_CLIENT, pairing.clientId)
+            .commit()
+    }
+
+    /** IP de DHCP mudou: mesma identidade, endereço novo. */
+    fun updateAddress(ip: String, port: Int) {
+        prefs.edit().putString(KEY_IP, ip).putInt(KEY_PORT, port).commit()
+    }
+
+    fun clear() {
+        prefs.edit()
+            .remove(KEY_IP).remove(KEY_PORT).remove(KEY_DEVICE)
+            .remove(KEY_CLIENT).remove(KEY_IV).remove(KEY_BODY)
+            .commit()
+    }
+
+    private fun saveToken(token: String) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        val body = cipher.doFinal(token.toByteArray(Charsets.UTF_8))
+        prefs.edit()
+            .putString(KEY_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+            .putString(KEY_BODY, Base64.encodeToString(body, Base64.NO_WRAP))
+            .commit()
+    }
+
+    private fun readToken(): String? {
+        val iv = prefs.getString(KEY_IV, null) ?: return null
+        val body = prefs.getString(KEY_BODY, null) ?: return null
+        return try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.DECRYPT_MODE, getOrCreateKey(),
+                GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP))
+            )
+            String(cipher.doFinal(Base64.decode(body, Base64.NO_WRAP)), Charsets.UTF_8)
+                .takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun getOrCreateKey(): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (keyStore.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setRandomizedEncryptionRequired(true)
+                .build()
+        )
+        return generator.generateKey()
+    }
+
+    companion object {
+        private const val PREFS = "jarvis_session"
+        private const val ALIAS = "dot_projector_token_key"
+        private const val KEY_IP = "dot_proj_ip"
+        private const val KEY_PORT = "dot_proj_port"
+        private const val KEY_DEVICE = "dot_proj_device_id"
+        private const val KEY_CLIENT = "dot_proj_client_id"
+        private const val KEY_IV = "dot_proj_iv"
+        private const val KEY_BODY = "dot_proj_body"
+    }
+}
+
+/**
+ * Cliente LAN do DOT. Bloqueante: chamar de thread de fundo.
+ * Sem conexão mantida: cada comando é uma requisição, como o Remote.
+ */
+class DotProjectorClient(private val ctx: Context) {
+    private val store = DotProjectorStore(ctx)
+
+    fun isPaired(): Boolean = store.isPaired()
+
+    /** Descobre projetores Jarvis na LAN (identidade, sem token). */
+    fun discover(timeoutMs: Int = 1_600): List<DotProjectorContract.Candidate> {
+        val found = LinkedHashMap<String, DotProjectorContract.Candidate>()
+        val targets = mutableSetOf("255.255.255.255")
+        localIpv4()?.let { ip ->
+            DotProjectorContract.subnetBroadcast(ip)?.let { targets.add(it) }
+        }
+        store.pairing()?.ip?.takeIf { it.isNotBlank() }?.let { targets.add(it) }
+        val payload = """{"action":"discover"}""".toByteArray(Charsets.UTF_8)
+        runCatching {
+            DatagramSocket().use { socket ->
+                socket.broadcast = true
+                socket.soTimeout = 350
+                for (target in targets) {
+                    runCatching {
+                        socket.send(
+                            DatagramPacket(
+                                payload, payload.size,
+                                InetAddress.getByName(target),
+                                DotProjectorContract.UDP_PORT
+                            )
+                        )
+                    }
+                }
+                val deadline = System.currentTimeMillis() + timeoutMs
+                val buffer = ByteArray(2048)
+                while (System.currentTimeMillis() < deadline) {
+                    val packet = DatagramPacket(buffer, buffer.size)
+                    try {
+                        socket.receive(packet)
+                    } catch (_: Exception) {
+                        continue
+                    }
+                    val fromIp = packet.address?.hostAddress ?: continue
+                    val body = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
+                    DotProjectorContract.parseDiscovery(fromIp, body)?.let {
+                        found[it.deviceId] = it
+                    }
+                }
+            }
+        }
+        return found.values.toList()
+    }
+
+    sealed interface PairResult {
+        data class Paired(val deviceId: String) : PairResult
+        data class Failed(val reason: String) : PairResult
+    }
+
+    /**
+     * Pareia com o código de 6 dígitos da tela do projetor
+     * (Configurações -> Conectar outra IA). O código é a prova de
+     * presença; token novo nasce no projetor e só o hash fica lá.
+     */
+    fun pair(code: String): PairResult {
+        val clean = code.trim()
+        if (clean.length != 6 || !clean.all { it.isDigit() }) {
+            return PairResult.Failed("O código de pareamento tem 6 dígitos, como na tela do projetor.")
+        }
+        val candidates = discover()
+        if (candidates.isEmpty()) {
+            return PairResult.Failed(
+                "Não encontrei o projetor nesta rede. Confira se ele está ligado " +
+                    "e no mesmo Wi-Fi do celular."
+            )
+        }
+        var lastError = "código inválido ou expirado; gere outro na tela do projetor"
+        for (candidate in candidates) {
+            val reply = httpPost(
+                candidate.ip, candidate.port, "/pair/claim", null,
+                DotProjectorContract.pairClaimPayload(clean)
+            ) ?: continue
+            val root = runCatching { JSONObject(reply.second) }.getOrNull() ?: continue
+            if (reply.first in 200..299 && root.optBoolean("ok", false)) {
+                val token = root.optString("token")
+                if (token.isBlank()) continue
+                store.save(
+                    DotProjectorStore.Pairing(
+                        ip = candidate.ip,
+                        port = candidate.port,
+                        deviceId = root.optString("device_id", candidate.deviceId),
+                        clientId = root.optString("client_id"),
+                        token = token
+                    )
+                )
+                return PairResult.Paired(candidate.deviceId)
+            }
+            if (root.optString("error") == "invalid_or_expired_pairing_code") {
+                lastError = "código inválido ou expirado; gere outro na tela do projetor"
+            }
+        }
+        return PairResult.Failed("Não pareou: $lastError.")
+    }
+
+    /**
+     * Executa o comando de mídia no projetor. Falha de transporte no
+     * endereço guardado redescobre pelo device_id e tenta uma vez no
+     * endereço novo; timeout depois de enviar NÃO reexecuta (o
+     * comando pode já ter rodado -- declarar, não duplicar).
+     */
+    fun voiceCommand(text: String): DotProjectorContract.Outcome {
+        val pairing = store.pairing()
+            ?: return DotProjectorContract.Outcome.Failed(
+                DotProjectorContract.NOT_PAIRED_REASON
+            )
+        val payload = DotProjectorContract.voiceCommandPayload(text)
+        val first = httpPost(pairing.ip, pairing.port, "/cmd", pairing.token, payload)
+        if (first != null) {
+            return DotProjectorContract.judgeVoiceReply(first.first, first.second)
+        }
+        // Endereço guardado não respondeu: IP de DHCP pode ter mudado.
+        val found = DotProjectorContract.choose(discover(), pairing.deviceId)
+            ?: return DotProjectorContract.Outcome.Failed(
+                DotProjectorContract.NOT_FOUND_REASON
+            )
+        if (found.ip == pairing.ip && found.port == pairing.port) {
+            return DotProjectorContract.Outcome.Failed(
+                "o projetor está na rede, mas não respondeu ao comando"
+            )
+        }
+        store.updateAddress(found.ip, found.port)
+        val second = httpPost(found.ip, found.port, "/cmd", pairing.token, payload)
+            ?: return DotProjectorContract.Outcome.Failed(
+                "o projetor mudou de endereço na rede e não respondeu ao comando"
+            )
+        return DotProjectorContract.judgeVoiceReply(second.first, second.second)
+    }
+
+    /** Prova de canal para a UI: status lite autenticado. */
+    fun testChannel(): String {
+        val pairing = store.pairing()
+            ?: return "DOT ainda não pareado com o projetor."
+        val reply = httpGet(pairing.ip, pairing.port, "/status?lite=1", pairing.token)
+        if (reply != null && reply.first in 200..299) {
+            return "Canal com o projetor provado: ele respondeu ao DOT."
+        }
+        val found = DotProjectorContract.choose(discover(), pairing.deviceId)
+            ?: return "Projetor não encontrado nesta rede."
+        store.updateAddress(found.ip, found.port)
+        val retry = httpGet(found.ip, found.port, "/status?lite=1", pairing.token)
+        return if (retry != null && retry.first in 200..299) {
+            "Canal com o projetor provado no endereço novo dele."
+        } else {
+            "Projetor encontrado, mas recusou o DOT; pareie de novo."
+        }
+    }
+
+    fun unpair() = store.clear()
+
+    private fun localIpv4(): String? = runCatching {
+        NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { it.inetAddresses.toList() }
+            .mapNotNull { it.hostAddress }
+            .firstOrNull { DotProjectorContract.isPrivateIpv4(it) && !it.startsWith("127.") }
+    }.getOrNull()
+
+    /** (código, corpo) ou null em falha de transporte. */
+    private fun httpPost(
+        ip: String, port: Int, path: String, token: String?, json: String
+    ): Pair<Int, String>? = http(ip, port, "POST", path, token, json)
+
+    private fun httpGet(
+        ip: String, port: Int, path: String, token: String?
+    ): Pair<Int, String>? = http(ip, port, "GET", path, token, null)
+
+    private fun http(
+        ip: String, port: Int, method: String, path: String,
+        token: String?, json: String?
+    ): Pair<Int, String>? {
+        if (ip.isBlank()) return null
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("http://$ip:$port$path").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 2_500
+                // Abrir mídia no projetor pode demorar; teto falável,
+                // não o "tenta mais tarde" de timeout curto.
+                readTimeout = 12_000
+                requestMethod = method
+                if (!token.isNullOrBlank()) setRequestProperty("X-Jarvis-Token", token)
+                if (json != null) {
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    val bytes = json.toByteArray(Charsets.UTF_8)
+                    setFixedLengthStreamingMode(bytes.size)
+                    outputStream.use { it.write(bytes) }
+                }
+            }
+            val code = conn.responseCode
+            val stream = if (code >= 400) conn.errorStream else conn.inputStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            code to body
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+}
