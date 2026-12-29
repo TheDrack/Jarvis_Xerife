@@ -72,9 +72,12 @@ escalar o próprio perfil. A correção mantém o processo do operador idêntico
   `config/session_anchor_pin.json` a cada operação e grampeia o lease no
   prazo assinado. Editar o estado, apagar o grant ou escalar perfil falha
   fechado. Substituir o pin é diff visível no repositório.
-- Sem pin commitado, sessões legadas são grandfathered até vencer; a
-  exigência vale da primeira emissão após o enrollment. Desligar a exigência
-  também passa pelo repositório, nunca pelo shell.
+- Sem pin na árvore que o gateway lê, sessões legadas são grandfathered.
+  Com o pin presente nessa árvore, sessão sem grant assinado falha fechado
+  na validação — por isso o enrollment no repositório e a atualização da
+  árvore do gateway são passos separados, e o segundo anda junto com a
+  reemissão confirmada no Mobile. Desligar a exigência também passa pelo
+  repositório, nunca pelo shell.
 - Limite declarado: agente com shell que patcheie o código do servidor MCP
   continua dono do Termux — mas isso vira adulteração visível em diff e
   auditoria, não renovação silenciosa. Fechar isso exigiria o servidor em
@@ -83,6 +86,12 @@ escalar o próprio perfil. A correção mantém o processo do operador idêntico
 Enrollment: abrir Jarvis Mobile → Âncora de pareamento, copiar a chave
 pública/fingerprint e commitar `config/session_anchor_pin.json` via PR.
 Chave pública não é segredo. Estado em 29/12/2026: mecanismo e testes
-mesclados; enrollment, instalação da build nova e prova no aparelho são os
-passos físicos restantes. O ícone do HUD PWA aposenta no aparelho; a página
+mesclados, build nova instalada no aparelho e pin enrolled nesta PR
+(fingerprint conferido contra a chave pública antes do commit). Restam a
+prova física do fluxo CLI → diálogo → toque → assinatura → pareamento e a
+prova de que emissão pelo shell sem o toque não produz código. Atenção ao
+sequenciamento: a sessão legada vigente não tem grant assinado, então ela
+falha fechado assim que a árvore que o gateway lê passar a conter o pin;
+atualizar essa árvore deve andar junto com a nova emissão confirmada no
+Mobile, não antes. O ícone do HUD PWA aposenta no aparelho; a página
 servida continua para desktop/navegador e para a aba HUD do Mobile.
