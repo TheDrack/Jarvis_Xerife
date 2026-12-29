@@ -91,7 +91,7 @@ class PairingAnchorActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         applyIntent(intent)
         setContent {
-            MaterialTheme {
+            JarvisTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     PairingAnchorScreen(
                         requestPresent = requestPresent,
