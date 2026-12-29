@@ -253,6 +253,12 @@ graph LR
     mobile_android_app_src_main_res["<b>res</b>"]
     class mobile_android_app_src_main_res support
     mobile_android_app_src_main --> mobile_android_app_src_main_res
+    mobile_android_app_src_main_res_drawable["<b>drawable</b>"]
+    class mobile_android_app_src_main_res_drawable support
+    mobile_android_app_src_main_res --> mobile_android_app_src_main_res_drawable
+    mobile_android_app_src_main_res_mipmap-anydpi-v26["<b>mipmap-anydpi-v26</b>"]
+    class mobile_android_app_src_main_res_mipmap-anydpi-v26 support
+    mobile_android_app_src_main_res --> mobile_android_app_src_main_res_mipmap-anydpi-v26
     mobile_android_app_src_main_res_values["<b>values</b>"]
     class mobile_android_app_src_main_res_values support
     mobile_android_app_src_main_res --> mobile_android_app_src_main_res_values
