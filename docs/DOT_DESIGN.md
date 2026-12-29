@@ -130,3 +130,40 @@ como arquivo em `supabase/migrations/20261229180000_dot_voice_log.sql`
 — **não aplicada**; DDL segue gate do Comandante. Wake word real,
 consentimento do registro, gates de um toque do Modo Gamer e prova
 física seguem pendentes do toque dele.
+
+## Supervisão do Muse (29/12/2026, noite)
+
+Cobrança do Comandante: acompanhar cada solicitação do DOT -- o que o
+agente ouviu, entendeu, respondeu e fez -- conferir contra o pedido e
+corrigir ou melhorar o que estiver errado, ajudando em tempo real
+quando o agente não funcionar. Causa do "sem conexão" daquele dia:
+timeout de leitura de 8s e caminho /v1/message; cérebro lento virava a
+mesma frase genérica.
+
+Implementado sem DDL novo (a tabela dot_voice_records segue arquivo):
+
+- DOT usa POST /v1/voice/chat primeiro (20s de leitura), fallback
+  declarado para /v1/message só em 503; erros distintos por classe
+  (timeout, rede, sessão, endereço) em vez de "sem conexão" para tudo.
+- Cada solicitação ganha client_record_id e registro três lados com
+  agente declarado, outcome, latência, ação proposta e pós-condição.
+- Com o consentimento "registro acessível ao Muse" ligado, o celular
+  sincroniza texto redigido para POST /v1/dot/supervision/records
+  (sessão mobile, mesma flag do cérebro de voz); o servidor redige de
+  novo, calcula veredito determinístico
+  (app/communication/dot/supervision.py) e grava no ledger existente
+  como TASK de dot-mobile para muse, correlation
+  dot-supervision-<client_record_id>, idempotente, append-only.
+  "isso não sobe" nunca sincroniza; revogar apaga a fila local.
+- GET /v1/dot/supervision/signal é público e sem conteúdo (contagem
+  limitada + instante/hash do mais novo): a vigia do Muse acorda só
+  quando entra solicitação nova e confere cada interação, não só
+  falhas.
+- Correção é RESULT novo do Muse na mesma correlation, com
+  evidence.speak_text; o celular consulta de forma espaçada e fala a
+  correção uma vez, declarando a origem. Se o agente falhou, o Muse
+  responde de volta; fila é declarada fila, sem fingir tempo real.
+  Correção repetida vira candidato a método cristalizado, que só
+  entra com teste e pós-condição.
+- Relatório ao Comandante só quando houver correção, fallback ou
+  conserto de código; interação correta fica registrada sem spam.

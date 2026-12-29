@@ -6,6 +6,19 @@ import org.json.JSONObject
 /** Resposta de /v1/message já interpretada para a interface. */
 data class ChatReply(val success: Boolean, val text: String, val error: String?)
 
+/**
+ * Resposta do cérebro de voz (/v1/voice/chat) para o DOT.
+ * [agent] declara quem respondeu; [actionJson] é a ação proposta pelo
+ * modelo (nunca executada sem passar pelo vocabulário local).
+ */
+data class VoiceReply(
+    val success: Boolean,
+    val text: String,
+    val error: String?,
+    val agent: String,
+    val actionJson: String? = null
+)
+
 /** Resposta de /v1/status usada pelo cabeçalho do chat. */
 data class JarvisStatus(
     val appName: String,
@@ -34,6 +47,53 @@ object JarvisApi {
         return JarvisParsing.parseChatReply(result.code, result.body)
     }
 
+    /**
+     * Cérebro de voz do DOT: POST /v1/voice/chat primeiro (teto falável
+     * de 12s no servidor, 20s de leitura aqui), fallback honesto para
+     * /v1/message só quando o cérebro de voz está desativado (503).
+     * Erros distintos: timeout do agente não é falta de conexão --
+     * era essa confusão que fazia o DOT responder "sem conexão".
+     */
+    fun sendVoiceMessage(context: Context, text: String): VoiceReply {
+        val trimmed = text.trim().take(500)
+        if (trimmed.isEmpty()) return VoiceReply(false, "", "Não ouvi o comando.", "nenhum")
+        val body = JSONObject().put("texto", trimmed).toString()
+        val result = MobilePushClient.authenticatedRequestDetailed(
+            context, "/v1/voice/chat", "POST", body, readTimeoutMs = 20_000
+        )
+        val reply = JarvisParsing.parseVoiceReply(result.code, result.body, result.failure)
+        if (reply.success || result.code != 503) return reply
+        // Cérebro de voz desativado: caminho antigo, declarado.
+        val fallback = sendMessage(context, trimmed)
+        return VoiceReply(
+            fallback.success, fallback.text, fallback.error,
+            agent = if (fallback.success) "agente (fallback)" else "nenhum"
+        )
+    }
+
+    /**
+     * Sincroniza o registro três lados para supervisão do Muse.
+     * Só chamar com consentimento ligado; texto já redigido por quem
+     * chama. Retorna true se o servidor aceitou (idempotente).
+     */
+    fun syncDotRecord(context: Context, record: JSONObject): Boolean {
+        val result = MobilePushClient.authenticatedRequestDetailed(
+            context, "/v1/dot/supervision/records", "POST", record.toString(),
+            readTimeoutMs = 15_000
+        )
+        return result.failure == null && result.code in 200..299
+    }
+
+    /** Correção do Muse para um registro, ou null se ainda pendente. */
+    fun fetchDotCorrection(context: Context, clientRecordId: String): String? {
+        val result = MobilePushClient.authenticatedRequestDetailed(
+            context, "/v1/dot/supervision/records/$clientRecordId", "GET", null,
+            readTimeoutMs = 15_000
+        )
+        if (result.failure != null || result.code !in 200..299) return null
+        return JarvisParsing.parseDotCorrection(result.body)
+    }
+
     /** Lê o status público (GET /v1/status). Retorna null se o servidor não responder. */
     fun fetchStatus(context: Context): JarvisStatus? {
         val result = MobilePushClient.publicGet(context, "/v1/status") ?: return null
@@ -59,6 +119,60 @@ object JarvisParsing {
         } catch (_: Exception) {
             ChatReply(false, "", "Resposta inválida do servidor.")
         }
+    }
+
+    /** Interpreta /v1/voice/chat com erro falável distinto por classe. */
+    fun parseVoiceReply(code: Int, body: String, failure: String?): VoiceReply {
+        when (failure) {
+            "timeout" -> return VoiceReply(
+                false, "", "O agente demorou demais para pensar. Tenta de novo.", "nenhum"
+            )
+            "rede" -> return VoiceReply(
+                false, "", "Sem rede para falar com o Jarvis agora.", "nenhum"
+            )
+            "endereco_invalido" -> return VoiceReply(
+                false, "", "Endereço do Jarvis inválido nas configurações.", "nenhum"
+            )
+            "sem_sessao" -> return VoiceReply(
+                false, "", "Sessão expirada. Abre o Jarvis Mobile e entra de novo.", "nenhum"
+            )
+        }
+        if (code == 401) return VoiceReply(
+            false, "", "Sessão expirada. Abre o Jarvis Mobile e entra de novo.", "nenhum"
+        )
+        return try {
+            val json = JSONObject(body)
+            if (code in 200..299) {
+                val resposta = json.text("resposta")
+                val acao = if (json.isNull("acao_proposta")) null
+                    else json.optJSONObject("acao_proposta")?.toString()
+                if (resposta.isNotBlank()) {
+                    VoiceReply(true, resposta, null, "cérebro de voz", acao)
+                } else {
+                    VoiceReply(false, "", "O agente respondeu vazio.", "nenhum")
+                }
+            } else {
+                val erro = json.optJSONObject("erro")
+                val mensagem = erro?.optString("mensagem_falavel").orEmpty()
+                VoiceReply(
+                    false, "",
+                    mensagem.ifBlank { "Erro do servidor (HTTP $code)." },
+                    "nenhum"
+                )
+            }
+        } catch (_: Exception) {
+            VoiceReply(false, "", "Resposta inválida do servidor.", "nenhum")
+        }
+    }
+
+    /** speak_text da correção do Muse, ou null se pendente/revisado sem fala. */
+    fun parseDotCorrection(body: String): String? = try {
+        val json = JSONObject(body)
+        if (json.optString("status") == "corrected") {
+            json.text("speak_text").takeIf { it.isNotBlank() }
+        } else null
+    } catch (_: Exception) {
+        null
     }
 
     fun parseStatus(code: Int, body: String): JarvisStatus? {
