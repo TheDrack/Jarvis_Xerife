@@ -2,6 +2,7 @@
 
 import base64
 import json
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -147,3 +148,18 @@ def test_signed_absolute_deadline_clamps_idle_lease(tmp_path):
     now[0] = datetime(2027, 1, 5, 12, 0, 1, tzinfo=timezone.utc)
     with pytest.raises(SessionAuthorizationError, match="maximum lifetime"):
         gateway.require("android.shell.exec")
+
+
+def test_committed_anchor_pin_is_valid_and_fingerprint_matches(tmp_path):
+    """Enrollment guard: the pin in the repo must load and self-verify."""
+    pin_path = (
+        Path(__file__).resolve().parents[3] / "config" / "session_anchor_pin.json"
+    )
+    pin = json.loads(pin_path.read_text(encoding="utf-8"))
+    assert pin["fingerprint_sha256"] == anchor_public_key_fingerprint(
+        pin["public_key"]
+    )
+    gateway = SessionAuthorizationGateway(
+        tmp_path / "session.json", anchor_pin_path=pin_path
+    )
+    assert gateway._load_anchor_pin() == pin["public_key"]
