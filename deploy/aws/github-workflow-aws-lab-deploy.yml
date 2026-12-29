@@ -1,0 +1,50 @@
+name: aws-lab-deploy
+
+# Fatia 8: deploy manual via OIDC, sem chave longa guardada.
+# Nasce inerte: so roda com dispatch manual E variavel AWS_LAB_ENABLED=true
+# no repositorio (passo do Comandante apos criar a conta). Sem a variavel,
+# o job e pulado e nada encosta na AWS.
+on:
+  workflow_dispatch:
+    inputs:
+      enable_rds:
+        description: "Fatia 5: ligar RDS (apagar no mesmo dia)"
+        type: boolean
+        default: false
+      enable_ec2:
+        description: "Fatia 6: ligar EC2 (apagar no mesmo dia)"
+        type: boolean
+        default: false
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    if: vars.AWS_LAB_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_LAB_ROLE_ARN }}
+          aws-region: us-east-1
+      - uses: aws-actions/setup-sam@v2
+      - name: SAM build
+        working-directory: deploy/aws
+        run: sam build
+      - name: SAM deploy
+        working-directory: deploy/aws
+        run: >
+          sam deploy
+          --stack-name jarvis-aws-lab
+          --region us-east-1
+          --resolve-s3
+          --capabilities CAPABILITY_IAM
+          --no-confirm-changeset
+          --no-fail-on-empty-changeset
+          --parameter-overrides
+          BudgetAlertEmail=${{ vars.AWS_LAB_BUDGET_EMAIL }}
+          EnableRds=${{ inputs.enable_rds }}
+          EnableEc2=${{ inputs.enable_ec2 }}
