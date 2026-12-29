@@ -72,7 +72,13 @@ object DotParser {
             }
             if (volume != null) {
                 // "coloca desenho e abaixa o volume": não perder a mídia.
-                return if (mediaHints.any { it in lower }) {
+                // Mas "coloca o volume em 30%" é só volume: verbo genérico
+                // sozinho não é mídia; exige substantivo de mídia ou uma
+                // cláusula separada por " e " antes do ajuste de volume.
+                val genericVerbs = setOf("coloca", "põe", "poe", "toca")
+                val strongMedia = mediaHints.any { it !in genericVerbs && it in lower }
+                val compoundClause = genericVerbs.any { it in lower } && " e " in lower
+                return if (strongMedia || compoundClause) {
                     DotIntent.MediaAndVolume(text, volume)
                 } else {
                     volume
