@@ -197,8 +197,20 @@ def create_dot_supervision_router(
                 owner_id=None,
             )
         except Exception as exc:
-            logger.warning("dot_supervision publish falhou (%s)", type(exc).__name__)
+            # Sem conteúdo no log: só classe da falha e veredito.
+            # Publish cego (nem ok nem falha logados) foi o que
+            # deixou a supervisão sem diagnóstico em 29/12/2026.
+            logger.warning(
+                "dot_supervision publish falhou classe=%s veredito=%s",
+                type(exc).__name__,
+                verdict.get("status"),
+            )
             return _error(503, "ledger_indisponivel", "Não consegui registrar agora.", True)
+        logger.info(
+            "dot_supervision publish ok veredito=%s flags=%s",
+            verdict.get("status"),
+            ",".join(verdict.get("flags") or []),
+        )
         return JSONResponse(
             status_code=200,
             content={
