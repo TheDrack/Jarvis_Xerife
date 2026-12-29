@@ -109,6 +109,10 @@ class DotParserTest {
         val intent = DotParser.parse("coloca desenho e abaixa o volume")
         assertTrue(intent is DotIntent.MediaAndVolume)
         assertEquals(-2, (intent as DotIntent.MediaAndVolume).volume.deltaSteps)
+        assertTrue(
+            DotParser.parse("coloca Galinha Pintadinha e abaixa o volume")
+                is DotIntent.MediaAndVolume
+        )
     }
 
     @Test
