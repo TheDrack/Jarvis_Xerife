@@ -48,6 +48,8 @@ class DotVoiceStore(private val ctx: Context) {
         logEntries = entries().size
     )
 
+    fun consentGiven(): Boolean = prefs.getBoolean(KEY_CONSENT, false)
+
     fun setConsent(given: Boolean) {
         val editor = prefs.edit().putBoolean(KEY_CONSENT, given)
         if (!given) editor.remove(KEY_LOG) // revogar apaga a fila pendente
