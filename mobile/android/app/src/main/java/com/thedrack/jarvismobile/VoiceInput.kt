@@ -37,6 +37,8 @@ class VoiceInput(context: Context) {
             return
         }
         rec.cancel()
+        var lastPartial = ""
+        var delivered = false
         rec.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
@@ -47,25 +49,46 @@ class VoiceInput(context: Context) {
 
             override fun onPartialResults(partialResults: Bundle?) {
                 val text = partialResults?.firstText() ?: return
+                lastPartial = text
                 main.post { onPartialText(text) }
             }
 
             override fun onResults(results: Bundle?) {
-                val text = results?.firstText().orEmpty()
+                if (delivered) return
+                delivered = true
+                val text = results?.firstText().orEmpty().ifBlank { lastPartial }
                 main.post {
                     if (text.isBlank()) onFailure("Não entendi. Tente de novo.") else onFinalText(text)
                 }
             }
 
             override fun onError(error: Int) {
-                main.post { onFailure(describe(error)) }
+                if (delivered) return
+                delivered = true
+                // Parcial aproveitável vence erro de fim de fala: o comando
+                // foi ouvido, só o fechamento falhou.
+                val usable = lastPartial.takeIf {
+                    it.isNotBlank() && error in setOf(
+                        SpeechRecognizer.ERROR_NO_MATCH,
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+                        SpeechRecognizer.ERROR_AUDIO
+                    )
+                }
+                main.post {
+                    if (usable != null) onFinalText(usable) else onFailure(describe(error))
+                }
             }
         })
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
             .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            // Janela de silêncio maior: comando composto com pausa no meio
+            // ("coloca desenho... e abaixa o volume") não pode cortar.
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2500L)
         rec.startListening(intent)
     }
 
@@ -86,6 +109,7 @@ class VoiceInput(context: Context) {
         SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
             "Reconhecimento de voz sem rede."
         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Reconhecedor ocupado. Tente novamente."
+        SpeechRecognizer.ERROR_AUDIO -> "Microfone ocupado ou sem áudio. Tente de novo."
         else -> "Falha no reconhecimento de voz (código $error)."
     }
 }
