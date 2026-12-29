@@ -33,8 +33,10 @@ import kotlin.concurrent.thread
  * ação de pausar. Nenhum áudio sai do celular antes da wake word: os
  * frames vivem só em RAM e são sobrescritos. Depois da wake word, o
  * comando é transcrito (SpeechRecognizer pt-BR), o parser determinístico
- * executa método local quando casa, mídia/agente caem para o cérebro no
- * Render via [JarvisApi] e a resposta é falada neste aparelho (um
+ * executa método local quando casa, mídia executa no projetor pelo canal
+ * LAN pareado ([DotProjectorClient], mesmo protocolo do Remote) e só o
+ * que o projetor não reconhece cai para o cérebro no Render via
+ * [JarvisApi]; a resposta é falada neste aparelho (um
  * aparelho fala por vez). Registro três lados só com consentimento,
  * redigido antes de qualquer sincronização ([DotVoiceStore]).
  *
@@ -266,13 +268,12 @@ class DotService : Service() {
                 DotVoiceStore(this).append(heard, "sensível:${intent.scope}", "aguardando confirmação")
             }
             is DotIntent.Media ->
-                askAgent(intent.text, heard, "mídia via agente", mediaRequested = true)
+                mediaOnProjector(intent.text, heard, "mídia no projetor")
             is DotIntent.MediaAndVolume -> {
                 val volumeAnswer = applyVolume(intent.volume)
-                askAgent(
+                mediaOnProjector(
                     intent.text, heard,
-                    "mídia via agente + volume local ($volumeAnswer)",
-                    mediaRequested = true
+                    "mídia no projetor + volume local ($volumeAnswer)"
                 )
             }
             is DotIntent.Agent -> askAgent(intent.text, heard, "agente")
@@ -294,12 +295,56 @@ class DotService : Service() {
         return "Volume em $pct por cento."
     }
 
+    /**
+     * Mídia pelo canal LAN pareado: o projetor executa com o parser
+     * determinístico dele e devolve executed/reply_text. Executou =
+     * sucesso com pós-condição. Não reconheceu = cérebro tenta, mas
+     * sem execução a resposta declara o motivo. Não pareado/fora da
+     * rede/escopo negado = motivo exato falado, sem roundtrip fingido.
+     */
+    private fun mediaOnProjector(text: String, heard: String, understood: String) {
+        io.execute {
+            val outcome = runCatching { DotProjectorClient(this).voiceCommand(text) }
+                .getOrElse {
+                    DotProjectorContract.Outcome.Failed(
+                        "falha inesperada no canal com o projetor"
+                    )
+                }
+            when (outcome) {
+                is DotProjectorContract.Outcome.Executed -> {
+                    val answer = outcome.replyText.ifBlank { "Feito no projetor." }
+                    main.post {
+                        finishTurn(
+                            heard, understood, answer,
+                            agent = "projetor-lan",
+                            outcome = "ok",
+                            postcondition = "projetor executou ${outcome.command}"
+                        )
+                    }
+                }
+                DotProjectorContract.Outcome.NotRecognized ->
+                    askAgent(text, heard, understood, mediaRequested = true)
+                is DotProjectorContract.Outcome.Failed -> {
+                    // Cérebro ainda pode responder a parte de conversa,
+                    // mas a mídia não aconteceu: o motivo do canal
+                    // entra no julgamento final, sem sucesso fingido.
+                    askAgent(
+                        text, heard, understood,
+                        mediaRequested = true,
+                        mediaFailureReason = outcome.reason
+                    )
+                }
+            }
+        }
+    }
+
     private fun askAgent(
         text: String,
         heard: String,
         understood: String,
         sensitiveConfirmed: Boolean = false,
-        mediaRequested: Boolean = false
+        mediaRequested: Boolean = false,
+        mediaFailureReason: String? = null
     ) {
         io.execute {
             val reply = runCatching { JarvisApi.sendVoiceMessage(this, text) }
@@ -309,10 +354,9 @@ class DotService : Service() {
             val rawAnswer = if (reply.success) reply.text
                 else reply.error ?: "Sem resposta do Jarvis."
             // Ação proposta de volume executa local com pós-condição.
-            // Qualquer outra -- ou mídia sem ação executável -- não
-            // aconteceu neste aparelho (sem canal com o projetor):
-            // DotOutcome declara falhou com sufixo honesto e
-            // pós-condição nula, em vez de sucesso fingido.
+            // Mídia que chegou aqui não executou no projetor (não
+            // reconhecida lá ou canal falhou): DotOutcome declara
+            // falhou com o motivo exato e pós-condição nula.
             var postcondition: String? = null
             val action = reply.actionJson?.let {
                 runCatching { org.json.JSONObject(it) }.getOrNull()
@@ -330,7 +374,12 @@ class DotService : Service() {
                 answer = rawAnswer,
                 mediaRequested = mediaRequested,
                 actionType = actionType,
-                postcondition = postcondition
+                postcondition = postcondition,
+                mediaFailureReason = mediaFailureReason
+                    ?: if (mediaRequested) {
+                        "o projetor não reconheceu o comando e o cérebro " +
+                            "não executa mídia daqui"
+                    } else null
             )
             main.post {
                 finishTurn(
