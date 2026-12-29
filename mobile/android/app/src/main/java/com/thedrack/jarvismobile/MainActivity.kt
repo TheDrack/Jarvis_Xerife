@@ -533,6 +533,18 @@ private fun JarvisMobileScreen(
     var gamerMessage by remember { mutableStateOf<String?>(null) }
     val dotStore = remember { DotVoiceStore(context) }
     var dotConsent by remember { mutableStateOf(dotStore.state().consentGiven) }
+    var dotListening by remember { mutableStateOf(DotService.isListening(context)) }
+    val dotMicLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            DotService.start(context)
+            dotListening = true
+        } else {
+            dotListening = false
+            message = "Sem permissão de microfone o DOT não escuta a wake word."
+        }
+    }
     var showAccessibility by remember { mutableStateOf(false) }
 
     fun newId(): Long {
@@ -696,13 +708,49 @@ private fun JarvisMobileScreen(
             ) {
                 HudPanel("DOT · falar sem abrir tela", tag = "VOZ") {
                     Text(
-                        if (dotStore.state().wakeEngineReady)
-                            "Wake word local ativa: nenhum áudio sai do celular antes de \"Hey Jarvis\"."
-                        else
-                            "Motor de wake word local ainda não embutido neste APK. " +
-                                "Núcleo e registro prontos; escuta não é fingida.",
+                        when {
+                            !dotStore.state().wakeEngineReady ->
+                                "Modelos de wake word ausentes neste APK; escuta não é fingida."
+                            dotListening ->
+                                "Ouvindo \"Hey Jarvis\" no aparelho: nenhum áudio sai " +
+                                    "do celular antes da wake word."
+                            else ->
+                                "Motor local pronto. Ligue para falar sem abrir tela."
+                        },
                         style = MaterialTheme.typography.bodySmall
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Escuta da wake word")
+                            Text(
+                                "Serviço com notificação visível; tile Jarvis DOT " +
+                                    "pausa e retoma com um toque.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Switch(
+                            checked = dotListening,
+                            onCheckedChange = { on ->
+                                if (on) {
+                                    if (ContextCompat.checkSelfPermission(
+                                            context, Manifest.permission.RECORD_AUDIO
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        DotService.start(context)
+                                        dotListening = true
+                                    } else {
+                                        dotMicLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                } else {
+                                    DotService.stop(context)
+                                    dotListening = false
+                                }
+                            }
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
