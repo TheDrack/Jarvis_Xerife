@@ -10,6 +10,9 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Só Android 8-9: gravar a resposta da âncora em Download via MediaStore.
+         No Android 10+ a coleção Downloads dispensa permissão. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
@@ -62,6 +65,19 @@
             android:name=".AccessibilityPairingActivity"
             android:exported="false"
             android:label="Jarvis Accessibility Pairing" />
+        <!-- Âncora de pareamento: exportada para a CLI do Termux lançar a
+             solicitação (extra grant_json); sem o extra, mostra a tela de
+             enrollment. A assinatura exige confirmação explícita do operador. -->
+        <activity
+            android:name=".PairingAnchorActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:label="Âncora de pareamento">
+            <intent-filter>
+                <action android:name="com.thedrack.jarvismobile.PAIRING_ANCHOR_REQUEST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
         <service
             android:name=".BridgeService"
             android:exported="false"
