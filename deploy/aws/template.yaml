@@ -1,0 +1,336 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Jarvis AWS lab — plano de AWS pratica em 9 fatias (guardrails, Lambda,
+  DynamoDB, SQS+EventBridge, S3, RDS, EC2, Bedrock, OIDC). Nasce desligado
+  no que cobra parado: RDS e EC2 so com parametro explicito, para nascer e
+  morrer no mesmo dia. Sem NAT Gateway, ALB, Route 53 ou Aurora.
+
+Parameters:
+  BudgetAlertEmail:
+    Type: String
+    Description: E-mail que recebe os alertas de orcamento (fatia 0).
+  GitHubRepo:
+    Type: String
+    Default: TheDrack/Jarvis_Xerife
+    Description: Repositorio autorizado no OIDC (fatia 8).
+  BedrockModelId:
+    Type: String
+    Default: ""
+    Description: Vazio = Bedrock desligado (fatia 7).
+  EnableRds:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Fatia 5. Ligar, provar e desligar no mesmo dia.
+  EnableEc2:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Fatia 6. Ligar, provar e desligar no mesmo dia.
+  LabVpcId:
+    Type: AWS::EC2::VPC::Id
+    Default: ""
+    Description: VPC default da conta; exigida so com RDS/EC2 ligados.
+  LabSubnetIds:
+    Type: CommaDelimitedList
+    Default: ""
+    Description: Subnets em 2+ AZs (exigencia do RDS); so com RDS/EC2 ligados.
+  Ec2AmiId:
+    Type: String
+    Default: ""
+    Description: AMI Amazon Linux 2023 da regiao; exigida so com EC2 ligado.
+
+Conditions:
+  BedrockOn: !Not [!Equals [!Ref BedrockModelId, ""]]
+  RdsOn: !Equals [!Ref EnableRds, "true"]
+  Ec2On: !Equals [!Ref EnableEc2, "true"]
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 30
+    MemorySize: 256
+    Environment:
+      Variables:
+        RECEIPTS_TABLE: !Ref ReceiptsTable
+
+Resources:
+  # ---------------------------------------------------------- fatia 0
+  LabBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: jarvis-aws-lab
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: 20
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 25 # US$ 5 de US$ 20
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetAlertEmail
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100 # US$ 20
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetAlertEmail
+
+  # ---------------------------------------------------------- fatia 1
+  HealthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers.health_handler
+      FunctionUrlConfig:
+        AuthType: NONE
+      # sem Policies: nenhuma permissao alem de log
+
+  HealthLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${HealthFunction}
+      RetentionInDays: 7
+
+  # ---------------------------------------------------------- fatia 2
+  ReceiptsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: receipt_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: receipt_id
+          KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: false
+
+  LedgerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers.ledger_handler
+      FunctionUrlConfig:
+        AuthType: AWS_IAM # ledger nunca publico
+      Policies:
+        # IAM minimo: so Put/Get nesta tabela. Sem Update/Delete: append-only
+        # tambem na permissao, nao so no codigo.
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:PutItem, dynamodb:GetItem]
+              Resource: !GetAtt ReceiptsTable.Arn
+
+  # ---------------------------------------------------------- fatia 3
+  JobsDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600 # 14 dias
+
+  JobsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 60
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt JobsDlq.Arn
+        maxReceiveCount: 3
+
+  WorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers.worker_handler
+      Environment:
+        Variables:
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+      Events:
+        Jobs:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt JobsQueue.Arn
+            BatchSize: 5
+            FunctionResponseTypes: [ReportBatchItemFailures]
+      Policies:
+        - SQSPollerPolicy:
+            QueueName: !GetAtt JobsQueue.QueueName
+        - !If
+          - BedrockOn
+          - Statement:
+              - Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource: !Sub arn:aws:bedrock:${AWS::Region}::foundation-model/${BedrockModelId}
+          - !Ref AWS::NoValue
+
+  CollectionSchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Agenda coleta World Model (USGS/NASA) a cada 6h.
+      ScheduleExpression: rate(6 hours)
+      State: DISABLED # ligar so quando a fatia 3 for provada na conta
+      Targets:
+        - Id: jobs-queue
+          Arn: !GetAtt JobsQueue.Arn
+          Input: '{"kind": "collect_world_model", "sources": ["usgs_earthquakes", "nasa_eonet"]}'
+
+  ScheduleToQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref JobsQueue]
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt JobsQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !GetAtt CollectionSchedule.Arn
+
+  # ---------------------------------------------------------- fatia 4
+  StatusBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  # ---------------------------------------------------------- fatia 5
+  LabDbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: RdsOn
+    Properties:
+      GroupDescription: Jarvis lab RDS - sem ingress publico
+      VpcId: !Ref LabVpcId
+      SecurityGroupIngress: []
+
+  LabDb:
+    Type: AWS::RDS::DBInstance
+    Condition: RdsOn
+    Properties:
+      Engine: postgres
+      DBInstanceClass: db.t4g.micro
+      AllocatedStorage: 20
+      MasterUsername: jarvis_lab
+      ManageMasterUserPassword: true # segredo no Secrets Manager, nunca no repo
+      PubliclyAccessible: false
+      VPCSecurityGroups: [!Ref LabDbSecurityGroup]
+      DBSubnetGroupName: !Ref LabDbSubnetGroup
+      BackupRetentionPeriod: 0
+      DeletionProtection: false # nasce e morre no mesmo dia
+
+  LabDbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Condition: RdsOn
+    Properties:
+      DBSubnetGroupDescription: Jarvis lab
+      SubnetIds: !Ref LabSubnetIds
+
+  # ---------------------------------------------------------- fatia 6
+  LabEc2SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: Ec2On
+    Properties:
+      GroupDescription: Jarvis lab EC2 - sem ingress
+      VpcId: !Ref LabVpcId
+      SecurityGroupIngress: []
+
+  LabEc2:
+    Type: AWS::EC2::Instance
+    Condition: Ec2On
+    Properties:
+      InstanceType: t4g.micro
+      ImageId: !Ref Ec2AmiId
+      SubnetId: !Select [0, !Ref LabSubnetIds]
+      SecurityGroupIds: [!Ref LabEc2SecurityGroup]
+      MetadataOptions:
+        HttpTokens: required # IMDSv2 obrigatorio
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 8
+            Encrypted: true
+            DeleteOnTermination: true
+
+  # ---------------------------------------------------------- fatia 8
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+      ThumbprintList: ["6938fd4d98bab03faadb97b34396831e3780aea1"]
+
+  GitHubDeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: jarvis-aws-lab-github-deploy
+      AssumeRolePolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref GitHubOidcProvider
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+              StringLike:
+                # So a main deste repositorio assume a role. Sem chave longa.
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepo}:ref:refs/heads/main
+      Policies:
+        - PolicyName: sam-deploy-lab
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cloudformation:*
+                  - lambda:*
+                  - dynamodb:*
+                  - sqs:*
+                  - events:*
+                  - s3:*
+                  - logs:*
+                  - budgets:*
+                  - iam:CreateRole
+                  - iam:DeleteRole
+                  - iam:GetRole
+                  - iam:PassRole
+                  - iam:AttachRolePolicy
+                  - iam:DetachRolePolicy
+                  - iam:PutRolePolicy
+                  - iam:DeleteRolePolicy
+                  - iam:GetRolePolicy
+                  - iam:TagRole
+                  - iam:UntagRole
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+
+Outputs:
+  HealthUrl:
+    Description: Fatia 1 - URL publica do /health
+    Value: !GetAtt HealthFunctionUrl.FunctionUrl
+  ReceiptsTableName:
+    Value: !Ref ReceiptsTable
+  JobsQueueUrl:
+    Value: !Ref JobsQueue
+  StatusBucketName:
+    Value: !Ref StatusBucket
+  GitHubDeployRoleArn:
+    Description: Fatia 8 - ARN para a variavel AWS_LAB_ROLE_ARN no GitHub
+    Value: !GetAtt GitHubDeployRole.Arn
