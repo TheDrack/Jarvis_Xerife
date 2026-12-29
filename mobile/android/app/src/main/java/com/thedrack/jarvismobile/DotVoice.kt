@@ -36,14 +36,13 @@ object DotContract {
 /**
  * Julgamento honesto do turno do DOT (puro, testável na JVM).
  *
- * O DOT só executa volume local neste aparelho. Ação proposta pelo
- * cérebro que não é volume -- ou pedido de mídia sem ação executável
- * -- NÃO aconteceu: o Mobile ainda não tem canal LAN pareado com o
- * projetor (fatia seguinte). Declarar "ok" nesse caso era o bug de
- * 29/12/2026: sucesso falado sem pós-condição, e a supervisão sem
- * nada para marcar. Aqui o outcome vira "falhou", a resposta falada
- * ganha o sufixo honesto e a pós-condição fica nula para o veredito
- * de supervisão flagrar.
+ * Mídia só é sucesso com pós-condição: `executed=true` do projetor
+ * pelo canal LAN pareado ([DotProjectorClient]). Ação proposta pelo
+ * cérebro sem execução -- ou mídia que o projetor não executou --
+ * NÃO aconteceu: declarar "ok" era o bug de 29/12/2026 (sucesso
+ * falado sem pós-condição, supervisão sem nada para marcar). Aqui o
+ * outcome vira "falhou", a resposta falada ganha o motivo exato e a
+ * pós-condição fica nula para o veredito de supervisão flagrar.
  */
 object DotOutcome {
     const val NO_PROJECTOR_CHANNEL_SUFFIX =
@@ -58,14 +57,30 @@ object DotOutcome {
         answer: String,
         mediaRequested: Boolean,
         actionType: String?,
-        postcondition: String?
+        postcondition: String?,
+        mediaExecutedOnProjector: Boolean = false,
+        mediaFailureReason: String? = null
     ): Verdict {
-        if (!success) return Verdict("falhou", answer)
+        if (!success) {
+            // Cérebro falhou E mídia não executou: os dois motivos.
+            val suffix = mediaFailureReason?.let { " E $it." }
+            return Verdict(
+                "falhou",
+                if (suffix != null) withSuffix(answer, suffix) else answer
+            )
+        }
+        // Projetor executou pelo canal LAN: pós-condição real.
+        if (mediaRequested && mediaExecutedOnProjector) return Verdict("ok", answer)
         if (postcondition != null && !mediaRequested) return Verdict("ok", answer)
-        // Mídia pedida e não executada neste aparelho: mesmo com
-        // volume local aplicado (comando composto), a parte de
-        // mídia não aconteceu e não pode declarar sucesso.
-        if (mediaRequested) return Verdict("falhou", withSuffix(answer, NO_PROJECTOR_CHANNEL_SUFFIX))
+        // Mídia pedida e não executada: mesmo com volume local
+        // aplicado (comando composto), a parte de mídia não
+        // aconteceu e não pode declarar sucesso. O sufixo é o
+        // motivo exato do canal, não genérico.
+        if (mediaRequested) {
+            val suffix = mediaFailureReason?.let { " Mas $it." }
+                ?: NO_PROJECTOR_CHANNEL_SUFFIX
+            return Verdict("falhou", withSuffix(answer, suffix))
+        }
         if (actionType != null && actionType != "volume") {
             return Verdict("falhou", withSuffix(answer, NO_PROJECTOR_CHANNEL_SUFFIX))
         }
