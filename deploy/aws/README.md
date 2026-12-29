@@ -45,7 +45,10 @@ workflow inerte sem variável).
    `BudgetAlertEmail`.
 3. No GitHub, variáveis do repositório: `AWS_LAB_ENABLED=true`,
    `AWS_LAB_ROLE_ARN` (output da stack) e `AWS_LAB_BUDGET_EMAIL`.
-   Daí em diante, deploy é o workflow manual `aws-lab-deploy`.
+   Daí em diante, deploy é o workflow manual `aws-lab-deploy` — o arquivo
+   nasce em `deploy/aws/github-workflow-aws-lab-deploy.yml` porque o
+   conector GitHub não tem permissão de workflows; mover para
+   `.github/workflows/aws-lab-deploy.yml` pela rota Termux.
 
 Teardown: `sam delete --stack-name jarvis-aws-lab` apaga tudo do lab.
 

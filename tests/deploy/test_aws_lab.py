@@ -14,6 +14,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 HANDLERS = ROOT / "deploy" / "aws" / "src" / "handlers.py"
 TEMPLATE = ROOT / "deploy" / "aws" / "template.yaml"
 WORKFLOW = ROOT / ".github" / "workflows" / "aws-lab-deploy.yml"
+if not WORKFLOW.exists():
+    # O conector GitHub nao tem permissao de workflows; o arquivo vive em
+    # deploy/aws/ ate ser movido pela rota Termux (ver README do lab).
+    WORKFLOW = ROOT / "deploy" / "aws" / "github-workflow-aws-lab-deploy.yml"
 
 
 def _load_handlers():
