@@ -679,6 +679,14 @@ private fun JarvisMobileScreen(
                 Text("Acessibilidade")
             }
         }
+        Button(
+            onClick = {
+                context.startActivity(Intent(context, PairingAnchorActivity::class.java))
+            },
+            modifier = Modifier.padding(top = 8.dp)
+        ) {
+            Text("Âncora de pareamento")
+        }
         if (tab == 2) {
             Column(modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp)) {
                 JarvisHudScreen(
