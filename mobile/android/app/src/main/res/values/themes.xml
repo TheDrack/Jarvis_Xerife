@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Tema escuro do Strategic HUD: sem flash branco/roxo ao abrir. -->
+    <style name="Theme.JarvisMobile" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#01060C</item>
+        <item name="android:statusBarColor">#01060C</item>
+        <item name="android:navigationBarColor">#020B16</item>
+        <item name="android:colorAccent">#54D7FF</item>
+    </style>
+</resources>
