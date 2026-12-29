@@ -4,6 +4,8 @@
 Serviço do ledger é fake em memória com a mesma semântica de
 idempotência; auth é a sessão mobile existente.
 """
+import logging
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -164,3 +166,35 @@ def test_sinal_publico_sem_conteudo():
     assert payload["latest_at"]
     assert payload["latest_hash"]
     assert "desenho" not in str(payload)
+
+
+def test_publish_ok_loga_veredito_sem_conteudo(caplog):
+    client, _ledger = _client()
+    with caplog.at_level(logging.INFO, logger="app.adapters.infrastructure.routers.dot_supervision"):
+        response = client.post(
+            "/v1/dot/supervision/records", json=_body(), headers=HEADERS
+        )
+    assert response.status_code == 200
+    assert "dot_supervision publish ok" in caplog.text
+    assert "veredito=needs_correction" in caplog.text
+    # Diagnóstico sem vazar conversa: texto do registro fora do log.
+    assert "desenho" not in caplog.text
+    assert "Sem conexão" not in caplog.text
+
+
+class _BrokenLedger(FakeLedger):
+    def publish_message(self, *args, **kwargs):
+        raise RuntimeError("boom com desenho dentro")
+
+
+def test_publish_falha_loga_classe_sem_conteudo(caplog):
+    client, _ledger = _client(ledger=_BrokenLedger())
+    with caplog.at_level(logging.WARNING, logger="app.adapters.infrastructure.routers.dot_supervision"):
+        response = client.post(
+            "/v1/dot/supervision/records", json=_body(), headers=HEADERS
+        )
+    assert response.status_code == 503
+    assert "dot_supervision publish falhou" in caplog.text
+    assert "classe=RuntimeError" in caplog.text
+    assert "desenho" not in caplog.text
+    assert "boom" not in caplog.text

@@ -81,6 +81,9 @@ class DotService : Service() {
             isRunning = true
             setRunningPref(true)
             initSpeech()
+            // Retry da supervisão: registro que não subiu numa
+            // sessão anterior tenta de novo ao ligar o DOT.
+            supervisionIo.execute { drainPendingSupervision() }
             thread(name = "dot-wake") { listenLoop() }
         }
         return START_STICKY
@@ -262,10 +265,15 @@ class DotService : Service() {
                 speakThenCapture("Isso é sensível. Confirma?")
                 DotVoiceStore(this).append(heard, "sensível:${intent.scope}", "aguardando confirmação")
             }
-            is DotIntent.Media -> askAgent(intent.text, heard, "mídia via agente")
+            is DotIntent.Media ->
+                askAgent(intent.text, heard, "mídia via agente", mediaRequested = true)
             is DotIntent.MediaAndVolume -> {
                 val volumeAnswer = applyVolume(intent.volume)
-                askAgent(intent.text, heard, "mídia via agente + volume local ($volumeAnswer)")
+                askAgent(
+                    intent.text, heard,
+                    "mídia via agente + volume local ($volumeAnswer)",
+                    mediaRequested = true
+                )
             }
             is DotIntent.Agent -> askAgent(intent.text, heard, "agente")
         }
@@ -290,36 +298,49 @@ class DotService : Service() {
         text: String,
         heard: String,
         understood: String,
-        sensitiveConfirmed: Boolean = false
+        sensitiveConfirmed: Boolean = false,
+        mediaRequested: Boolean = false
     ) {
         io.execute {
             val reply = runCatching { JarvisApi.sendVoiceMessage(this, text) }
                 .getOrElse {
                     VoiceReply(false, "", "Falha ao falar com o Jarvis.", "nenhum")
                 }
-            val answer = if (reply.success) reply.text
+            val rawAnswer = if (reply.success) reply.text
                 else reply.error ?: "Sem resposta do Jarvis."
-            // Ação proposta de volume executa local com pós-condição;
-            // qualquer outra fica proposta declarada -- supervisão
-            // marca ação sem pós-condição em vez de fingir execução.
+            // Ação proposta de volume executa local com pós-condição.
+            // Qualquer outra -- ou mídia sem ação executável -- não
+            // aconteceu neste aparelho (sem canal com o projetor):
+            // DotOutcome declara falhou com sufixo honesto e
+            // pós-condição nula, em vez de sucesso fingido.
             var postcondition: String? = null
             val action = reply.actionJson?.let {
                 runCatching { org.json.JSONObject(it) }.getOrNull()
             }
-            if (reply.success && action?.optString("tipo") == "volume") {
+            val actionType = action?.optString("tipo")?.takeIf { it.isNotBlank() }
+            if (reply.success && actionType == "volume") {
                 val params = action.optJSONObject("params")
                 val level = params?.optInt("level", -1) ?: -1
                 if (level in 0..100) {
                     postcondition = applyVolume(DotIntent.Volume(null, level))
                 }
             }
+            val verdict = DotOutcome.judge(
+                success = reply.success,
+                answer = rawAnswer,
+                mediaRequested = mediaRequested,
+                actionType = actionType,
+                postcondition = postcondition
+            )
             main.post {
                 finishTurn(
-                    heard, understood, answer,
+                    heard, understood, verdict.answer,
                     agent = reply.agent,
-                    outcome = if (reply.success) "ok" else "falhou",
+                    outcome = verdict.outcome,
                     actionJson = reply.actionJson,
-                    postcondition = postcondition,
+                    // Falhou = sem pós-condição declarada, para a
+                    // supervisão marcar em vez de ver sucesso.
+                    postcondition = if (verdict.outcome == "ok") postcondition else null,
                     sensitiveConfirmed = sensitiveConfirmed
                 )
             }
@@ -390,10 +411,14 @@ class DotService : Service() {
             runCatching { record.put("action_proposed", org.json.JSONObject(actionJson)) }
         }
         if (postcondition != null) record.put("postcondition", DotContract.redact(postcondition))
+        // Fila persistente primeiro: se o sync falhar (rede, sessão,
+        // servidor), o registro espera no aparelho e o próximo
+        // finishTurn/início do serviço tenta de novo. Só sai da
+        // fila com aceite do servidor (idempotente por correlation).
+        store.enqueuePending(record)
         supervisionIo.execute {
-            val accepted = runCatching { JarvisApi.syncDotRecord(this, record) }
-                .getOrDefault(false)
-            if (!accepted) return@execute
+            val acceptedIds = drainPendingSupervision()
+            if (clientRecordId !in acceptedIds) return@execute
             // Correção do Muse: consulta espaçada, fala uma vez só.
             // Sem fingir tempo real: se demorar, a fala declara a origem.
             for (delayMs in longArrayOf(25_000, 60_000, 180_000)) {
@@ -410,6 +435,35 @@ class DotService : Service() {
                 }
             }
         }
+    }
+
+    /**
+     * Drena a fila de supervisão em ordem, no executor próprio.
+     * Para no primeiro registro sem aceite (preserva ordem; retry no
+     * próximo finishTurn ou início do serviço). Consentimento
+     * revogado apaga a fila em vez de enviar. Retorna os ids aceitos
+     * nesta passada.
+     */
+    private fun drainPendingSupervision(): Set<String> {
+        val store = DotVoiceStore(this)
+        if (!store.consentGiven()) {
+            store.clearPending()
+            return emptySet()
+        }
+        val accepted = mutableSetOf<String>()
+        for (record in store.pendingRecords()) {
+            if (!store.consentGiven()) {
+                store.clearPending()
+                break
+            }
+            val ok = runCatching { JarvisApi.syncDotRecord(this, record) }
+                .getOrDefault(false)
+            if (!ok) break
+            val id = record.optString("client_record_id")
+            store.removePending(id)
+            accepted.add(id)
+        }
+        return accepted
     }
 
     private fun speak(text: String) {

@@ -33,8 +33,16 @@ final class VoiceAgent {
             BASE + "/v1/mobile/session/login";
     static final String REFRESH_ENDPOINT =
             BASE + "/v1/mobile/session/refresh";
-    /** Declared wait ceiling; the mic button cancels sooner. */
-    static final int TIMEOUT_MS = 12000;
+    /**
+     * Declared wait ceiling; the mic button cancels sooner.
+     * Must stay above the server ceiling (12s for
+     * /v1/voice/chat, including the Groq fallback): at 12000 the
+     * Remote gave up at the same instant the server was still
+     * finishing the fallback, and the user heard a failure for a
+     * reply that was about to arrive (29/12/2026). The DOT on
+     * the phone already waits 20s; mirror it here.
+     */
+    static final int TIMEOUT_MS = 20000;
     static final int MAX_CONTEXT_TURNS = 6;
     static final int MAX_REPLY_CHARS = 480;
 
