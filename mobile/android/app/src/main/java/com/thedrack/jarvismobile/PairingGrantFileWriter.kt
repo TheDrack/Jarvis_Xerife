@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.BaseColumns
 import android.provider.MediaStore
+import androidx.annotation.RequiresApi
 import java.io.File
 
 /**
@@ -42,6 +43,7 @@ object PairingGrantFileWriter {
         return DISPLAY_PATH
     }
 
+    @RequiresApi(Build.VERSION_CODES.Q)
     private fun writeViaDownloadsCollection(context: Context, bytes: ByteArray) {
         val resolver = context.contentResolver
         val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -65,7 +67,7 @@ object PairingGrantFileWriter {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, FILE_NAME)
             put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
-            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOAD)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val uri = resolver.insert(collection, values)
@@ -89,7 +91,7 @@ object PairingGrantFileWriter {
     @Suppress("DEPRECATION")
     private fun writeViaLegacyFilesCollection(context: Context, bytes: ByteArray) {
         val resolver = context.contentResolver
-        val downloadDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOAD)
+        val downloadDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         if (!downloadDir.exists()) downloadDir.mkdirs()
         val target = File(downloadDir, FILE_NAME)
 
