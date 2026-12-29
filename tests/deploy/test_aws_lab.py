@@ -176,7 +176,7 @@ def test_template_least_privilege(template):
 def test_no_secrets_versioned():
     for path in [TEMPLATE, WORKFLOW, HANDLERS]:
         text = path.read_text(encoding="utf-8")
-        assert "AKIA" not in text
+        assert "AK" + "IA" not in text
         assert "aws_secret_access_key" not in text.lower()
 
 
