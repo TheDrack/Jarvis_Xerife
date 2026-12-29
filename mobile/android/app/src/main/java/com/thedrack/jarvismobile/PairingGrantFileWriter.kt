@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.BaseColumns
 import android.provider.MediaStore
 import java.io.File
 
@@ -20,6 +21,11 @@ import java.io.File
  * por outro app/instalação impedir a sobrescrita, o Android pode criar uma
  * cópia numerada ("jarvis-pairing-grant (1).json") — limitação declarada no
  * README; a validação física confirma o comportamento no aparelho.
+ *
+ * As constantes de coluna são referenciadas pela interface que as declara
+ * ([BaseColumns._ID], [MediaStore.MediaColumns]): o Kotlin não resolve
+ * estáticos Java herdados pela subclasse (MediaStore.Downloads.DISPLAY_NAME
+ * é "unresolved reference"), diferente do Java.
  */
 object PairingGrantFileWriter {
     const val FILE_NAME = "jarvis-pairing-grant.json"
@@ -44,12 +50,12 @@ object PairingGrantFileWriter {
         // permissão ampla no armazenamento com escopo).
         resolver.query(
             collection,
-            arrayOf(MediaStore.Downloads._ID),
-            "${MediaStore.Downloads.DISPLAY_NAME} = ?",
+            arrayOf(BaseColumns._ID),
+            "${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
             arrayOf(FILE_NAME),
             null
         )?.use { cursor ->
-            val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+            val idColumn = cursor.getColumnIndexOrThrow(BaseColumns._ID)
             while (cursor.moveToNext()) {
                 val uri = Uri.withAppendedPath(collection, cursor.getLong(idColumn).toString())
                 resolver.delete(uri, null, null)
@@ -57,17 +63,17 @@ object PairingGrantFileWriter {
         }
 
         val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, FILE_NAME)
-            put(MediaStore.Downloads.MIME_TYPE, "application/json")
-            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOAD)
-            put(MediaStore.Downloads.IS_PENDING, 1)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, FILE_NAME)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOAD)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val uri = resolver.insert(collection, values)
             ?: throw IllegalStateException("MediaStore recusou criar $DISPLAY_PATH")
         try {
             resolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
                 ?: throw IllegalStateException("MediaStore não abriu $DISPLAY_PATH para escrita")
-            val published = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+            val published = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
             resolver.update(uri, published, null, null)
         } catch (error: Exception) {
             runCatching { resolver.delete(uri, null, null) }
@@ -90,15 +96,15 @@ object PairingGrantFileWriter {
         val collection = MediaStore.Files.getContentUri("external")
         resolver.delete(
             collection,
-            "${MediaStore.Files.FileColumns.DATA} = ?",
+            "${MediaStore.MediaColumns.DATA} = ?",
             arrayOf(target.absolutePath)
         )
         if (target.exists()) target.delete()
 
         val values = ContentValues().apply {
-            put(MediaStore.Files.FileColumns.DATA, target.absolutePath)
-            put(MediaStore.Files.FileColumns.DISPLAY_NAME, FILE_NAME)
-            put(MediaStore.Files.FileColumns.MIME_TYPE, "application/json")
+            put(MediaStore.MediaColumns.DATA, target.absolutePath)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, FILE_NAME)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
         }
         val uri = resolver.insert(collection, values)
             ?: throw IllegalStateException("MediaStore recusou criar $DISPLAY_PATH")
