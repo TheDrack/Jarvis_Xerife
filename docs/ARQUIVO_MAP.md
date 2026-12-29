@@ -75,6 +75,9 @@ graph LR
     app_communication["<b>communication</b><br/><hr/>📄 bootstrap.py: create_default_communication_registry<br/>📄 capture.py: redact_secrets<br/>📄 chatgpt_plan.py: ChatGPTPlanCommunicationAdapter, send_prompt<br/>📄 contracts.py: CommunicationRequest, CommunicationCaptureRecord<br/>📄 dispatcher.py: create_chatgpt_plan_dispatcher, resolve_principal<br/>📄 registry.py: CommunicationRegistry, register<br/>📄 replay.py: CommunicationReplay, execute"]
     class app_communication support
     app --> app_communication
+    app_communication_dot["<b>dot</b><br/><hr/>📄 adapters.py: OpenWakeWordDetector, score<br/>📄 core.py: State, WakeDetector, score<br/>📄 dot_envelope.py: canonical, make, class<br/>📄 dot_voice_log.py: redact, class, synced_copy<br/>📄 gamer_executor.py: class, class, GamerExecutor<br/>📄 gamer_mode.py: class, class, plan_on<br/>📄 parser_ptbr.py: class, sensitive, method_id<br/>📄 sync_queue.py: record_id, class"]
+    class app_communication_dot support
+    app_communication --> app_communication_dot
     app_core["<b>core</b><br/><hr/>📄 config.py: Settings, decrypt_api_key, decrypt_database_url<br/>📄 encryption.py: get_hardware_id, derive_key_from_hardware, encrypt_value<br/>📄 llm_config.py: LLMConfig, use_llm_command_interpretation, use_llm_capability_detection<br/>📄 nexus.py: JarvisNexus<br/>📄 nexus_discovery.py: finders<br/>📄 nexus_exceptions.py: ImportTimeoutError, InstantiateTimeoutError, instantiation<br/>📄 nexuscomponent.py: NexusComponent<br/>📄 operating_profiles.py: from, OperatingProfile<br/>📄 recovery_store.py: RecoveryError"]
     class app_core core
     app --> app_core
@@ -271,6 +274,9 @@ graph LR
     mobile_android_app_src_test_java_com_thedrack_jarvismobile["<b>jarvismobile</b>"]
     class mobile_android_app_src_test_java_com_thedrack_jarvismobile support
     mobile_android_app_src_test_java_com_thedrack --> mobile_android_app_src_test_java_com_thedrack_jarvismobile
+    mobile_android_dot-reference["<b>dot-reference</b>"]
+    class mobile_android_dot-reference support
+    mobile_android --> mobile_android_dot-reference
     mobile_projector["<b>projector</b>"]
     class mobile_projector support
     mobile --> mobile_projector
