@@ -5,14 +5,12 @@ import android.content.Context
 /**
  * DOT: falar com o agente sem abrir tela, com registro corrigível.
  *
- * Estado honesto desta fatia: o núcleo (máquina wake→captura→intenção,
- * parser PT-BR, redação e fila de sync) está testado em Python
- * (`app/communication/dot/`, PR #998). No aparelho, esta camada guarda
- * consentimento e registro local redigido. O motor de wake word local
- * (openWakeWord "hey Jarvis") ainda não está embutido no APK: sem ele,
- * [DotState.wakeEngineReady] é false e a UI declara isso em vez de fingir
- * escuta. Nenhum áudio sai do celular antes da wake word; sem motor,
- * nenhum áudio é capturado pelo DOT.
+ * Núcleo testado em Python (`app/communication/dot/`, PR #998); no
+ * aparelho, o motor openWakeWord "hey Jarvis" roda local em
+ * [DotService]/[WakePipeline] e esta camada guarda consentimento e
+ * registro local redigido. [DotState.wakeEngineReady] reflete os modelos
+ * presentes nos assets do APK — sem modelo, a UI declara em vez de
+ * fingir escuta. Nenhum áudio sai do celular antes da wake word.
  */
 object DotContract {
     /** Redação antes de qualquer sincronização: segredo nunca sobe. */
@@ -45,8 +43,8 @@ class DotVoiceStore(private val ctx: Context) {
 
     fun state(): DotState = DotState(
         consentGiven = prefs.getBoolean(KEY_CONSENT, false),
-        // Motor openWakeWord ainda não embutido: declarado, não fingido.
-        wakeEngineReady = false,
+        // Motor embutido se os modelos verificados estão nos assets.
+        wakeEngineReady = OpenWakeWordEngine.modelsPresent(ctx),
         logEntries = entries().size
     )
 

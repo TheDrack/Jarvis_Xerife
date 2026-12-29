@@ -1,0 +1,139 @@
+package com.thedrack.jarvismobile
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class WakePipelineTest {
+    /** Grafos falsos determinísticos: mel ecoa, embedding constante,
+     *  classificador devolve [score] configurável. */
+    private class FakeGraphs(var score: Float) {
+        val mel = WakeGraph { input ->
+            FloatArray(WakePipeline.NEW_MEL_FRAMES * WakePipeline.MEL_BINS) {
+                input[it % input.size] / 1000f
+            }
+        }
+        val embedding = WakeGraph { FloatArray(WakePipeline.EMBEDDING_DIM) { 0.1f } }
+        val classifier = WakeGraph { floatArrayOf(score) }
+    }
+
+    private fun pipeline(
+        graphs: FakeGraphs,
+        clock: () -> Long = { 0L }
+    ) = WakePipeline(graphs.mel, graphs.embedding, graphs.classifier, nowMs = clock)
+
+    private fun feedChunks(p: WakePipeline, n: Int): Float? {
+        var result: Float? = null
+        repeat(n) { result = p.feed(ShortArray(WakePipeline.CHUNK) { 100 }) ?: result }
+        return result
+    }
+
+    @Test
+    fun warmupSuppressesEarlyDetection() {
+        val graphs = FakeGraphs(score = 0.99f)
+        val p = pipeline(graphs)
+        // Primeiros 16 chunks nunca disparam, mesmo com score alto.
+        assertNull(feedChunks(p, WakePipeline.WARMUP_CHUNKS))
+    }
+
+    @Test
+    fun firesAboveThresholdAfterWarmup() {
+        val graphs = FakeGraphs(score = 0.9f)
+        val p = pipeline(graphs)
+        feedChunks(p, WakePipeline.WARMUP_CHUNKS)
+        assertNotNull(p.feed(ShortArray(WakePipeline.CHUNK)))
+    }
+
+    @Test
+    fun belowThresholdNeverFires() {
+        val graphs = FakeGraphs(score = 0.49f)
+        val p = pipeline(graphs)
+        assertNull(feedChunks(p, 60))
+    }
+
+    @Test
+    fun cooldownBlocksRetrigger() {
+        val graphs = FakeGraphs(score = 0.95f)
+        var now = 10_000L
+        val p = pipeline(graphs) { now }
+        feedChunks(p, WakePipeline.WARMUP_CHUNKS)
+        assertNotNull(p.feed(ShortArray(WakePipeline.CHUNK)))
+        // Dentro do cooldown: não redispara.
+        now += 500
+        assertNull(p.feed(ShortArray(WakePipeline.CHUNK)))
+        // Depois do cooldown: dispara de novo.
+        now += WakePipeline.COOLDOWN_MS
+        assertNotNull(p.feed(ShortArray(WakePipeline.CHUNK)))
+    }
+
+    @Test
+    fun resetRestoresWarmup() {
+        val graphs = FakeGraphs(score = 0.95f)
+        val p = pipeline(graphs) { 100_000L }
+        feedChunks(p, WakePipeline.WARMUP_CHUNKS + 1)
+        p.reset()
+        assertNull(feedChunks(p, WakePipeline.WARMUP_CHUNKS))
+    }
+}
+
+class DotParserTest {
+    @Test
+    fun volumePercentDigitsAndWords() {
+        assertEquals(
+            DotIntent.Volume(null, 30),
+            DotParser.parse("coloca o volume em 30 por cento")
+        )
+        assertEquals(
+            DotIntent.Volume(null, 50),
+            DotParser.parse("volume em cinquenta por cento")
+        )
+    }
+
+    @Test
+    fun volumeUpDownAndMute() {
+        assertEquals(DotIntent.Volume(-2, null), DotParser.parse("abaixa o volume"))
+        assertEquals(DotIntent.Volume(2, null), DotParser.parse("aumenta o volume"))
+        assertEquals(DotIntent.Mute, DotParser.parse("desliga o som"))
+    }
+
+    @Test
+    fun mediaGoesToAgentWithText() {
+        val intent = DotParser.parse("coloca Galinha Pintadinha")
+        assertTrue(intent is DotIntent.Media)
+    }
+
+    @Test
+    fun compoundMediaAndVolumeKeepsBoth() {
+        val intent = DotParser.parse("coloca desenho e abaixa o volume")
+        assertTrue(intent is DotIntent.MediaAndVolume)
+        assertEquals(-2, (intent as DotIntent.MediaAndVolume).volume.deltaSteps)
+        assertTrue(
+            DotParser.parse("coloca Galinha Pintadinha e abaixa o volume")
+                is DotIntent.MediaAndVolume
+        )
+    }
+
+    @Test
+    fun sensitiveNeverExecutesDirect() {
+        val power = DotParser.parse("desliga o projetor no power")
+        assertTrue(power is DotIntent.Sensitive)
+        assertEquals("power", (power as DotIntent.Sensitive).scope)
+        assertTrue(DotParser.parse("faz um pix pra ele") is DotIntent.Sensitive)
+    }
+
+    @Test
+    fun unknownFallsToAgent() {
+        assertTrue(DotParser.parse("explica o projeto Jarvis") is DotIntent.Agent)
+    }
+
+    @Test
+    fun confirmationIsExplicit() {
+        assertTrue(DotParser.isConfirmation("sim"))
+        assertTrue(DotParser.isConfirmation("confirma"))
+        assertTrue(!DotParser.isConfirmation("talvez"))
+        assertTrue(DotParser.isRefusal("não"))
+        assertTrue(DotParser.isRefusal("cancela"))
+    }
+}
