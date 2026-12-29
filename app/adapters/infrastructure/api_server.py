@@ -40,6 +40,9 @@ from app.adapters.infrastructure.routers.admin_recovery import create_admin_reco
 from app.adapters.infrastructure.routers.thoughts import create_thoughts_router
 from app.adapters.infrastructure.routers.utility import create_utility_router
 from app.adapters.infrastructure.routers.voice_chat import create_voice_chat_router
+from app.adapters.infrastructure.routers.dot_supervision import (
+    create_dot_supervision_router,
+)
 from app.application.services import AssistantService, ExtensionManager
 from app.application.services.device_service import DeviceService
 from app.core.config import settings
@@ -280,6 +283,9 @@ def create_api_server(
     # Conversa de voz do agente: auth da sessão mobile, nasce desligado
     # (JARVIS_VOICE_CHAT_ENABLED) — ver routers/voice_chat.py.
     app.include_router(create_voice_chat_router())
+    # Supervisão do DOT: registro três lados no ledger existente, mesma
+    # flag do cérebro de voz — ver routers/dot_supervision.py.
+    app.include_router(create_dot_supervision_router(db_adapter))
     app.include_router(create_google_identity_router())
     app.include_router(create_mobile_push_router())
     app.include_router(create_admin_recovery_router())

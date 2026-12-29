@@ -45,6 +45,9 @@ import kotlin.concurrent.thread
 class DotService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
+    // Supervisão em executor próprio: a espera pela correção do Muse
+    // nunca pode bloquear a fila de comandos de voz.
+    private val supervisionIo = Executors.newSingleThreadExecutor()
     @Volatile private var running = false
     @Volatile private var capturing = false
     private var engine: OpenWakeWordEngine? = null
@@ -52,6 +55,7 @@ class DotService : Service() {
     private var speech: TextToSpeech? = null
     @Volatile private var speechReady = false
     private var pendingSensitive: Pair<String, Long>? = null
+    @Volatile private var turnStartedAt: Long = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -90,6 +94,7 @@ class DotService : Service() {
         speech?.shutdown()
         engine?.close()
         io.shutdownNow()
+        supervisionIo.shutdownNow()
         super.onDestroy()
     }
 
@@ -195,6 +200,7 @@ class DotService : Service() {
 
     private fun onWake() {
         capturing = true
+        turnStartedAt = System.currentTimeMillis()
         // Sinal sonoro curto: ele sabe que foi ouvido sem olhar a tela.
         runCatching {
             ToneGenerator(AudioManager.STREAM_MUSIC, 60)
@@ -204,13 +210,13 @@ class DotService : Service() {
         main.postDelayed({
             val v = voice
             if (v == null || !v.available) {
-                finishTurn("", "reconhecedor indisponível", "Reconhecimento de voz indisponível neste aparelho.")
+                finishTurn("", "reconhecedor indisponível", "Reconhecimento de voz indisponível neste aparelho.", agent = "nenhum", outcome = "falhou")
                 return@postDelayed
             }
             v.listen(
                 onPartialText = {},
                 onFinalText = { heard -> route(heard) },
-                onFailure = { error -> finishTurn("", "falha de reconhecimento", error) }
+                onFailure = { error -> finishTurn("", "falha de reconhecimento", error, agent = "nenhum", outcome = "falhou") }
             )
         }, 450)
     }
@@ -225,25 +231,31 @@ class DotService : Service() {
             val fresh = System.currentTimeMillis() - pending.second < CONFIRM_WINDOW_MS
             when {
                 fresh && DotParser.isConfirmation(heard) ->
-                    askAgent(pending.first, heard, "sensível confirmado")
+                    askAgent(pending.first, heard, "sensível confirmado", sensitiveConfirmed = true)
                 fresh && DotParser.isRefusal(heard) ->
-                    finishTurn(heard, "sensível recusado", "Cancelado.")
+                    finishTurn(heard, "sensível recusado", "Cancelado.", agent = "local", outcome = "recusado")
                 else ->
-                    finishTurn(heard, "sensível sem confirmação", "Não confirmei; nada foi feito.")
+                    finishTurn(heard, "sensível sem confirmação", "Não confirmei; nada foi feito.", agent = "local", outcome = "recusado")
             }
             return
         }
         when (val intent = DotParser.parse(heard)) {
             is DotIntent.Volume -> {
                 val answer = applyVolume(intent)
-                finishTurn(heard, "volume local", answer)
+                finishTurn(
+                    heard, "volume local", answer, agent = "local",
+                    postcondition = answer
+                )
             }
             DotIntent.Mute -> {
                 val audio = getSystemService(AudioManager::class.java)
                 audio.adjustStreamVolume(
                     AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0
                 )
-                finishTurn(heard, "mudo local", "Som desligado.")
+                finishTurn(
+                    heard, "mudo local", "Som desligado.", agent = "local",
+                    postcondition = "stream de música mutado neste aparelho"
+                )
             }
             is DotIntent.Sensitive -> {
                 pendingSensitive = intent.text to System.currentTimeMillis()
@@ -274,13 +286,43 @@ class DotService : Service() {
         return "Volume em $pct por cento."
     }
 
-    private fun askAgent(text: String, heard: String, understood: String) {
+    private fun askAgent(
+        text: String,
+        heard: String,
+        understood: String,
+        sensitiveConfirmed: Boolean = false
+    ) {
         io.execute {
-            val reply = runCatching { JarvisApi.sendMessage(this, text) }
-                .getOrElse { ChatReply(false, "", "Falha ao falar com o Jarvis.") }
+            val reply = runCatching { JarvisApi.sendVoiceMessage(this, text) }
+                .getOrElse {
+                    VoiceReply(false, "", "Falha ao falar com o Jarvis.", "nenhum")
+                }
             val answer = if (reply.success) reply.text
                 else reply.error ?: "Sem resposta do Jarvis."
-            main.post { finishTurn(heard, understood, answer) }
+            // Ação proposta de volume executa local com pós-condição;
+            // qualquer outra fica proposta declarada -- supervisão
+            // marca ação sem pós-condição em vez de fingir execução.
+            var postcondition: String? = null
+            val action = reply.actionJson?.let {
+                runCatching { org.json.JSONObject(it) }.getOrNull()
+            }
+            if (reply.success && action?.optString("tipo") == "volume") {
+                val params = action.optJSONObject("params")
+                val level = params?.optInt("level", -1) ?: -1
+                if (level in 0..100) {
+                    postcondition = applyVolume(DotIntent.Volume(null, level))
+                }
+            }
+            main.post {
+                finishTurn(
+                    heard, understood, answer,
+                    agent = reply.agent,
+                    outcome = if (reply.success) "ok" else "falhou",
+                    actionJson = reply.actionJson,
+                    postcondition = postcondition,
+                    sensitiveConfirmed = sensitiveConfirmed
+                )
+            }
         }
     }
 
@@ -300,19 +342,74 @@ class DotService : Service() {
                 onFinalText = { heard -> route(heard) },
                 onFailure = {
                     pendingSensitive = null
-                    finishTurn("", "sensível sem confirmação", "Não ouvi a confirmação; nada foi feito.")
+                    finishTurn("", "sensível sem confirmação", "Não ouvi a confirmação; nada foi feito.", agent = "local", outcome = "recusado")
                 }
             )
         }, 1_600)
     }
 
-    private fun finishTurn(heard: String, understood: String, answer: String) {
+    /**
+     * Fecha a solicitação: registro local três lados, fala a resposta e,
+     * com consentimento ligado, sincroniza o registro redigido para a
+     * supervisão do Muse acompanhar cada interação. Se o Muse corrigir,
+     * a correção é falada de volta uma vez, declarando que foi ele.
+     */
+    private fun finishTurn(
+        heard: String,
+        understood: String,
+        answer: String,
+        agent: String = "local",
+        outcome: String = "ok",
+        actionJson: String? = null,
+        postcondition: String? = null,
+        sensitiveConfirmed: Boolean = false
+    ) {
+        val store = DotVoiceStore(this)
         if (heard.isNotBlank() || understood.isNotBlank()) {
-            DotVoiceStore(this).append(heard, understood, answer)
+            store.append(heard, understood, answer)
         }
         speak(answer)
         capturing = false
         notify("Ouvindo \"Hey Jarvis\" — nenhum áudio sai do celular")
+        if (!store.consentGiven() || DotContract.isPrivate(heard)) return
+        if (heard.isBlank() && understood.isBlank()) return
+        val clientRecordId = java.util.UUID.randomUUID().toString()
+        val latencyMs = if (turnStartedAt > 0) {
+            (System.currentTimeMillis() - turnStartedAt).toInt()
+        } else null
+        val record = org.json.JSONObject()
+            .put("client_record_id", clientRecordId)
+            .put("heard", DotContract.redact(heard))
+            .put("understood", DotContract.redact(understood))
+            .put("answered", DotContract.redact(answer))
+            .put("agent", agent)
+            .put("outcome", outcome)
+            .put("sensitive_confirmed", sensitiveConfirmed)
+        if (latencyMs != null) record.put("latency_ms", latencyMs)
+        if (actionJson != null) {
+            runCatching { record.put("action_proposed", org.json.JSONObject(actionJson)) }
+        }
+        if (postcondition != null) record.put("postcondition", DotContract.redact(postcondition))
+        supervisionIo.execute {
+            val accepted = runCatching { JarvisApi.syncDotRecord(this, record) }
+                .getOrDefault(false)
+            if (!accepted) return@execute
+            // Correção do Muse: consulta espaçada, fala uma vez só.
+            // Sem fingir tempo real: se demorar, a fala declara a origem.
+            for (delayMs in longArrayOf(25_000, 60_000, 180_000)) {
+                runCatching { Thread.sleep(delayMs) }
+                    .onFailure { return@execute }
+                if (!running) return@execute
+                val correction = runCatching {
+                    JarvisApi.fetchDotCorrection(this, clientRecordId)
+                }.getOrNull()
+                if (!correction.isNullOrBlank()) {
+                    store.append(heard, "correção do Muse", correction)
+                    main.post { speak(correction) }
+                    return@execute
+                }
+            }
+        }
     }
 
     private fun speak(text: String) {

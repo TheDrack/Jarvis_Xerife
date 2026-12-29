@@ -10,7 +10,12 @@ data class MobilePushEvent(val eventId: String, val eventType: String, val title
 object MobilePushClient {
     private val refreshLock = Any()
 
-    internal data class HttpResult(val code: Int, val body: String)
+    /**
+     * [failure] distingue o que antes virava tudo "sem conexão":
+     * "timeout", "rede", "endereco_invalido" ou "sem_sessao".
+     * code 0 = nem chegou a ter resposta HTTP.
+     */
+    internal data class HttpResult(val code: Int, val body: String, val failure: String? = null)
 
     fun registerCurrentDevice(context: Context, deviceId: String) {
         if (deviceId.isBlank()) return
@@ -69,21 +74,40 @@ object MobilePushClient {
         context: Context,
         path: String,
         method: String,
-        body: String?
+        body: String?,
+        readTimeoutMs: Int = 8000
     ): HttpResult? {
+        val detailed = authenticatedRequestDetailed(context, path, method, body, readTimeoutMs)
+        return detailed.takeIf { it.failure == null }
+    }
+
+    /**
+     * Como [authenticatedRequest], mas nunca devolve null: a classe da
+     * falha vem em [HttpResult.failure] para a voz dizer o erro certo
+     * (timeout do agente não é falta de conexão).
+     */
+    internal fun authenticatedRequestDetailed(
+        context: Context,
+        path: String,
+        method: String,
+        body: String?,
+        readTimeoutMs: Int = 8000
+    ): HttpResult {
         val vault = TokenVault(context)
-        var accessToken = vault.read() ?: refreshAccessToken(context) ?: return null
-        var result = perform(context, path, method, body, accessToken) ?: return null
+        var accessToken = vault.read() ?: refreshAccessToken(context)
+            ?: return HttpResult(0, "", "sem_sessao")
+        var result = perform(context, path, method, body, accessToken, readTimeoutMs)
         if (result.code == 401) {
-            accessToken = refreshAccessToken(context, accessToken) ?: return null
-            result = perform(context, path, method, body, accessToken) ?: return null
+            accessToken = refreshAccessToken(context, accessToken)
+                ?: return HttpResult(401, result.body, "sem_sessao")
+            result = perform(context, path, method, body, accessToken, readTimeoutMs)
         }
         return result
     }
 
     /** GET sem autenticação (ex.: /v1/status). */
     internal fun publicGet(context: Context, path: String): HttpResult? =
-        perform(context, path, "GET", null, null)
+        perform(context, path, "GET", null, null).takeIf { it.failure == null }
 
     /**
      * Single-flight refresh shared by the Activity, push client, and foreground bridge.
@@ -109,7 +133,7 @@ object MobilePushClient {
         val deviceId = prefs.getString("bridge_device_id", null) ?: return@synchronized null
         val body = JSONObject().put("refresh_token", refreshToken).put("device_id", deviceId).toString()
         val result = perform(context, "/v1/mobile/session/refresh", "POST", body, null)
-            ?: return@synchronized null
+        if (result.failure != null) return@synchronized null
         if (result.code !in 200..299) return@synchronized null
         try {
             val payload = JSONObject(result.body)
@@ -128,18 +152,19 @@ object MobilePushClient {
         path: String,
         method: String,
         body: String?,
-        accessToken: String?
-    ): HttpResult? {
+        accessToken: String?,
+        readTimeoutMs: Int = 8000
+    ): HttpResult {
         val prefs = context.getSharedPreferences("jarvis_session", Context.MODE_PRIVATE)
         val baseUrl = (prefs.getString("api_base_url", BuildConfig.DEFAULT_API_BASE_URL)
             ?: BuildConfig.DEFAULT_API_BASE_URL).trimEnd('/')
-        if (!baseUrl.startsWith("https://")) return null
+        if (!baseUrl.startsWith("https://")) return HttpResult(0, "", "endereco_invalido")
         var connection: HttpURLConnection? = null
         return try {
             connection = (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
                 connectTimeout = 8000
-                readTimeout = 8000
+                readTimeout = readTimeoutMs
                 setRequestProperty("Accept", "application/json")
                 if (!accessToken.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $accessToken")
                 if (body != null) {
@@ -152,8 +177,10 @@ object MobilePushClient {
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val response = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             HttpResult(code, response)
+        } catch (error: java.net.SocketTimeoutException) {
+            HttpResult(0, "", "timeout")
         } catch (_: Exception) {
-            null
+            HttpResult(0, "", "rede")
         } finally {
             connection?.disconnect()
         }
