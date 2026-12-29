@@ -1,6 +1,7 @@
 package com.thedrack.jarvismobile
 
 import android.content.Context
+import org.json.JSONObject
 
 /**
  * DOT: falar com o agente sem abrir tela, com registro corrigível.
@@ -32,6 +33,80 @@ object DotContract {
     }
 }
 
+/**
+ * Julgamento honesto do turno do DOT (puro, testável na JVM).
+ *
+ * O DOT só executa volume local neste aparelho. Ação proposta pelo
+ * cérebro que não é volume -- ou pedido de mídia sem ação executável
+ * -- NÃO aconteceu: o Mobile ainda não tem canal LAN pareado com o
+ * projetor (fatia seguinte). Declarar "ok" nesse caso era o bug de
+ * 29/12/2026: sucesso falado sem pós-condição, e a supervisão sem
+ * nada para marcar. Aqui o outcome vira "falhou", a resposta falada
+ * ganha o sufixo honesto e a pós-condição fica nula para o veredito
+ * de supervisão flagrar.
+ */
+object DotOutcome {
+    const val NO_PROJECTOR_CHANNEL_SUFFIX =
+        " Mas ainda não tenho canal com o projetor para executar isso daqui."
+    const val VOLUME_NOT_APPLIED_SUFFIX =
+        " Mas não consegui aplicar o volume aqui."
+
+    data class Verdict(val outcome: String, val answer: String)
+
+    fun judge(
+        success: Boolean,
+        answer: String,
+        mediaRequested: Boolean,
+        actionType: String?,
+        postcondition: String?
+    ): Verdict {
+        if (!success) return Verdict("falhou", answer)
+        if (postcondition != null && !mediaRequested) return Verdict("ok", answer)
+        // Mídia pedida e não executada neste aparelho: mesmo com
+        // volume local aplicado (comando composto), a parte de
+        // mídia não aconteceu e não pode declarar sucesso.
+        if (mediaRequested) return Verdict("falhou", withSuffix(answer, NO_PROJECTOR_CHANNEL_SUFFIX))
+        if (actionType != null && actionType != "volume") {
+            return Verdict("falhou", withSuffix(answer, NO_PROJECTOR_CHANNEL_SUFFIX))
+        }
+        if (actionType == "volume" && postcondition == null) {
+            return Verdict("falhou", withSuffix(answer, VOLUME_NOT_APPLIED_SUFFIX))
+        }
+        return Verdict("ok", answer)
+    }
+
+    private fun withSuffix(answer: String, suffix: String): String =
+        if (answer.contains(suffix.trim())) answer else answer.trimEnd() + suffix
+}
+
+/**
+ * Fila persistente de registros de supervisão pendentes (lógica pura).
+ *
+ * Antes, syncDotRecord falhava em silêncio e o registro sumia: a
+ * supervisão ficou cega (count=0 em 29/12/2026). Agora o registro
+ * redigido espera no aparelho até o servidor aceitar; só sai da fila
+ * com aceite. Teto de [MAX_PENDING]: estourando, cai o mais antigo
+ * (declarado, nunca crescimento sem limite). Reenvio do mesmo
+ * client_record_id não duplica -- o servidor também é idempotente.
+ */
+object DotPendingQueue {
+    const val MAX_PENDING = 50
+
+    fun enqueue(existing: List<String>, recordJson: String): List<String> {
+        val id = recordId(recordJson)
+        val kept = if (id.isBlank()) existing
+            else existing.filter { recordId(it) != id }
+        return (kept + recordJson).takeLast(MAX_PENDING)
+    }
+
+    fun remove(existing: List<String>, clientRecordId: String): List<String> =
+        existing.filter { recordId(it) != clientRecordId }
+
+    fun recordId(recordJson: String): String =
+        runCatching { JSONObject(recordJson).optString("client_record_id") }
+            .getOrDefault("")
+}
+
 data class DotState(
     val consentGiven: Boolean,
     val wakeEngineReady: Boolean,
@@ -52,7 +127,9 @@ class DotVoiceStore(private val ctx: Context) {
 
     fun setConsent(given: Boolean) {
         val editor = prefs.edit().putBoolean(KEY_CONSENT, given)
-        if (!given) editor.remove(KEY_LOG) // revogar apaga a fila pendente
+        // Revogar apaga registro local e fila de supervisão pendente:
+        // nada redigido espera no aparelho sem consentimento.
+        if (!given) editor.remove(KEY_LOG).remove(KEY_PENDING)
         editor.apply()
     }
 
@@ -75,10 +152,48 @@ class DotVoiceStore(private val ctx: Context) {
         prefs.getString(KEY_LOG, "")?.split("\n")?.filter { it.isNotBlank() }
             ?: emptyList()
 
+    /** Registros de supervisão esperando aceite do servidor, em ordem. */
+    fun pendingRecords(): List<JSONObject> = synchronized(QUEUE_LOCK) {
+        pendingJson().mapNotNull { runCatching { JSONObject(it) }.getOrNull() }
+    }
+
+    fun enqueuePending(record: JSONObject) {
+        synchronized(QUEUE_LOCK) {
+            writePending(DotPendingQueue.enqueue(pendingJson(), record.toString()))
+        }
+    }
+
+    /** Só chamar com aceite do servidor: é o que tira da fila. */
+    fun removePending(clientRecordId: String) {
+        synchronized(QUEUE_LOCK) {
+            writePending(DotPendingQueue.remove(pendingJson(), clientRecordId))
+        }
+    }
+
+    fun clearPending() {
+        synchronized(QUEUE_LOCK) {
+            prefs.edit().remove(KEY_PENDING).commit()
+        }
+    }
+
+    private fun pendingJson(): List<String> =
+        prefs.getString(KEY_PENDING, "")?.split("\n")?.filter { it.isNotBlank() }
+            ?: emptyList()
+
+    private fun writePending(items: List<String>) {
+        // commit (não apply): a fila precisa sobreviver à morte do
+        // processo entre o turno e o próximo retry.
+        prefs.edit().putString(KEY_PENDING, items.joinToString("\n")).commit()
+    }
+
     companion object {
         private const val PREFS = "jarvis_session"
         private const val KEY_CONSENT = "dot_voice_log_consent"
         private const val KEY_LOG = "dot_voice_log_entries"
+        private const val KEY_PENDING = "dot_supervision_pending"
         private const val MAX_ENTRIES = 500
+        // finishTurn (main) enfileira e o executor de supervisão
+        // drena: leitura-modificação-escrita da fila é serializada.
+        private val QUEUE_LOCK = Any()
     }
 }
