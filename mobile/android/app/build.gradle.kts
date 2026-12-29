@@ -98,14 +98,14 @@ val downloadOpenWakeWordModels = tasks.register("downloadOpenWakeWordModels") {
     outputs.dir(outDir)
     inputs.property("owwModels", owwModels.toString())
     doLast {
-        fun sha256(file: java.io.File): String =
+        fun sha256(file: File): String =
             MessageDigest.getInstance("SHA-256")
                 .digest(file.readBytes()).joinToString("") { it.toUByte().toString(16).padStart(2, '0') }
         outDir.mkdirs()
         for ((name, expected) in owwModels) {
-            val target = java.io.File(outDir, name)
+            val target = File(outDir, name)
             if (target.isFile && sha256(target) == expected) continue
-            val temporary = java.io.File(outDir, "$name.part")
+            val temporary = File(outDir, "$name.part")
             val url = URL(
                 "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/$name"
             )
