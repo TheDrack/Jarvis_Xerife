@@ -185,6 +185,15 @@ graph LR
     class dags support
     deploy["<b>deploy</b>"]
     class deploy support
+    deploy_aws["<b>aws</b>"]
+    class deploy_aws support
+    deploy --> deploy_aws
+    deploy_aws_sql["<b>sql</b>"]
+    class deploy_aws_sql support
+    deploy_aws --> deploy_aws_sql
+    deploy_aws_src["<b>src</b><br/><hr/>📄 handlers.py: health_handler, build_receipt, put_receipt"]
+    class deploy_aws_src support
+    deploy_aws --> deploy_aws_src
     deploy_termux["<b>termux</b>"]
     class deploy_termux support
     deploy --> deploy_termux
