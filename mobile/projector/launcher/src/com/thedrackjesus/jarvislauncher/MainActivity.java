@@ -1619,6 +1619,20 @@ public class MainActivity extends Activity {
     private View buildConnectPhoneScreen() {
         final long openedAt = System.currentTimeMillis();
         final String qrIp = LanServer.localIp();
+        // Um toque da Home (decisao 29/12/2026, "muito complexo"):
+        // esta tela ja gera e mostra o codigo do DOT/Mobile bem
+        // grande, sem as cinco telas ate Configuracoes. O QR do
+        // Remote continua ao lado; pareamento sem codigo segue
+        // valendo quando as versoes estao alinhadas.
+        String pairCode = "";
+        long pairExpiresAt = 0L;
+        try {
+            org.json.JSONObject pr = AgentAccess.startPairing(this, null);
+            pairCode = pr.optString("pairing_code");
+            pairExpiresAt = pr.optLong("expires_at", 0L);
+        } catch (Exception ignored) {
+        }
+        final long pairExp = pairExpiresAt;
         String url = ConnectQrPayload.build(qrIp, LanServer.PORT,
                 State.token(this));
 
@@ -1667,6 +1681,22 @@ public class MainActivity extends Activity {
         body.setTextColor(Color.WHITE);
         body.setPadding(0, dp(14), 0, dp(10));
         right.addView(body);
+        TextView pairTitle = new TextView(this);
+        pairTitle.setText("Jarvis Mobile / DOT — digite este código "
+                + "no painel Projetor do Mobile:");
+        pairTitle.setTextSize(19);
+        pairTitle.setTextColor(Color.rgb(160, 185, 215));
+        pairTitle.setPadding(0, dp(8), 0, 0);
+        right.addView(pairTitle);
+        final TextView pairCodeView = new TextView(this);
+        pairCodeView.setText(pairCode.isEmpty()
+                ? "código indisponível — toque em Atualizar"
+                : DevicePairing.groupedCode(pairCode));
+        pairCodeView.setTextSize(64);
+        pairCodeView.setTextColor(Color.rgb(255, 214, 90));
+        pairCodeView.setTypeface(pairCodeView.getTypeface(),
+                android.graphics.Typeface.BOLD);
+        right.addView(pairCodeView);
         final TextView status = new TextView(this);
         status.setTextSize(18);
         status.setTextColor(Color.rgb(255, 214, 90));
@@ -1678,7 +1708,7 @@ public class MainActivity extends Activity {
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         buttons.setPadding(0, dp(18), 0, 0);
-        Button again = footerButton("Atualizar QR Code",
+        Button again = footerButton("Atualizar QR e código",
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         showScreen("connect_phone");
@@ -1706,6 +1736,26 @@ public class MainActivity extends Activity {
         final Runnable watcher = new Runnable() {
             @Override public void run() {
                 if (!"connect_phone".equals(currentScreen)) return;
+                if (AgentAccess.functionPairedSince(MainActivity.this,
+                        DevicePairing.FUNCTION_DOT, openedAt)) {
+                    status.setTextColor(Color.rgb(120, 255, 170));
+                    status.setText("✓ DOT pareado! Fale \"Hey Jarvis\" "
+                            + "perto do celular.");
+                    pairCodeView.setText("✓");
+                    return;
+                }
+                if (pairExp > 0L && System.currentTimeMillis() > pairExp) {
+                    pairCodeView.setText("código vencido");
+                    status.setText("Toque em Atualizar QR e código "
+                            + "para gerar outro.");
+                    return;
+                }
+                if (pairExp > 0L) {
+                    status.setText("Esperando o celular… código vale "
+                            + DevicePairing.remainingLabel(pairExp,
+                                    System.currentTimeMillis())
+                            + ". Mesmo Wi-Fi, sem digitar endereço.");
+                }
                 if (AgentAccess.remoteLastConnectedAtMs() >= openedAt) {
                     status.setTextColor(Color.rgb(120, 255, 170));
                     status.setText("✓ Celular conectado! "
