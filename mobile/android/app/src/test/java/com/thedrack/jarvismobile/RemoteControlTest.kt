@@ -173,9 +173,9 @@ class RemoteControlTest {
             tools.filter { it.state == JarvisToolState.PRONTA }
                 .all { it.targetPage != null }
         )
-        // O que ainda não está no Mobile declara estado, não finge pronto.
+        // Touchpad/laser implementados na atualização completa.
         assertEquals(
-            JarvisToolState.EM_FATIA,
+            JarvisToolState.PRONTA,
             tools.first { it.id == "touchpad-laser" }.state
         )
         assertEquals(
@@ -195,12 +195,16 @@ class RemoteControlTest {
             byId.getValue("dpad-ok-voltar-home-volume").state
         )
         assertEquals(
-            RemoteRetirement.CriterionState.PENDENTE,
+            RemoteRetirement.CriterionState.IMPLEMENTADO_SEM_PROVA,
             byId.getValue("touchpad").state
         )
         assertEquals(
-            RemoteRetirement.CriterionState.PENDENTE,
+            RemoteRetirement.CriterionState.IMPLEMENTADO_SEM_PROVA,
             byId.getValue("laser").state
+        )
+        assertEquals(
+            RemoteRetirement.CriterionState.IMPLEMENTADO_SEM_PROVA,
+            byId.getValue("voz-controle").state
         )
         assertEquals(
             RemoteRetirement.CriterionState.PENDENTE,
