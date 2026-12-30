@@ -124,6 +124,27 @@ class DotParserTest {
     }
 
     @Test
+    fun projectorVocabularyGoesToLanNotAgent() {
+        // Vocabulário pré-pronto do Remote executa no projetor
+        // pelo canal LAN, sem cair no cérebro/Render.
+        for (cmd in listOf(
+            "voltar", "home", "pra cima", "ok", "abre o YouTube",
+            "proximo video", "video anterior", "musicas boas",
+            "para de falar", "quem esta assistindo"
+        )) {
+            assertTrue(cmd, DotParser.parse(cmd) is DotIntent.Projector)
+        }
+        // Volume do projetor é do controle; sem destino é local.
+        assertTrue(
+            DotParser.parse("abaixa o volume do projetor")
+                is DotIntent.Projector
+        )
+        assertEquals(
+            DotIntent.Volume(-2, null), DotParser.parse("abaixa o volume")
+        )
+    }
+
+    @Test
     fun unknownFallsToAgent() {
         assertTrue(DotParser.parse("explica o projeto Jarvis") is DotIntent.Agent)
     }
