@@ -157,6 +157,21 @@ object RemoteControlContract {
         .put("action", "open_youtube_playlist").put("url", url.trim())
         .toString()
 
+    // Power/Sleep (autorizado com um toque, 30/12/2026): escopo
+    // power so na funcao remote. Power exige confirmacao explicita
+    // na UI antes; payload ja nasce confirmado, dry nunca.
+    fun powerOffPayload(): String = JSONObject()
+        .put("action", "power_off").put("confirm", true)
+        .toString()
+
+    /** Sleep: blank reversivel liga/desliga pelo estado real. */
+    fun screenTogglePayload(): String =
+        JSONObject().put("action", "screen_toggle").toString()
+
+    const val POWER_WARNING =
+        "Desligar no Power pode pedir o botão físico para religar. " +
+            "Sleep apaga a tela e volta pelo controle."
+
     sealed interface ActionOutcome {
         data class Executed(val detail: String) : ActionOutcome
         data class Failed(val reason: String) : ActionOutcome
@@ -168,7 +183,12 @@ object RemoteControlContract {
         val error = root?.optString("error") ?: ""
         if (error.startsWith("scope_denied")) {
             return ActionOutcome.Failed(
-                "o pareamento do Mobile não tem permissão para essa ação no projetor"
+                if (error == "scope_denied:power") {
+                    "Power/Sleep não autorizados para esta credencial; " +
+                        "autoriza com um toque em Configurações do controle"
+                } else {
+                    "o pareamento do Mobile não tem permissão para essa ação no projetor"
+                }
             )
         }
         if (httpCode == 401 || httpCode == 403) {
@@ -202,6 +222,10 @@ object RemoteControlContract {
                 "invalid_playlist_url" ->
                     "link de playlist inválido; cole o link das músicas boas"
                 "launch_failed" -> "o projetor não conseguiu abrir"
+                "confirmation_required" ->
+                    "o projetor exigiu confirmação explícita"
+                "power_off_recently_sent" ->
+                    "Power já foi apertado agora pouco; não repito para não religar"
                 "rate_limited" ->
                     "o projetor pediu para esperar um pouco entre comandos"
                 else ->
@@ -443,9 +467,10 @@ object RemoteRetirement {
         ),
         Criterion(
             "cantos",
-            "Botões de canto: anterior/seguinte prontos; Power/Sleep " +
-                "aguardam decisão de escopo do Comandante (gate)",
-            CriterionState.PENDENTE
+            "Botões de canto: anterior/seguinte, Power com " +
+                "confirmação e Sleep blank reversível (escopo power " +
+                "autorizado com um toque em 30/12/2026)",
+            CriterionState.IMPLEMENTADO_SEM_PROVA
         ),
         Criterion(
             "voz-controle",

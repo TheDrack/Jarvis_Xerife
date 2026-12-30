@@ -118,12 +118,23 @@ object DotProjectorContract {
         return payload.toString()
     }
 
-    fun pairClaimPayload(code: String): String = JSONObject()
-        .put("code", code.trim())
-        .put("name", CLIENT_NAME)
-        .put("function", "dot")
-        .put("device_name", "Celular")
-        .toString()
+    fun pairClaimPayload(code: String, function: String = "dot"): String =
+        JSONObject()
+            .put("code", code.trim())
+            .put(
+                "name",
+                if (function == "remote") "Jarvis Mobile Controle"
+                else CLIENT_NAME
+            )
+            .put("function", function)
+            .put("device_name", "Celular")
+            .toString()
+
+    const val REMOTE_NOT_PAIRED_REASON =
+        "Power/Sleep ainda não autorizados neste celular; em " +
+            "Configurações do controle, toca em Autorizar Power/Sleep " +
+            "(um toque, sem código) ou pareia com o código da tela " +
+            "Conectar celular do projetor"
 
     sealed interface Outcome {
         /** Projetor executou: pós-condição é o executed=true dele. */
@@ -178,7 +189,10 @@ object DotProjectorContract {
 }
 
 /** Pareamento guardado: identidade em claro, token cifrado (Keystore). */
-class DotProjectorStore(private val ctx: Context) {
+class DotProjectorStore(
+    private val ctx: Context,
+    private val prefix: String = "dot"
+) {
     private val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     data class Pairing(
@@ -191,15 +205,15 @@ class DotProjectorStore(private val ctx: Context) {
     )
 
     fun pairing(): Pairing? {
-        val deviceId = prefs.getString(KEY_DEVICE, null) ?: return null
+        val deviceId = prefs.getString(key("proj_device_id"), null) ?: return null
         val token = readToken() ?: return null
         return Pairing(
-            ip = prefs.getString(KEY_IP, "") ?: "",
-            port = prefs.getInt(KEY_PORT, DotProjectorContract.HTTP_PORT),
+            ip = prefs.getString(key("proj_ip"), "") ?: "",
+            port = prefs.getInt(key("proj_port"), DotProjectorContract.HTTP_PORT),
             deviceId = deviceId,
-            clientId = prefs.getString(KEY_CLIENT, "") ?: "",
+            clientId = prefs.getString(key("proj_client_id"), "") ?: "",
             token = token,
-            pairedDeviceId = prefs.getString(KEY_PAIRED_DEVICE, "") ?: ""
+            pairedDeviceId = prefs.getString(key("proj_paired_device_id"), "") ?: ""
         )
     }
 
@@ -215,24 +229,24 @@ class DotProjectorStore(private val ctx: Context) {
     fun save(pairing: Pairing) {
         saveToken(pairing.token)
         prefs.edit()
-            .putString(KEY_IP, pairing.ip)
-            .putInt(KEY_PORT, pairing.port)
-            .putString(KEY_DEVICE, pairing.deviceId)
-            .putString(KEY_CLIENT, pairing.clientId)
-            .putString(KEY_PAIRED_DEVICE, pairing.pairedDeviceId)
+            .putString(key("proj_ip"), pairing.ip)
+            .putInt(key("proj_port"), pairing.port)
+            .putString(key("proj_device_id"), pairing.deviceId)
+            .putString(key("proj_client_id"), pairing.clientId)
+            .putString(key("proj_paired_device_id"), pairing.pairedDeviceId)
             .commit()
     }
 
     /** IP de DHCP mudou: mesma identidade, endereço novo. */
     fun updateAddress(ip: String, port: Int) {
-        prefs.edit().putString(KEY_IP, ip).putInt(KEY_PORT, port).commit()
+        prefs.edit().putString(key("proj_ip"), ip).putInt(key("proj_port"), port).commit()
     }
 
     fun clear() {
         prefs.edit()
-            .remove(KEY_IP).remove(KEY_PORT).remove(KEY_DEVICE)
-            .remove(KEY_CLIENT).remove(KEY_PAIRED_DEVICE)
-            .remove(KEY_IV).remove(KEY_BODY)
+            .remove(key("proj_ip")).remove(key("proj_port")).remove(key("proj_device_id"))
+            .remove(key("proj_client_id")).remove(key("proj_paired_device_id"))
+            .remove(key("proj_iv")).remove(key("proj_body"))
             .commit()
     }
 
@@ -241,14 +255,14 @@ class DotProjectorStore(private val ctx: Context) {
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
         val body = cipher.doFinal(token.toByteArray(Charsets.UTF_8))
         prefs.edit()
-            .putString(KEY_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-            .putString(KEY_BODY, Base64.encodeToString(body, Base64.NO_WRAP))
+            .putString(key("proj_iv"), Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+            .putString(key("proj_body"), Base64.encodeToString(body, Base64.NO_WRAP))
             .commit()
     }
 
     private fun readToken(): String? {
-        val iv = prefs.getString(KEY_IV, null) ?: return null
-        val body = prefs.getString(KEY_BODY, null) ?: return null
+        val iv = prefs.getString(key("proj_iv"), null) ?: return null
+        val body = prefs.getString(key("proj_body"), null) ?: return null
         return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(
@@ -264,11 +278,11 @@ class DotProjectorStore(private val ctx: Context) {
 
     private fun getOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (keyStore.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        (keyStore.getKey(alias(), null) as? SecretKey)?.let { return it }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(
             KeyGenParameterSpec.Builder(
-                ALIAS,
+                alias(),
                 KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
             )
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -279,16 +293,13 @@ class DotProjectorStore(private val ctx: Context) {
         return generator.generateKey()
     }
 
+    // dot: chaves historicas dot_proj_*; remote: remote_proj_*.
+    // Credencial por funcao, identidade/revogacao do dispositivo.
+    private fun key(suffix: String): String = "${prefix}_$suffix"
+    private fun alias(): String = "${prefix}_projector_token_key"
+
     companion object {
         private const val PREFS = "jarvis_session"
-        private const val ALIAS = "dot_projector_token_key"
-        private const val KEY_IP = "dot_proj_ip"
-        private const val KEY_PORT = "dot_proj_port"
-        private const val KEY_DEVICE = "dot_proj_device_id"
-        private const val KEY_CLIENT = "dot_proj_client_id"
-        private const val KEY_PAIRED_DEVICE = "dot_proj_paired_device_id"
-        private const val KEY_IV = "dot_proj_iv"
-        private const val KEY_BODY = "dot_proj_body"
         private const val KEY_PLAYLIST = "dot_musicas_boas_url"
     }
 }
@@ -299,8 +310,13 @@ class DotProjectorStore(private val ctx: Context) {
  */
 class DotProjectorClient(private val ctx: Context) {
     private val store = DotProjectorStore(ctx)
+    // Funcao remote (controle interno + Power/Sleep, 30/12/2026):
+    // credencial propria, mesmo dispositivo/revogacao. DOT nao
+    // ganha power; quem executa Power/Sleep e esta funcao.
+    private val remoteStore = DotProjectorStore(ctx, prefix = "remote")
 
     fun isPaired(): Boolean = store.isPaired()
+    fun isRemotePaired(): Boolean = remoteStore.isPaired()
 
     /** Descobre projetores Jarvis na LAN (identidade, sem token). */
     fun discover(timeoutMs: Int = 1_600): List<DotProjectorContract.Candidate> {
@@ -356,7 +372,7 @@ class DotProjectorClient(private val ctx: Context) {
      * (Configurações -> Conectar outra IA). O código é a prova de
      * presença; token novo nasce no projetor e só o hash fica lá.
      */
-    fun pair(code: String): PairResult {
+    fun pair(code: String, function: String = "dot"): PairResult {
         val clean = code.trim()
         if (clean.length != 6 || !clean.all { it.isDigit() }) {
             return PairResult.Failed("O código de pareamento tem 6 dígitos, como na tela do projetor.")
@@ -372,13 +388,13 @@ class DotProjectorClient(private val ctx: Context) {
         for (candidate in candidates) {
             val reply = httpPost(
                 candidate.ip, candidate.port, "/pair/claim", null,
-                DotProjectorContract.pairClaimPayload(clean)
+                DotProjectorContract.pairClaimPayload(clean, function)
             ) ?: continue
             val root = runCatching { JSONObject(reply.second) }.getOrNull() ?: continue
             if (reply.first in 200..299 && root.optBoolean("ok", false)) {
                 val token = root.optString("token")
                 if (token.isBlank()) continue
-                store.save(
+                (if (function == "remote") remoteStore else store).save(
                     DotProjectorStore.Pairing(
                         ip = candidate.ip,
                         port = candidate.port,
@@ -429,12 +445,15 @@ class DotProjectorClient(private val ctx: Context) {
      * mudou de IP e foi redescoberto pela identidade.
      */
     fun sendRemoteKey(key: RemoteKey): RemoteControlContract.Outcome {
-        val pairing = store.pairing()
+        val pairing = remoteStore.pairing() ?: store.pairing()
             ?: return RemoteControlContract.Outcome.Failed(
                 RemoteControlContract.NOT_PAIRED_REASON
             )
         val payload = RemoteControlContract.remoteKeyPayload(key)
-        return when (val result = postCmd(pairing, payload, readTimeoutMs = 3_000)) {
+        return when (val result = postCmd(
+            pairing, payload, readTimeoutMs = 3_000,
+            owner = if (remoteStore.isPaired()) remoteStore else store
+        )) {
             is CmdResult.Reply ->
                 RemoteControlContract.judgeKeyReply(result.code, result.body, key)
             is CmdResult.TransportFailed ->
@@ -455,15 +474,57 @@ class DotProjectorClient(private val ctx: Context) {
         payload: String,
         readTimeoutMs: Int = 3_000
     ): RemoteControlContract.ActionOutcome {
-        val pairing = store.pairing()
+        val pairing = remoteStore.pairing() ?: store.pairing()
             ?: return RemoteControlContract.ActionOutcome.Failed(
                 RemoteControlContract.NOT_PAIRED_REASON
             )
-        return when (val result = postCmd(pairing, payload, readTimeoutMs)) {
+        return when (val result = postCmd(
+            pairing, payload, readTimeoutMs,
+            owner = if (remoteStore.isPaired()) remoteStore else store
+        )) {
             is CmdResult.Reply ->
                 RemoteControlContract.judgeActionReply(result.code, result.body)
             is CmdResult.TransportFailed ->
                 RemoteControlContract.ActionOutcome.Failed(result.reason)
+        }
+    }
+
+    /**
+     * Power/Sleep: so pela credencial da funcao remote autorizada
+     * com um toque (ou codigo Conectar celular). Sem ela, motivo
+     * exato -- nunca cai para a credencial DOT, que nao tem power.
+     */
+    fun sendPowerAction(
+        payload: String
+    ): RemoteControlContract.ActionOutcome {
+        val pairing = remoteStore.pairing()
+            ?: return RemoteControlContract.ActionOutcome.Failed(
+                DotProjectorContract.REMOTE_NOT_PAIRED_REASON
+            )
+        return when (val result = postCmd(
+            pairing, payload, readTimeoutMs = 5_000, owner = remoteStore
+        )) {
+            is CmdResult.Reply ->
+                RemoteControlContract.judgeActionReply(result.code, result.body)
+            is CmdResult.TransportFailed ->
+                RemoteControlContract.ActionOutcome.Failed(result.reason)
+        }
+    }
+
+    /** Voz Power/Sleep confirmada: mesma credencial remote. */
+    fun powerVoiceCommand(text: String): DotProjectorContract.Outcome {
+        val pairing = remoteStore.pairing()
+            ?: return DotProjectorContract.Outcome.Failed(
+                DotProjectorContract.REMOTE_NOT_PAIRED_REASON
+            )
+        val payload = DotProjectorContract.voiceCommandPayload(text)
+        return when (val result = postCmd(
+            pairing, payload, readTimeoutMs = 12_000, owner = remoteStore
+        )) {
+            is CmdResult.Reply ->
+                DotProjectorContract.judgeVoiceReply(result.code, result.body)
+            is CmdResult.TransportFailed ->
+                DotProjectorContract.Outcome.Failed(result.reason)
         }
     }
 
@@ -499,7 +560,8 @@ class DotProjectorClient(private val ctx: Context) {
     private fun postCmd(
         pairing: DotProjectorStore.Pairing,
         payload: String,
-        readTimeoutMs: Int
+        readTimeoutMs: Int,
+        owner: DotProjectorStore = store
     ): CmdResult {
         val first = httpPost(
             pairing.ip, pairing.port, "/cmd", pairing.token, payload, readTimeoutMs
@@ -512,7 +574,7 @@ class DotProjectorClient(private val ctx: Context) {
                 "o projetor está na rede, mas não respondeu ao comando"
             )
         }
-        store.updateAddress(found.ip, found.port)
+        owner.updateAddress(found.ip, found.port)
         val second = httpPost(
             found.ip, found.port, "/cmd", pairing.token, payload, readTimeoutMs
         ) ?: return CmdResult.TransportFailed(
@@ -547,10 +609,11 @@ class DotProjectorClient(private val ctx: Context) {
      */
     fun saveAuthorized(
         ip: String, port: Int, projectorDeviceId: String,
-        pairedDeviceId: String, clientId: String, token: String
+        pairedDeviceId: String, clientId: String, token: String,
+        function: String = "dot"
     ): Boolean {
         if (ip.isBlank() || token.isBlank()) return false
-        store.save(
+        (if (function == "remote") remoteStore else store).save(
             DotProjectorStore.Pairing(
                 ip = ip,
                 port = if (port in 1024..65535) port else DotProjectorContract.HTTP_PORT,
@@ -564,6 +627,7 @@ class DotProjectorClient(private val ctx: Context) {
     }
 
     fun unpair() = store.clear()
+    fun unpairRemote() = remoteStore.clear()
 
     private fun localIpv4(): String? = runCatching {
         NetworkInterface.getNetworkInterfaces().toList()

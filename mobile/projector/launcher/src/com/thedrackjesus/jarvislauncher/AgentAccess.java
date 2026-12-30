@@ -10,7 +10,7 @@ final class AgentAccess{
  // (owner decision); the pending session below only bridges the
  // install step so one scan is enough. "remote" scope remains for
  // scoped phone clients (buttons/mouse/laser/shortcuts/update).
- static final Set<String> REMOTE_SCOPES=new HashSet<String>(Arrays.asList("remote","status","navigate","open","message"));
+ static final Set<String> REMOTE_SCOPES=new HashSet<String>(Arrays.asList("remote","status","navigate","open","message","power"));
  private static final PendingPairSession pendingRemote=new PendingPairSession();
  private static volatile long remoteConnectedAtMs;
  private AgentAccess(){}
@@ -19,9 +19,20 @@ final class AgentAccess{
  static String sha(String s){try{byte[] d=MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8));StringBuilder b=new StringBuilder();for(byte x:d)b.append(String.format("%02x",x&255));return b.toString();}catch(Exception e){throw new RuntimeException(e);}}
  private static String random(int n){byte[] r=new byte[n];new SecureRandom().nextBytes(r);StringBuilder b=new StringBuilder();for(byte x:r)b.append(String.format("%02x",x&255));return b.toString();}
  static synchronized JSONObject startPairing(Context c,Collection<String> scopes)throws Exception{
+  return startPairing(c,scopes,false);}
+ /**
+  * Codigo da tela Conectar celular: pareamento do celular dele.
+  * Nasce com power no teto ofertado, mas so a funcao remote o
+  * recebe no claim (recorte por funcao); DOT nao, e claim sem
+  * funcao (IA) e recusado neste codigo -- IA usa o codigo dela.
+  */
+ static synchronized JSONObject startPhonePairing(Context c)throws Exception{
+  Set<String> s=new HashSet<String>(DEFAULT_SCOPES);s.add("power");
+  return startPairing(c,s,true);}
+ private static synchronized JSONObject startPairing(Context c,Collection<String> scopes,boolean phone)throws Exception{
   Set<String> s=sanitize(scopes);String code=String.format("%06d",new SecureRandom().nextInt(1000000));
   long exp=System.currentTimeMillis()+5*60*1000L;
-  p(c).edit().putString("pair_hash",sha(code)).putLong("pair_exp",exp).putString("pair_scopes",join(s)).commit();
+  p(c).edit().putString("pair_hash",sha(code)).putLong("pair_exp",exp).putString("pair_scopes",join(s)).putBoolean("pair_phone",phone).commit();
   JSONObject o=new JSONObject();o.put("ok",true);o.put("device_id",deviceId(c));o.put("pairing_code",code);o.put("expires_at",exp);o.put("scopes",new JSONArray(s));
   o.put("qr_payload","jarvis://pair?device="+deviceId(c)+"&code="+code);return o;}
  static synchronized JSONObject claim(Context c,String code,String name)throws Exception{
@@ -35,7 +46,13 @@ final class AgentAccess{
   if(code==null||System.currentTimeMillis()>exp||!sha(code.trim()).equals(p(c).getString("pair_hash",""))){o.put("ok",false);o.put("error","invalid_or_expired_pairing_code");return o;}
   String token="jv_"+random(24);String id="ai_"+random(6);Set<String> scopes=split(p(c).getString("pair_scopes",""));
   String fn=DevicePairing.sanitizeFunction(function);
+  if(p(c).getBoolean("pair_phone",false)
+   &&!DevicePairing.FUNCTION_DOT.equals(fn)
+   &&!DevicePairing.FUNCTION_REMOTE.equals(fn)){
+   o.put("ok",false);o.put("error","phone_pairing_requires_function");return o;}
   if(fn!=null)scopes=DevicePairing.scopesForFunction(fn,scopes);
+  if(p(c).getBoolean("pair_phone",false)
+   &&DevicePairing.FUNCTION_REMOTE.equals(fn))scopes.add("remote");
   JSONArray clients=clients(c);JSONObject cl=new JSONObject();cl.put("id",id);cl.put("name",name==null||name.trim().isEmpty()?"AI client":name.trim().substring(0,Math.min(60,name.trim().length())));
   cl.put("token_hash",sha(token));cl.put("scopes",new JSONArray(scopes));cl.put("created_at",System.currentTimeMillis());cl.put("revoked",false);
   String devId=null;
@@ -44,7 +61,7 @@ final class AgentAccess{
    cl.put("device_id",devId);cl.put("function",fn);}
   clients.put(cl);
   if(devId!=null)linkFunction(c,devId,fn,id);
-  p(c).edit().putString("clients",clients.toString()).remove("pair_hash").remove("pair_exp").remove("pair_scopes").commit();
+  p(c).edit().putString("clients",clients.toString()).remove("pair_hash").remove("pair_exp").remove("pair_scopes").remove("pair_phone").commit();
   o.put("ok",true);o.put("device_id",deviceId(c));o.put("client_id",id);o.put("token",token);o.put("scopes",new JSONArray(scopes));
   if(devId!=null){o.put("paired_device_id",devId);o.put("function",fn);}return o;}
  /** Funcao dot pareada (cliente vivo) desde o instante dado. */
@@ -73,6 +90,7 @@ final class AgentAccess{
     if(dev!=null&&deviceRevoked(c,dev))return null;
     return x;}}}catch(Exception ignored){}return null;}
  static synchronized String clientIdFor(Context c,String token){JSONObject x=clientFor(c,token);return x==null?null:x.optString("id",null);}
+ static synchronized String functionFor(Context c,String token){JSONObject x=clientFor(c,token);return x==null?null:x.optString("function",null);}
  static synchronized Set<String> scopesFor(Context c,String token){JSONObject x=clientFor(c,token);if(x==null)return null;Set<String>s=new HashSet<String>();JSONArray sc=x.optJSONArray("scopes");if(sc!=null)for(int j=0;j<sc.length();j++)s.add(sc.optString(j));return s;}
  static Set<String> sanitize(Collection<String> in){Set<String>allowed=new HashSet<String>(Arrays.asList("status","navigate","open","message","capture","power"));Set<String>s=new HashSet<String>();if(in!=null)for(String x:in)if(allowed.contains(x))s.add(x);return s.isEmpty()?new HashSet<String>(DEFAULT_SCOPES):s;}
  static String scopeForAction(String a){if(a==null)return "admin";
@@ -87,7 +105,7 @@ final class AgentAccess{
   if(a.equals("ping")||a.endsWith("_status")||a.equals("keyguard_status"))return "status";
   if(a.startsWith("remote_")||a.equals("key")||a.equals("text")||a.startsWith("laser_"))return "navigate";
   if(a.startsWith("open_")||a.equals("home"))return "open";if(a.equals("message")||a.equals("clear_message"))return "message";
-  if(a.startsWith("capture_")||a.startsWith("ad_skip_"))return "capture";if(a.equals("standby")||a.equals("wake"))return "power";
+  if(a.startsWith("capture_")||a.startsWith("ad_skip_"))return "capture";if(a.equals("standby")||a.equals("wake")||a.equals("power_off")||a.equals("screen_toggle"))return "power";
   if(a.startsWith("bluetooth_")||a.startsWith("companion_")||a.startsWith("hud_"))return "remote";return "admin";}
  static String scopeForRoute(String method,String path){
   // Pareamento por dispositivo: enroll/register exigem escopo
@@ -191,8 +209,12 @@ final class AgentAccess{
   Set<String> scopes=DevicePairing.scopesForFunction(fn,null);
   String token="jv_"+random(24);String id="ai_"+random(6);
   JSONArray clients=clients(c);
+  String authorizerId=owner?null:clientIdFor(c,authorizerToken);
   for(int i=0;i<clients.length();i++){JSONObject x=clients.getJSONObject(i);
-   if(ensured.equals(x.optString("device_id"))&&fn.equals(x.optString("function")))
+   // Reenroll da mesma funcao nao revoga quem autorizou (o Remote
+   // separado autorizando o controle interno nao pode se matar).
+   if(ensured.equals(x.optString("device_id"))&&fn.equals(x.optString("function"))
+    &&!x.optString("id").equals(authorizerId))
     x.put("revoked",true);}
   JSONObject cl=new JSONObject();cl.put("id",id);
   cl.put("name",clientName==null||clientName.trim().isEmpty()?"Jarvis "+fn

@@ -722,9 +722,15 @@ private fun JarvisMobileScreen(
                 projectorDeviceId = data.getStringExtra("projector_device_id") ?: "",
                 pairedDeviceId = data.getStringExtra("paired_device_id") ?: "",
                 clientId = data.getStringExtra("client_id") ?: "",
-                token = data.getStringExtra("token") ?: ""
+                token = data.getStringExtra("token") ?: "",
+                function = data.getStringExtra("function") ?: "dot"
             )
-        dotPairStatus = if (saved) {
+        dotPairStatus = if (saved &&
+            data?.getStringExtra("function") == "remote"
+        ) {
+            "Power/Sleep autorizados com um toque. Prova: botão Sleep " +
+                "na página do controle (blank reversível)."
+        } else if (saved) {
             "DOT pareado pelo celular, sem código. Prova: Hey Jarvis, coloca desenho."
         } else {
             "Pareamento pelo celular não concluído. O código da tela do projetor continua como alternativa."
@@ -1092,6 +1098,31 @@ private fun JarvisMobileScreen(
                         },
                         modifier = Modifier.padding(top = 8.dp)
                     ) { Text("Parear pelo celular (sem código)") }
+                    Button(
+                        onClick = {
+                            val intent = Intent(DotProjectorContract.AUTHORIZE_ACTION)
+                                .setPackage(DotProjectorContract.REMOTE_PACKAGE)
+                                .putExtra("function", "remote")
+                            try {
+                                dotAuthorizeLauncher.launch(intent)
+                            } catch (e: Exception) {
+                                dotPairStatus =
+                                    "Jarvis Remote não encontrado ou antigo demais " +
+                                        "neste aparelho. Atualize o Remote ou use o código abaixo."
+                            }
+                        },
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) { Text("Autorizar Power/Sleep (um toque)") }
+                    Text(
+                        if (DotProjectorClient(context).isRemotePaired()) {
+                            "Power/Sleep: autorizados neste celular."
+                        } else {
+                            "Power/Sleep: ainda não autorizados. Um toque " +
+                                "no Remote confirma; DOT continua sem power."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
                     OutlinedTextField(
                         value = dotPairCode,
                         onValueChange = { dotPairCode = it.filter { c -> c.isDigit() }.take(6) },
@@ -1128,6 +1159,25 @@ private fun JarvisMobileScreen(
                             modifier = Modifier.padding(start = 8.dp)
                         ) { Text("Testar canal") }
                     }
+                    Button(
+                        onClick = {
+                            dotPairStatus = "Procurando o projetor na rede…"
+                            Thread {
+                                val result = DotProjectorClient(context)
+                                    .pair(dotPairCode, function = "remote")
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    dotPairStatus = when (result) {
+                                        is DotProjectorClient.PairResult.Paired -> {
+                                            dotPairCode = ""
+                                            "Controle + Power/Sleep pareados com o código da tela Conectar celular."
+                                        }
+                                        is DotProjectorClient.PairResult.Failed -> result.reason
+                                    }
+                                }
+                            }.start()
+                        },
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) { Text("Parear controle + Power/Sleep com código") }
                     Button(
                         onClick = { page = JarvisPages.CONTROLE },
                         modifier = Modifier.padding(top = 8.dp)

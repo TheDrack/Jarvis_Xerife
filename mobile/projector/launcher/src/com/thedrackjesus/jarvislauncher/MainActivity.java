@@ -1627,7 +1627,7 @@ public class MainActivity extends Activity {
         String pairCode = "";
         long pairExpiresAt = 0L;
         try {
-            org.json.JSONObject pr = AgentAccess.startPairing(this, null);
+            org.json.JSONObject pr = AgentAccess.startPhonePairing(this);
             pairCode = pr.optString("pairing_code");
             pairExpiresAt = pr.optLong("expires_at", 0L);
         } catch (Exception ignored) {

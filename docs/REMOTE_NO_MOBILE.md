@@ -153,7 +153,15 @@ como provado; o contador vive em `RemoteRetirement` e aparece na UI
    dispositivo autorizada com um toque e/ou digest de aprovação do Launcher,
    nunca escopo amplo silencioso. Anterior/seguinte implementados
    30/12/2026 (`remote_key` next/prev, keycodes 87/88 no Launcher).
-   *(Power/Sleep pendentes, com gate de escopo dele)*
+   *(implementado 30/12/2026 com autorização dele "Autorizo
+   Power/Sleep no Mobile com um toque": função `remote` sob o mesmo
+   dispositivo ganha o escopo `power` no teto, DOT continua sem
+   power/capture, autorização com um toque no Remote ou código da
+   tela Conectar celular, revogação única por dispositivo, Power
+   com confirmação explícita e aviso de botão físico, Sleep em
+   blank reversível nunca `lockNow`, voz "desliga no Power" com
+   frase distinta e aviso falado, "desliga" simples = blank,
+   "desliga o som" = mudo; sem prova física)*
 7. **Voz do controle** sem sair do Mobile: comandos determinísticos primeiro,
    histórico de três lados, um aparelho fala por vez. *(implementado
    30/12/2026: vocabulário pré-pronto do Remote roteado no parser do DOT
@@ -182,11 +190,12 @@ duplicação escondida.
    completa pedida pelo Comandante), junto de laser por giroscópio,
    teclado (`remote_text`), atalhos (apps do projetor via `GET /apps` +
    músicas boas), voz pré-pronta e cantos anterior/seguinte.
-3. **Cantos Power/Sleep:** única pendência funcional, gate dele — decisão
-   de escopo registrada antes de codar (função `remote` sob o mesmo
-   dispositivo autorizada com um toque e/ou digest; nunca escopo amplo
-   silencioso). Sleep/blank e Power são escopo `power` no Launcher e o
-   pareamento do Mobile (função DOT) não o tem, por desenho.
+3. ~~**Cantos Power/Sleep**~~ feito 30/12/2026 com autorização dele:
+   função `remote` sob o mesmo dispositivo, um toque autoriza o
+   escopo `power`, DOT sem power, sem escopo além do necessário.
+   Digest de aprovação segue para IA pareada e capture; a função
+   remote do próprio celular, confirmada na tela, é isenta só nas
+   ações de power. Critérios seguem 0/9 provados até a prova física.
 6. **Prova física guiada e aposentadoria:** roteiro curto de toques dele
    (D-pad com Bluetooth desligado, touchpad, laser, cantos, voz, desenho
    sem interrupção); critérios viram PROVADO um a um; 9/9 libera aposentar
