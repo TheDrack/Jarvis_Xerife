@@ -54,6 +54,17 @@ final class DevicePairing{
  static boolean canAuthorizeFunction(boolean owner,Set<String> authorizerScopes){
   if(owner)return true;
   return authorizerScopes!=null&&authorizerScopes.contains("remote");}
+ /** Codigo de 6 digitos agrupado p/ leitura na TV: "123 456". */
+ static String groupedCode(String code){
+  if(code==null)return "";
+  String c=code.trim();
+  if(c.length()!=6)return c;
+  return c.substring(0,3)+" "+c.substring(3);}
+ /** Tempo restante do codigo em m:ss; vencido = "0:00". */
+ static String remainingLabel(long expiresAtMs,long nowMs){
+  long left=Math.max(0L,expiresAtMs-nowMs);
+  long sec=(left+999L)/1000L;
+  return (sec/60L)+":"+String.format("%02d",sec%60L);}
  /** Nome exibivel do dispositivo, limitado e sem vazio. */
  static String sanitizeDeviceName(String in){
   if(in==null||in.trim().isEmpty())return "Celular";
