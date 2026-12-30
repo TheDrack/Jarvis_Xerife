@@ -47,6 +47,12 @@ final class AgentAccess{
   p(c).edit().putString("clients",clients.toString()).remove("pair_hash").remove("pair_exp").remove("pair_scopes").commit();
   o.put("ok",true);o.put("device_id",deviceId(c));o.put("client_id",id);o.put("token",token);o.put("scopes",new JSONArray(scopes));
   if(devId!=null){o.put("paired_device_id",devId);o.put("function",fn);}return o;}
+ /** Funcao dot pareada (cliente vivo) desde o instante dado. */
+ static synchronized boolean functionPairedSince(Context c,String function,long sinceMs){
+  try{JSONArray a=clients(c);for(int i=0;i<a.length();i++){JSONObject x=a.getJSONObject(i);
+   if(function.equals(x.optString("function"))&&!x.optBoolean("revoked")
+     &&x.optLong("created_at",0)>=sinceMs)return true;}}catch(Exception ignored){}
+  return false;}
  static void beginPendingRemote(String phoneIp){pendingRemote.begin(phoneIp,System.currentTimeMillis());}
  static boolean pendingRemoteValidFor(String phoneIp){return pendingRemote.validFor(phoneIp,System.currentTimeMillis());}
  static boolean pendingRemoteActive(){return pendingRemote.active(System.currentTimeMillis());}
