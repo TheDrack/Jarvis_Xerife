@@ -1,6 +1,7 @@
 package com.thedrackjesus.jarvisremotehid;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.os.Bundle;
 import org.json.JSONObject;
@@ -26,27 +27,27 @@ public class DeviceAuthorizeActivity extends Activity{
   String ip=getSharedPreferences("wifi",MODE_PRIVATE).getString("ip","");
   String token=getSharedPreferences("wifi",MODE_PRIVATE).getString("token","");
   if(ip==null||ip.trim().isEmpty()||token==null||token.trim().isEmpty()){
-   new AlertDialog.Builder(this)
+   new AlertDialog.Builder(DeviceAuthorizeActivity.this)
     .setTitle("Pareamento por dispositivo")
     .setMessage("O Jarvis Remote ainda nao esta pareado com o projetor "
       +"neste celular. Pareie o Remote primeiro (QR na tela do "
       +"projetor); depois a funcao nova entra sem codigo.")
-    .setPositiveButton("Entendi",(d,w)->{setResult(RESULT_CANCELED);finish();})
-    .setOnCancelListener(d->{setResult(RESULT_CANCELED);finish();})
+    .setPositiveButton("Entendi",new DialogInterface.OnClickListener(){public void onClick(DialogInterface d,int w){setResult(RESULT_CANCELED);finish();}})
+    .setOnCancelListener(new DialogInterface.OnCancelListener(){public void onCancel(DialogInterface d){setResult(RESULT_CANCELED);finish();}})
     .show();
    return;}
-  new AlertDialog.Builder(this)
+  new AlertDialog.Builder(DeviceAuthorizeActivity.this)
    .setTitle("Autorizar neste celular?")
    .setMessage("O "+RemoteDevicePairing.functionLabel(function)
      +" vai usar o pareamento deste celular com o projetor, com "
      +"permissao propria e revogacao junto do dispositivo. "
      +"Nenhum codigo precisa ser digitado.")
-   .setPositiveButton("Autorizar",(d,w)->authorize(function,ip.trim(),token.trim()))
-   .setNegativeButton("Agora nao",(d,w)->{setResult(RESULT_CANCELED);finish();})
-   .setOnCancelListener(d->{setResult(RESULT_CANCELED);finish();})
+   .setPositiveButton("Autorizar",new DialogInterface.OnClickListener(){public void onClick(DialogInterface d,int w){authorize(function,ip.trim(),token.trim());}})
+   .setNegativeButton("Agora nao",new DialogInterface.OnClickListener(){public void onClick(DialogInterface d,int w){setResult(RESULT_CANCELED);finish();}})
+   .setOnCancelListener(new DialogInterface.OnCancelListener(){public void onCancel(DialogInterface d){setResult(RESULT_CANCELED);finish();}})
    .show();}
  private void authorize(final String function,final String ip,final String token){
-  new Thread(()->{
+  new Thread(new Runnable(){public void run(){
    String error=null;Intent result=new Intent();
    try{
     JSONObject payload=new JSONObject();
@@ -73,13 +74,13 @@ public class DeviceAuthorizeActivity extends Activity{
     error="Nao consegui falar com o projetor para autorizar.";
    }
    final String err=error;
-   runOnUiThread(()->{
+   runOnUiThread(new Runnable(){public void run(){
     if(err==null){setResult(RESULT_OK,result);finish();}
-    else new AlertDialog.Builder(this)
+    else new AlertDialog.Builder(DeviceAuthorizeActivity.this)
      .setTitle("Pareamento por dispositivo")
      .setMessage(err)
-     .setPositiveButton("Entendi",(d,w)->{setResult(RESULT_CANCELED);finish();})
-     .setOnCancelListener(d->{setResult(RESULT_CANCELED);finish();})
-     .show();});
-  }).start();}
+     .setPositiveButton("Entendi",new DialogInterface.OnClickListener(){public void onClick(DialogInterface d,int w){setResult(RESULT_CANCELED);finish();}})
+     .setOnCancelListener(new DialogInterface.OnCancelListener(){public void onCancel(DialogInterface d){setResult(RESULT_CANCELED);finish();}})
+     .show();}});
+  }}).start();}
 }
