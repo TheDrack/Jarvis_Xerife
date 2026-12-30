@@ -1,0 +1,341 @@
+package com.thedrack.jarvismobile
+
+import org.json.JSONObject
+
+/**
+ * Controle remoto multiplataforma DENTRO do Jarvis Mobile
+ * (decisão do Comandante, 30/12/2026; desenho em
+ * docs/REMOTE_NO_MOBILE.md).
+ *
+ * O Remote só era app à parte porque era tratado só como controle
+ * do projetor. Como ferramenta de controle do Jarvis, ele mora no
+ * Mobile: mesma identidade, mesmo pareamento por dispositivo e
+ * mesma wake word/DOT — falar e apertar botão são o mesmo app.
+ * O app Remote separado NÃO aposenta nesta fatia: só quando o
+ * módulo interno estiver 100% funcional (critérios objetivos em
+ * [RemoteRetirement] e no desenho), com prova física dele.
+ *
+ * Transporte dos botões discretos (D-pad/OK/voltar/home/volume):
+ * Wi-Fi LAN direto, um comando por requisição, sem manter conexão
+ * e sem depender de Bluetooth — o D-pad parado de 30/12/2026
+ * (Bluetooth HID preso sem fallback) não pode se repetir aqui por
+ * desenho: botão discreto nunca espera Bluetooth. Bluetooth, se
+ * entrar numa fatia seguinte, é acelerador do ponteiro/laser
+ * contínuo, com o Wi-Fi como fallback declarado. Sucesso só com
+ * a pós-condição do projetor (`ok=true` ecoando a tecla); qualquer
+ * outro desfecho declara o motivo exato.
+ *
+ * Protocolo reaproveitado, sem duplicar: `POST /cmd`
+ * `{"action":"remote_key","key":...}` do Launcher (escopo
+ * navigate, já coberto pelo pareamento por dispositivo do Mobile;
+ * nenhum pareamento novo, nenhum escopo novo nesta fatia).
+ */
+enum class RemoteKey(val label: String, val wire: String, val keyCode: Int) {
+    UP("↑", "up", 19),
+    DOWN("↓", "down", 20),
+    LEFT("←", "left", 21),
+    RIGHT("→", "right", 22),
+    OK("OK", "ok", 23),
+    BACK("Voltar", "back", 4),
+    HOME("Home", "home", 3),
+    VOL_UP("Volume +", "vol_up", 24),
+    VOL_DOWN("Volume −", "vol_down", 25),
+    PLAY_PAUSE("Play/Pause", "play_pause", 85);
+
+    companion object {
+        fun fromWire(wire: String): RemoteKey? =
+            entries.firstOrNull { it.wire == wire }
+    }
+}
+
+/** Transporte declarado na UI; nunca "conectando" com botão morto. */
+enum class RemoteTransport(val label: String) {
+    WIFI_LAN("Wi-Fi direto (LAN)"),
+    BLUETOOTH_HID("Bluetooth HID"),
+    NONE("sem transporte")
+}
+
+/**
+ * Rota por tipo de comando. Lógica pura, testável.
+ *
+ * Botão discreto: Wi-Fi primeiro e sempre que pareado — é comando
+ * direto com pós-condição, não depende de conexão Bluetooth viva.
+ * Só cai para Bluetooth se não houver pareamento Wi-Fi (reserva
+ * futura) e declara NONE sem nenhum dos dois, em vez de enfileirar
+ * botão que não vai andar.
+ *
+ * Ponteiro/laser contínuo (fatia seguinte): Bluetooth quando
+ * conectado, Wi-Fi como fallback quando ele cair.
+ */
+object RemoteTransportRouter {
+    fun routeForKey(bluetoothConnected: Boolean, wifiPaired: Boolean): RemoteTransport =
+        when {
+            wifiPaired -> RemoteTransport.WIFI_LAN
+            bluetoothConnected -> RemoteTransport.BLUETOOTH_HID
+            else -> RemoteTransport.NONE
+        }
+
+    fun routeForPointer(bluetoothConnected: Boolean, wifiPaired: Boolean): RemoteTransport =
+        when {
+            bluetoothConnected -> RemoteTransport.BLUETOOTH_HID
+            wifiPaired -> RemoteTransport.WIFI_LAN
+            else -> RemoteTransport.NONE
+        }
+
+    /** Linha honesta de transporte para a UI da fatia atual. */
+    fun declareKeyTransport(wifiPaired: Boolean): String =
+        if (wifiPaired) {
+            "Transporte: ${RemoteTransport.WIFI_LAN.label}, comando direto " +
+                "sem manter conexão. Botão não depende de Bluetooth."
+        } else {
+            "Transporte: ${RemoteTransport.NONE.label}. Pareie o projetor " +
+                "na aba Início para o controle interno funcionar."
+        }
+}
+
+object RemoteControlContract {
+    const val NOT_PAIRED_REASON =
+        "o controle interno ainda não está pareado com o projetor; " +
+            "o pareamento é no painel Projetor da aba Início, pelo " +
+            "celular (sem código) ou com o código da tela dele"
+
+    fun remoteKeyPayload(key: RemoteKey): String = JSONObject()
+        .put("action", "remote_key")
+        .put("key", key.wire)
+        .toString()
+
+    sealed interface Outcome {
+        /** Projetor injetou a tecla: pós-condição é ok=true + eco. */
+        data class Executed(val key: RemoteKey, val injectMs: Long?) : Outcome
+        /** Não executou, com motivo exato para a UI declarar. */
+        data class Failed(val reason: String) : Outcome
+    }
+
+    /** Julga a resposta do remote_key sem fingir sucesso. */
+    fun judgeKeyReply(httpCode: Int, body: String, expected: RemoteKey): Outcome {
+        if (httpCode == 401 || httpCode == 403) {
+            return Outcome.Failed(
+                "o projetor recusou o pareamento do Mobile; pareie de novo " +
+                    "no painel Projetor da aba Início"
+            )
+        }
+        val root = runCatching { JSONObject(body) }.getOrNull()
+            ?: return Outcome.Failed("o projetor respondeu de um jeito que não entendi")
+        val error = root.optString("error")
+        return when {
+            error.startsWith("scope_denied") -> Outcome.Failed(
+                "o pareamento do Mobile não tem permissão de navegação no projetor"
+            )
+            error == "rate_limited" -> Outcome.Failed(
+                "o projetor pediu para esperar um pouco entre comandos"
+            )
+            error == "unknown_key" -> Outcome.Failed(
+                "o Launcher do projetor não conhece a tecla ${expected.wire}"
+            )
+            error == "key_injection_failed" -> Outcome.Failed(
+                "o projetor recebeu a tecla, mas não conseguiu injetá-la " +
+                    "(helper de entrada dele caído)"
+            )
+            root.optBoolean("ok", false) &&
+                root.optString("key") == expected.wire -> Outcome.Executed(
+                key = expected,
+                injectMs = if (root.has("inject_ms")) root.optLong("inject_ms") else null
+            )
+            root.optBoolean("ok", false) -> Outcome.Failed(
+                "o projetor confirmou outra tecla (${root.optString("key")}); " +
+                    "não declaro sucesso da que foi apertada"
+            )
+            else -> Outcome.Failed(
+                if (error.isNotBlank()) "o projetor recusou a tecla: $error"
+                else "o projetor não confirmou a tecla"
+            )
+        }
+    }
+}
+
+/** Estado de uma ferramenta na grade estilo Launcher do Controle. */
+enum class JarvisToolState(val label: String) {
+    PRONTA("pronta"),
+    EM_FATIA("em fatia"),
+    RESERVA("reserva")
+}
+
+/**
+ * Ferramenta do Jarvis na grade da aba Controle: interface igual à
+ * do Launcher do projetor, só que com as ferramentas do Jarvis em
+ * vez dos apps do aparelho (decisão de 30/12/2026). [targetTab]
+ * null = módulo interno da própria aba Controle.
+ */
+data class JarvisTool(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val glyph: String,
+    val state: JarvisToolState,
+    val targetTab: Int?,
+    val featured: Boolean = false
+)
+
+object JarvisToolGrid {
+    // Abas do Mobile: 0 Início, 1 Conversa, 2 Controle, 3 Mundo, 4 Mais.
+    fun tools(): List<JarvisTool> = listOf(
+        JarvisTool(
+            id = "controle-remoto",
+            title = "Controle remoto",
+            subtitle = "D-pad, OK, voltar, home e volume no projetor, " +
+                "pelo Wi-Fi direto e no mesmo app da wake word",
+            glyph = "▣",
+            state = JarvisToolState.PRONTA,
+            targetTab = null,
+            featured = true
+        ),
+        JarvisTool(
+            id = "dot-voz",
+            title = "DOT · voz",
+            subtitle = "Hey Jarvis sem abrir tela; mesmo app, mesmo pareamento",
+            glyph = "◎",
+            state = JarvisToolState.PRONTA,
+            targetTab = 0
+        ),
+        JarvisTool(
+            id = "conversa",
+            title = "Conversa",
+            subtitle = "Falar e escrever com o Jarvis",
+            glyph = "◈",
+            state = JarvisToolState.PRONTA,
+            targetTab = 1
+        ),
+        JarvisTool(
+            id = "mundo",
+            title = "Mundo",
+            subtitle = "HUD do núcleo: briefing, clima e eventos",
+            glyph = "◉",
+            state = JarvisToolState.PRONTA,
+            targetTab = 3
+        ),
+        JarvisTool(
+            id = "projetor",
+            title = "Projetor",
+            subtitle = "Pareamento por dispositivo e prova do canal LAN",
+            glyph = "⌂",
+            state = JarvisToolState.PRONTA,
+            targetTab = 0
+        ),
+        JarvisTool(
+            id = "gamer",
+            title = "Modo Gamer",
+            subtitle = "Jogar sem travar, no mesmo aparelho",
+            glyph = "✦",
+            state = JarvisToolState.PRONTA,
+            targetTab = 0
+        ),
+        JarvisTool(
+            id = "atualizacao",
+            title = "Atualização",
+            subtitle = "Atualizar o Mobile de dentro, um toque",
+            glyph = "↻",
+            state = JarvisToolState.PRONTA,
+            targetTab = 0
+        ),
+        JarvisTool(
+            id = "touchpad-laser",
+            title = "Touchpad e Laser",
+            subtitle = "Setas no touchpad, clique na posição exibida e " +
+                "Laser escrito — fatia seguinte do controle interno",
+            glyph = "✥",
+            state = JarvisToolState.EM_FATIA,
+            targetTab = null
+        ),
+        JarvisTool(
+            id = "remote-separado",
+            title = "Remote separado",
+            subtitle = "App atual segue como reserva até o módulo " +
+                "interno estar 100% funcional e provado",
+            glyph = "▤",
+            state = JarvisToolState.RESERVA,
+            targetTab = null
+        )
+    )
+
+    fun featured(): JarvisTool = tools().first { it.featured }
+}
+
+/**
+ * Critérios objetivos de "100% funcional" para aposentar o app
+ * Remote separado (decisão de 30/12/2026: "Aposenta quando estiver
+ * 100% funcional interno no Mobile"). Implementado sem prova
+ * física NÃO conta como provado: só a prova do Comandante fecha
+ * critério que depende de toque/olho dele.
+ */
+object RemoteRetirement {
+    enum class CriterionState { PENDENTE, IMPLEMENTADO_SEM_PROVA, PROVADO }
+
+    data class Criterion(
+        val id: String,
+        val label: String,
+        val state: CriterionState
+    )
+
+    fun criteria(): List<Criterion> = listOf(
+        Criterion(
+            "dpad-ok-voltar-home-volume",
+            "Paridade D-pad/OK/voltar/home/volume (+ play/pause) " +
+                "dentro do Mobile, com pós-condição do projetor",
+            CriterionState.IMPLEMENTADO_SEM_PROVA
+        ),
+        Criterion(
+            "fallback-wifi",
+            "Botão discreto nunca depende de Bluetooth: Wi-Fi direto " +
+                "provado com Bluetooth desligado/caído",
+            CriterionState.IMPLEMENTADO_SEM_PROVA
+        ),
+        Criterion(
+            "wake-word-mesmo-app",
+            "Wake word/DOT e controle no mesmo app e mesmo " +
+                "pareamento por dispositivo, sem código novo",
+            CriterionState.IMPLEMENTADO_SEM_PROVA
+        ),
+        Criterion(
+            "touchpad",
+            "Touchpad com setas e clique na posição exibida do ponteiro",
+            CriterionState.PENDENTE
+        ),
+        Criterion(
+            "laser",
+            "Laser escrito (botão Laser, nunca ponto vermelho ambíguo)",
+            CriterionState.PENDENTE
+        ),
+        Criterion(
+            "cantos",
+            "Botões de canto: Power com confirmação, sleep/blank, " +
+                "anterior e seguinte",
+            CriterionState.PENDENTE
+        ),
+        Criterion(
+            "voz-controle",
+            "Voz do controle (comandos determinísticos e histórico) " +
+                "sem sair do Mobile",
+            CriterionState.PENDENTE
+        ),
+        Criterion(
+            "atualizacao-interna",
+            "Atualização interna de um toque cobrindo o módulo de " +
+                "controle (build novo chega sem caçar link)",
+            CriterionState.IMPLEMENTADO_SEM_PROVA
+        ),
+        Criterion(
+            "prova-fisica",
+            "Prova física do Comandante no aparelho e no projetor, " +
+                "incluindo vídeo da filha sem interrupção",
+            CriterionState.PENDENTE
+        )
+    )
+
+    /** Só PROVADO conta para aposentar; o resto é caminho, não chegada. */
+    fun provenCount(): Int =
+        criteria().count { it.state == CriterionState.PROVADO }
+
+    fun totalCount(): Int = criteria().size
+
+    fun canRetireSeparateApp(): Boolean = provenCount() == totalCount()
+}
