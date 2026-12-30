@@ -25,13 +25,28 @@ final class AgentAccess{
   JSONObject o=new JSONObject();o.put("ok",true);o.put("device_id",deviceId(c));o.put("pairing_code",code);o.put("expires_at",exp);o.put("scopes",new JSONArray(s));
   o.put("qr_payload","jarvis://pair?device="+deviceId(c)+"&code="+code);return o;}
  static synchronized JSONObject claim(Context c,String code,String name)throws Exception{
+  return claim(c,code,name,null,null,null);}
+ // Pareamento por dispositivo: claim com funcao recorta escopos
+ // pelo teto da funcao e pendura o cliente no dispositivo (novo ou
+ // existente). Sem funcao, comportamento antigo intacto (IA).
+ static synchronized JSONObject claim(Context c,String code,String name,
+   String function,String pairedDeviceId,String deviceName)throws Exception{
   JSONObject o=new JSONObject();long exp=p(c).getLong("pair_exp",0);
   if(code==null||System.currentTimeMillis()>exp||!sha(code.trim()).equals(p(c).getString("pair_hash",""))){o.put("ok",false);o.put("error","invalid_or_expired_pairing_code");return o;}
   String token="jv_"+random(24);String id="ai_"+random(6);Set<String> scopes=split(p(c).getString("pair_scopes",""));
+  String fn=DevicePairing.sanitizeFunction(function);
+  if(fn!=null)scopes=DevicePairing.scopesForFunction(fn,scopes);
   JSONArray clients=clients(c);JSONObject cl=new JSONObject();cl.put("id",id);cl.put("name",name==null||name.trim().isEmpty()?"AI client":name.trim().substring(0,Math.min(60,name.trim().length())));
-  cl.put("token_hash",sha(token));cl.put("scopes",new JSONArray(scopes));cl.put("created_at",System.currentTimeMillis());cl.put("revoked",false);clients.put(cl);
+  cl.put("token_hash",sha(token));cl.put("scopes",new JSONArray(scopes));cl.put("created_at",System.currentTimeMillis());cl.put("revoked",false);
+  String devId=null;
+  if(fn!=null){devId=ensureDevice(c,pairedDeviceId,deviceName);
+   if(devId==null){o.put("ok",false);o.put("error","device_revoked_or_unknown");return o;}
+   cl.put("device_id",devId);cl.put("function",fn);}
+  clients.put(cl);
+  if(devId!=null)linkFunction(c,devId,fn,id);
   p(c).edit().putString("clients",clients.toString()).remove("pair_hash").remove("pair_exp").remove("pair_scopes").commit();
-  o.put("ok",true);o.put("device_id",deviceId(c));o.put("client_id",id);o.put("token",token);o.put("scopes",new JSONArray(scopes));return o;}
+  o.put("ok",true);o.put("device_id",deviceId(c));o.put("client_id",id);o.put("token",token);o.put("scopes",new JSONArray(scopes));
+  if(devId!=null){o.put("paired_device_id",devId);o.put("function",fn);}return o;}
  static void beginPendingRemote(String phoneIp){pendingRemote.begin(phoneIp,System.currentTimeMillis());}
  static boolean pendingRemoteValidFor(String phoneIp){return pendingRemote.validFor(phoneIp,System.currentTimeMillis());}
  static boolean pendingRemoteActive(){return pendingRemote.active(System.currentTimeMillis());}
@@ -47,7 +62,10 @@ final class AgentAccess{
  static JSONArray clients(Context c)throws Exception{return new JSONArray(p(c).getString("clients","[]"));}
  static synchronized JSONObject list(Context c)throws Exception{JSONArray a=clients(c),out=new JSONArray();for(int i=0;i<a.length();i++){JSONObject x=a.getJSONObject(i),y=new JSONObject(x.toString());y.remove("token_hash");out.put(y);}JSONObject o=new JSONObject();o.put("ok",true);o.put("device_id",deviceId(c));o.put("clients",out);return o;}
  static synchronized boolean revoke(Context c,String id)throws Exception{JSONArray a=clients(c);boolean f=false;for(int i=0;i<a.length();i++){JSONObject x=a.getJSONObject(i);if(id.equals(x.optString("id"))){x.put("revoked",true);f=true;}}if(f)p(c).edit().putString("clients",a.toString()).commit();return f;}
- static synchronized JSONObject clientFor(Context c,String token){if(token==null)return null;try{String h=sha(token);JSONArray a=clients(c);for(int i=0;i<a.length();i++){JSONObject x=a.getJSONObject(i);if(!x.optBoolean("revoked")&&DigestApproval.digestEquals(h,x.optString("token_hash")))return x;}}catch(Exception ignored){}return null;}
+ static synchronized JSONObject clientFor(Context c,String token){if(token==null)return null;try{String h=sha(token);JSONArray a=clients(c);for(int i=0;i<a.length();i++){JSONObject x=a.getJSONObject(i);if(!x.optBoolean("revoked")&&DigestApproval.digestEquals(h,x.optString("token_hash"))){
+    String dev=x.optString("device_id",null);
+    if(dev!=null&&deviceRevoked(c,dev))return null;
+    return x;}}}catch(Exception ignored){}return null;}
  static synchronized String clientIdFor(Context c,String token){JSONObject x=clientFor(c,token);return x==null?null:x.optString("id",null);}
  static synchronized Set<String> scopesFor(Context c,String token){JSONObject x=clientFor(c,token);if(x==null)return null;Set<String>s=new HashSet<String>();JSONArray sc=x.optJSONArray("scopes");if(sc!=null)for(int j=0;j<sc.length();j++)s.add(sc.optString(j));return s;}
  static Set<String> sanitize(Collection<String> in){Set<String>allowed=new HashSet<String>(Arrays.asList("status","navigate","open","message","capture","power"));Set<String>s=new HashSet<String>();if(in!=null)for(String x:in)if(allowed.contains(x))s.add(x);return s.isEmpty()?new HashSet<String>(DEFAULT_SCOPES):s;}
@@ -65,7 +83,12 @@ final class AgentAccess{
   if(a.startsWith("open_")||a.equals("home"))return "open";if(a.equals("message")||a.equals("clear_message"))return "message";
   if(a.startsWith("capture_")||a.startsWith("ad_skip_"))return "capture";if(a.equals("standby")||a.equals("wake"))return "power";
   if(a.startsWith("bluetooth_")||a.startsWith("companion_")||a.startsWith("hud_"))return "remote";return "admin";}
- static String scopeForRoute(String method,String path){if(path.equals("/remote/version")||path.equals("/remote/apk"))return "remote";if(path.equals("/status")||path.equals("/apps"))return "status";if(path.startsWith("/capture")||path.equals("/stream.mjpg")||path.equals("/viewer"))return "capture";
+ static String scopeForRoute(String method,String path){
+  // Pareamento por dispositivo: enroll/register exigem escopo
+  // remote (ou dono); listar/revogar dispositivo e admin (dono).
+  if(path.equals("/pair/device/enroll")||path.equals("/pair/device/register"))return "remote";
+  if(path.equals("/pair/devices")||path.equals("/pair/device/revoke"))return "admin";
+  if(path.equals("/remote/version")||path.equals("/remote/apk"))return "remote";if(path.equals("/status")||path.equals("/apps"))return "status";if(path.startsWith("/capture")||path.equals("/stream.mjpg")||path.equals("/viewer"))return "capture";
   // Voz v4.75: presenca/fila/audio/done do Remote = message (o
   // escopo remote do celular implica message; IA pareada idem).
   if(path.startsWith("/voice/"))return "message";
@@ -75,6 +98,123 @@ final class AgentAccess{
   return scopes.contains("remote")&&("navigate".equals(need)||"open".equals(need)||"status".equals(need)||"message".equals(need));}
  private static String join(Set<String>s){StringBuilder b=new StringBuilder();for(String x:s){if(b.length()>0)b.append(',');b.append(x);}return b.toString();}
  private static Set<String> split(String s){Set<String>o=new HashSet<String>();if(s!=null)for(String x:s.split(","))if(!x.isEmpty())o.add(x);return o;}
+
+
+ // --- Pareamento por dispositivo (29/12/2026) -----------------
+ // Um dispositivo (o celular) pareia uma vez; funcoes (remote,
+ // dot, futuras) vivem sob ele, cada uma com cliente/escopo
+ // proprios. Revogar o dispositivo revoga todas as funcoes.
+ // Credencial por funcao porque apps Android nao compartilham
+ // cofre; a identidade e a revogacao sao do dispositivo, e
+ // funcao nova e autorizada por quem ja esta pareado nele, sem
+ // segundo codigo. Token bruto nunca e guardado, so hash.
+ static JSONArray devices(Context c)throws Exception{return new JSONArray(p(c).getString("devices","[]"));}
+ private static void saveDevices(Context c,JSONArray d){p(c).edit().putString("devices",d.toString()).commit();}
+ static synchronized boolean deviceRevoked(Context c,String devId){
+  try{JSONArray d=devices(c);for(int i=0;i<d.length();i++){JSONObject x=d.getJSONObject(i);
+   if(devId.equals(x.optString("id")))return x.optBoolean("revoked");}}catch(Exception ignored){}
+  return true;}
+ /** Dispositivo existente nao revogado, ou novo; null se pedido revogado/desconhecido. */
+ static synchronized String ensureDevice(Context c,String pairedDeviceId,String deviceName)throws Exception{
+  JSONArray d=devices(c);
+  if(pairedDeviceId!=null&&!pairedDeviceId.trim().isEmpty()){
+   for(int i=0;i<d.length();i++){JSONObject x=d.getJSONObject(i);
+    if(pairedDeviceId.trim().equals(x.optString("id")))
+     return x.optBoolean("revoked")?null:x.optString("id");}
+   return null;}
+  String id="dev_"+random(8);JSONObject dev=new JSONObject();
+  dev.put("id",id);dev.put("name",DevicePairing.sanitizeDeviceName(deviceName));
+  dev.put("created_at",System.currentTimeMillis());dev.put("revoked",false);
+  dev.put("functions",new JSONObject());d.put(dev);saveDevices(c,d);return id;}
+ private static void linkFunction(Context c,String devId,String function,String clientId)throws Exception{
+  JSONArray d=devices(c);
+  for(int i=0;i<d.length();i++){JSONObject x=d.getJSONObject(i);
+   if(devId.equals(x.optString("id"))){
+    JSONObject fns=x.optJSONObject("functions");if(fns==null)fns=new JSONObject();
+    JSONObject f=new JSONObject();f.put("client_id",clientId);
+    f.put("linked_at",System.currentTimeMillis());fns.put(function,f);
+    x.put("functions",fns);x.put("last_seen_at",System.currentTimeMillis());}}
+  saveDevices(c,d);}
+ /**
+  * Migracao sem quebrar: o Remote ja pareado (token do dono) vira
+  * a funcao remote do dispositivo. Nenhuma credencial muda; o
+  * registro so passa a existir. Idempotente por nome+funcao.
+  */
+ static synchronized JSONObject registerOwnerDevice(Context c,String deviceName,String function)throws Exception{
+  String fn=DevicePairing.sanitizeFunction(function);
+  if(fn==null)fn=DevicePairing.FUNCTION_REMOTE;
+  JSONArray d=devices(c);
+  for(int i=0;i<d.length();i++){JSONObject x=d.getJSONObject(i);
+   JSONObject fns=x.optJSONObject("functions");
+   if(!x.optBoolean("revoked")&&fns!=null&&fns.has(fn)
+     &&"owner".equals(fns.getJSONObject(fn).optString("client_id"))){
+    JSONObject o=new JSONObject();o.put("ok",true);o.put("device_id",deviceId(c));
+    o.put("paired_device_id",x.optString("id"));o.put("function",fn);
+    o.put("already_registered",true);return o;}}
+  String devId=ensureDevice(c,null,deviceName);
+  linkFunction(c,devId,fn,"owner");
+  JSONObject o=new JSONObject();o.put("ok",true);o.put("device_id",deviceId(c));
+  o.put("paired_device_id",devId);o.put("function",fn);return o;}
+ /**
+  * Funcao nova autorizada por quem ja esta pareado neste
+  * dispositivo (dono ou escopo remote), sem codigo de 6 digitos.
+  * Reenroll da mesma funcao revoga o cliente anterior dela.
+  */
+ static synchronized JSONObject enrollFunction(Context c,boolean owner,String authorizerToken,
+   String pairedDeviceId,String deviceName,String function,String clientName)throws Exception{
+  JSONObject o=new JSONObject();
+  String fn=DevicePairing.sanitizeFunction(function);
+  if(fn==null){o.put("ok",false);o.put("error","invalid_function");return o;}
+  Set<String> authScopes=owner?null:scopesFor(c,authorizerToken);
+  if(!DevicePairing.canAuthorizeFunction(owner,authScopes)){
+   o.put("ok",false);o.put("error","authorizer_cannot_enroll");return o;}
+  // Cliente autorizador precisa ser do mesmo dispositivo, salvo dono.
+  String devId=pairedDeviceId;
+  if(!owner){
+   JSONObject auth=clientFor(c,authorizerToken);
+   String authDev=auth==null?null:auth.optString("device_id",null);
+   if(authDev==null){o.put("ok",false);o.put("error","authorizer_not_device_paired");return o;}
+   if(devId!=null&&!devId.trim().isEmpty()&&!authDev.equals(devId.trim())){
+    o.put("ok",false);o.put("error","device_mismatch");return o;}
+   devId=authDev;}
+  if(devId==null||devId.trim().isEmpty()){
+   JSONObject reg=registerOwnerDevice(c,deviceName,DevicePairing.FUNCTION_REMOTE);
+   devId=reg.optString("paired_device_id");}
+  String ensured=ensureDevice(c,devId,deviceName);
+  if(ensured==null){o.put("ok",false);o.put("error","device_revoked_or_unknown");return o;}
+  Set<String> scopes=DevicePairing.scopesForFunction(fn,null);
+  String token="jv_"+random(24);String id="ai_"+random(6);
+  JSONArray clients=clients(c);
+  for(int i=0;i<clients.length();i++){JSONObject x=clients.getJSONObject(i);
+   if(ensured.equals(x.optString("device_id"))&&fn.equals(x.optString("function")))
+    x.put("revoked",true);}
+  JSONObject cl=new JSONObject();cl.put("id",id);
+  cl.put("name",clientName==null||clientName.trim().isEmpty()?"Jarvis "+fn
+    :clientName.trim().substring(0,Math.min(60,clientName.trim().length())));
+  cl.put("token_hash",sha(token));cl.put("scopes",new JSONArray(scopes));
+  cl.put("created_at",System.currentTimeMillis());cl.put("revoked",false);
+  cl.put("device_id",ensured);cl.put("function",fn);clients.put(cl);
+  p(c).edit().putString("clients",clients.toString()).commit();
+  linkFunction(c,ensured,fn,id);
+  o.put("ok",true);o.put("device_id",deviceId(c));o.put("paired_device_id",ensured);
+  o.put("client_id",id);o.put("token",token);o.put("function",fn);
+  o.put("scopes",new JSONArray(scopes));return o;}
+ static synchronized JSONObject listDevices(Context c)throws Exception{
+  JSONObject o=new JSONObject();o.put("ok",true);o.put("device_id",deviceId(c));
+  o.put("devices",devices(c));return o;}
+ /** Revogacao unica: dispositivo e todas as funcoes dele. */
+ static synchronized boolean revokeDevice(Context c,String devId)throws Exception{
+  if(devId==null)return false;
+  JSONArray d=devices(c);boolean found=false;
+  for(int i=0;i<d.length();i++){JSONObject x=d.getJSONObject(i);
+   if(devId.equals(x.optString("id"))){x.put("revoked",true);found=true;}}
+  if(!found)return false;
+  saveDevices(c,d);
+  JSONArray clients=clients(c);
+  for(int i=0;i<clients.length();i++){JSONObject x=clients.getJSONObject(i);
+   if(devId.equals(x.optString("device_id")))x.put("revoked",true);}
+  p(c).edit().putString("clients",clients.toString()).commit();
+  return true;}
 
  // --- Digest approvals for sensitive scopes (capture/power) -------
  // The owner issues an approval for one exact call (action +

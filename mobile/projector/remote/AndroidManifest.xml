@@ -76,6 +76,18 @@
                 <data android:scheme="jarvisremote" android:host="connect" />
             </intent-filter>
         </activity>
+        <!-- Pareamento por dispositivo: Mobile pede, dono confirma
+             com um toque, Remote ja pareado autoriza a funcao. -->
+        <activity
+            android:name=".DeviceAuthorizeActivity"
+            android:exported="true"
+            android:label="Autorizar neste celular"
+            android:theme="@android:style/Theme.Material.Dialog.NoActionBar">
+            <intent-filter>
+                <action android:name="com.thedrackjesus.jarvisremotehid.AUTHORIZE_DEVICE_FUNCTION" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
     <service
             android:name=".HidService"
             android:exported="false"
