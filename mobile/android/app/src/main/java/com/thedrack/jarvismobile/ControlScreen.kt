@@ -230,6 +230,11 @@ fun RemotePage(
         mutableStateOf<List<Pair<String, String>>>(emptyList())
     }
     var listening by remember { mutableStateOf(false) }
+    // Confirmacao explicita Power/voz sensivel: (rotulo, payload
+    // LAN ou "voice:<texto>"). Nada executa antes do toque.
+    var confirmAction by remember {
+        mutableStateOf<Pair<String, String>?>(null)
+    }
     val moveAcc = remember { floatArrayOf(0f, 0f) }
     var lastMoveMs by remember { mutableStateOf(0L) }
 
@@ -238,6 +243,22 @@ fun RemotePage(
         chip = "Enviando $label pelo Wi-Fi…"
         executor.execute {
             val outcome = client.sendAction(payload, timeoutMs)
+            Handler(Looper.getMainLooper()).post {
+                chip = when (outcome) {
+                    is RemoteControlContract.ActionOutcome.Executed ->
+                        "$label confirmado pelo projetor."
+                    is RemoteControlContract.ActionOutcome.Failed ->
+                        "$label não executou: ${outcome.reason}"
+                }
+            }
+        }
+    }
+
+    /** Power/Sleep pela credencial remote; chip declara motivo. */
+    fun actPower(label: String, payload: String) {
+        chip = "Enviando $label pelo Wi-Fi…"
+        executor.execute {
+            val outcome = client.sendPowerAction(payload)
             Handler(Looper.getMainLooper()).post {
                 chip = when (outcome) {
                     is RemoteControlContract.ActionOutcome.Executed ->
@@ -343,9 +364,16 @@ fun RemotePage(
         chip = "Ouvindo… fala o comando (ex.: coloca desenho, pausa, próximo)."
         VoiceInput(context).listen(
             onPartialText = { chip = "Ouvindo: $it" },
-            onFinalText = { heard ->
+            onFinalText = finalText@{ heard ->
                 listening = false
                 val intent = DotParser.parse(heard)
+                if (intent is DotIntent.Sensitive &&
+                    intent.scope == "power"
+                ) {
+                    confirmAction = heard to "voice:${intent.text}"
+                    chip = RemoteControlContract.POWER_WARNING
+                    return@finalText
+                }
                 val text = when (intent) {
                     is DotIntent.Projector -> intent.text
                     is DotIntent.Media -> intent.text
@@ -357,7 +385,11 @@ fun RemotePage(
                 } else {
                     chip = "Comando: \"$text\" — enviando ao projetor…"
                     executor.execute {
-                        val outcome = client.voiceCommand(text)
+                        val outcome = if (DotParser.isWakePhrase(text)) {
+                            client.powerVoiceCommand(text)
+                        } else {
+                            client.voiceCommand(text)
+                        }
                         Handler(Looper.getMainLooper()).post {
                             chip = when (outcome) {
                                 is DotProjectorContract.Outcome.Executed ->
@@ -464,16 +496,21 @@ fun RemotePage(
                     Row(Modifier.fillMaxWidth()) {
                         Box(Modifier.weight(1f)) {
                             CornerButton("Power") {
-                                chip = "Power entra na fatia dos cantos, com " +
-                                    "confirmação e decisão de escopo; até lá, " +
-                                    "o Remote separado cobre."
+                                confirmAction = "Power" to
+                                    RemoteControlContract.powerOffPayload()
+                                chip = RemoteControlContract.POWER_WARNING
                             }
                         }
                         Box(Modifier.weight(1f)) {
                             KeyButton(RemoteKey.UP, busyKey, ::press)
                         }
                         Box(Modifier.weight(1f)) {
-                            CornerButton("Sleep") { chip = "Sleep (blank reversível) aguarda a mesma decisão de escopo do Power; até lá, o Remote separado cobre." }
+                            CornerButton("Sleep") {
+                                actPower(
+                                    "Sleep",
+                                    RemoteControlContract.screenTogglePayload()
+                                )
+                            }
                         }
                     }
                     Row(Modifier.fillMaxWidth()) {
@@ -700,6 +737,54 @@ fun RemotePage(
                                 RemoteControlContract.remoteTapPayload(2))
                         }
                     )
+                }
+            }
+
+            // Confirmacao Power/voz sensivel, no desenho do Remote.
+            confirmAction?.let { (label, payload) ->
+                Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Text(
+                        "Confirmar: $label. " +
+                            RemoteControlContract.POWER_WARNING,
+                        color = Color(255, 210, 140),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Box(Modifier.weight(1f)) {
+                            RemoteButton(label = "Confirmar", onClick = {
+                                confirmAction = null
+                                if (payload.startsWith("voice:")) {
+                                    val text = payload.removePrefix("voice:")
+                                    chip = "Comando confirmado: \"$text\"…"
+                                    executor.execute {
+                                        val outcome =
+                                            client.powerVoiceCommand(text)
+                                        Handler(Looper.getMainLooper()).post {
+                                            chip = when (outcome) {
+                                                is DotProjectorContract.Outcome.Executed ->
+                                                    outcome.replyText.ifBlank {
+                                                        "Feito no projetor."
+                                                    }
+                                                DotProjectorContract.Outcome.NotRecognized ->
+                                                    "O projetor não reconheceu; nada executado."
+                                                is DotProjectorContract.Outcome.Failed ->
+                                                    "Não executou: ${outcome.reason}"
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    actPower(label, payload)
+                                }
+                            })
+                        }
+                        Box(Modifier.weight(1f)) {
+                            RemoteButton(label = "Cancelar", onClick = {
+                                confirmAction = null
+                                chip = "Cancelado; nada foi enviado."
+                            })
+                        }
+                    }
                 }
             }
 

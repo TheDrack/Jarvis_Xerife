@@ -207,7 +207,7 @@ class RemoteControlTest {
             byId.getValue("voz-controle").state
         )
         assertEquals(
-            RemoteRetirement.CriterionState.PENDENTE,
+            RemoteRetirement.CriterionState.IMPLEMENTADO_SEM_PROVA,
             byId.getValue("cantos").state
         )
         assertEquals(
@@ -218,6 +218,33 @@ class RemoteControlTest {
             RemoteRetirement.criteria().size,
             RemoteRetirement.criteria().map { it.id }.distinct().size
         )
+    }
+
+    @Test
+    fun powerPayloadsAreConfirmedAndScopeDeniedIsExact() {
+        val power = org.json.JSONObject(
+            RemoteControlContract.powerOffPayload()
+        )
+        assertEquals("power_off", power.getString("action"))
+        assertEquals(true, power.getBoolean("confirm"))
+        assertEquals(
+            "screen_toggle",
+            org.json.JSONObject(
+                RemoteControlContract.screenTogglePayload()
+            ).getString("action")
+        )
+        val denied = RemoteControlContract.judgeActionReply(
+            403, """{"ok":false,"error":"scope_denied:power"}"""
+        ) as RemoteControlContract.ActionOutcome.Failed
+        assertEquals(true, denied.reason.contains("Power/Sleep"))
+        val recent = RemoteControlContract.judgeActionReply(
+            409, """{"ok":false,"error":"power_off_recently_sent"}"""
+        ) as RemoteControlContract.ActionOutcome.Failed
+        assertEquals(true, recent.reason.contains("não repito"))
+        val claim = org.json.JSONObject(
+            DotProjectorContract.pairClaimPayload("123456", "remote")
+        )
+        assertEquals("remote", claim.getString("function"))
     }
 
     @Test

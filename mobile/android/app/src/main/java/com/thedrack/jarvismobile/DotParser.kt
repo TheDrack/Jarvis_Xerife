@@ -54,8 +54,17 @@ object DotParser {
         "transmitir tela", "transmite a tela", "espelhar tela",
         "quem esta assistindo", "troca pro perfil kids",
         "troca para o perfil kids", "coloca no perfil kids",
-        "coloca no meu perfil", "troca pro meu perfil"
+        "coloca no meu perfil", "troca pro meu perfil",
+        "liga o projetor", "liga a tela", "acorda o projetor",
+        "acorda", "volta a tela"
     )
+
+    /** Acordar do blank: escopo power, sem confirmação. */
+    fun isWakePhrase(text: String): Boolean =
+        fold(text).trim() in setOf(
+            "liga o projetor", "liga a tela", "acorda o projetor",
+            "acorda", "volta a tela"
+        )
     private val projectorPrefixes = listOf(
         "abre ", "abrir ", "abra ", "lanca ", "inicia ",
         "entra no ", "entra na ", "vai pro ", "vai para o ",

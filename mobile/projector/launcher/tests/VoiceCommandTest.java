@@ -167,6 +167,18 @@ public final class VoiceCommandTest {
         kind(VoiceCommand.Kind.PREV, "anterior");
         kind(VoiceCommand.Kind.NONE, "por favor");
 
+        // Power/Sleep: frase distinta, blank reversivel, mudo intacto.
+        kind(VoiceCommand.Kind.POWER_OFF, "desliga no power");
+        kind(VoiceCommand.Kind.POWER_OFF, "desliga pelo power");
+        kind(VoiceCommand.Kind.POWER_OFF, "desliga o projetor no power");
+        kind(VoiceCommand.Kind.POWER_OFF, "aperta o power");
+        kind(VoiceCommand.Kind.SCREEN_BLANK, "desliga");
+        kind(VoiceCommand.Kind.SCREEN_BLANK, "desliga o projetor");
+        kind(VoiceCommand.Kind.SCREEN_BLANK, "apaga a tela");
+        kind(VoiceCommand.Kind.SCREEN_WAKE, "liga o projetor");
+        kind(VoiceCommand.Kind.SCREEN_WAKE, "liga a tela");
+        kind(VoiceCommand.Kind.VOLUME_MUTE, "desliga o som");
+
         System.out.println("VoiceCommandTest OK (" + checks + " checks)");
     }
 }

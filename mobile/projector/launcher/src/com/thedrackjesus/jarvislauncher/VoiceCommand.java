@@ -39,7 +39,9 @@ final class VoiceCommand {
         NEXT("next"), PREV("prev"),
         OPEN_APP("open_app"), PLAY_MEDIA("play_media"),
         MUSICAS_BOAS("musicas_boas"),
-        STOP_SPEAKING("stop_speaking");
+        STOP_SPEAKING("stop_speaking"),
+        SCREEN_BLANK("screen_blank"), SCREEN_WAKE("screen_wake"),
+        POWER_OFF("power_off");
 
         final String wire;
 
@@ -123,6 +125,31 @@ final class VoiceCommand {
                                 "abrir ", "coloca ", "poe ", "bota ",
                                 "quero ouvir ", "quero ")) {
             return new Parsed(Kind.MUSICAS_BOAS, "", 1, n);
+        }
+
+        // Power/Sleep (Comandante, 30/12/2026): "desliga" simples e
+        // blank reversivel; Power verdadeiro so com frase distinta
+        // ("desliga no power"), confirmada por quem chamou. "Desliga
+        // o som" e mudo, nunca power. Escopo power no LanServer:
+        // DOT sem power recebe scope_denied declarado.
+        if (oneOf(n, "desliga o som", "desligar o som")) {
+            return new Parsed(Kind.VOLUME_MUTE, "", 1, n);
+        }
+        if (oneOf(n, "desliga no power", "desligar no power",
+                "desliga pelo power", "desligar pelo power",
+                "desliga o projetor no power",
+                "desligar o projetor no power",
+                "aperta o power", "apertar o power")) {
+            return new Parsed(Kind.POWER_OFF, "", 1, n);
+        }
+        if (oneOf(n, "desliga", "desligar", "desliga o projetor",
+                "desligar o projetor", "apaga a tela",
+                "apagar a tela", "desliga a tela")) {
+            return new Parsed(Kind.SCREEN_BLANK, "", 1, n);
+        }
+        if (oneOf(n, "liga o projetor", "ligar o projetor",
+                "liga a tela", "acorda o projetor", "acorda")) {
+            return new Parsed(Kind.SCREEN_WAKE, "", 1, n);
         }
 
         // Parar de falar antes de pause: "para de falar" nao pausa video.
