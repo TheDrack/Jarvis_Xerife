@@ -738,23 +738,6 @@ final class LanServer {
                     probe = new JSONObject(body.isEmpty() ? "{}" : body);
                     need = AgentAccess.scopeForAction(probe.optString("action", ""));
                 }
-                // Voz nao fura o digest: power por voz so dono ou a
-            // funcao remote do celular (confirmada na tela/voz dele);
-            // IA pareada com power usa a acao direta com digest.
-            if ("power".equals(need)
-                    && !DevicePairing.powerDigestExempt(
-                            AgentAccess.functionFor(appContext, presented),
-                            parsed.kind.wire)) {
-                o.put("ok", false);
-                o.put("executed", false);
-                o.put("error", "digest_approval_required:power");
-                o.put("reply_text", "");
-                putAgentState(o);
-                State.log(appContext, "voice_command digest_required"
-                        + " kind=" + parsed.kind.wire
-                        + " source=" + source);
-                return o;
-            }
             if (!AgentAccess.allowed(scopes, need)) { respond(socket, 403, error("scope_denied:" + need)); return keep; }
                 // Sensitive scope (capture/power) from a paired AI:
                 // the call must carry a single-use approval bound to
@@ -2620,6 +2603,23 @@ final class LanServer {
                 putAgentState(o);
                 State.log(appContext, "voice_command scope_denied:"
                         + need + " kind=" + parsed.kind.wire
+                        + " source=" + source);
+                return o;
+            }
+            // Voz nao fura o digest: power por voz so dono ou a
+            // funcao remote do celular (confirmada na tela/voz dele);
+            // IA pareada com power usa a acao direta com digest.
+            if ("power".equals(need)
+                    && !DevicePairing.powerDigestExempt(
+                            AgentAccess.functionFor(appContext, presented),
+                            parsed.kind.wire)) {
+                o.put("ok", false);
+                o.put("executed", false);
+                o.put("error", "digest_approval_required:power");
+                o.put("reply_text", "");
+                putAgentState(o);
+                State.log(appContext, "voice_command digest_required"
+                        + " kind=" + parsed.kind.wire
                         + " source=" + source);
                 return o;
             }
