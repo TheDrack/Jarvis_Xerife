@@ -1,6 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <uses-sdk tools:overrideLibrary="hev.socks5.tunnel" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Atualização interna de um toque (igual ao Remote): baixar o APK
+         da release oficial e abrir o instalador do Android, que pede a
+         confirmação final e a autorização por app. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Usage Access remains a user-granted special app-op; this declaration does not grant it. -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
