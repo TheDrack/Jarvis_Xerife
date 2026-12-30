@@ -1,5 +1,7 @@
 # Jarvis Mobile — shell com design do Strategic HUD (29/12/2026)
 
+> **Superação parcial (30/12/2026):** o controle remoto deixou de ser app fechado à parte por decisão do Comandante — vira módulo dentro do Jarvis Mobile, e o Remote separado só aposenta com o módulo interno 100% funcional e provado. Ver `docs/REMOTE_NO_MOBILE.md`. O restante deste desenho segue valendo.
+
 Desenho aprovado pelo Comandante: aproveitar interface e funcionalidades
 do Strategic HUD no Mobile oficial, quanto mais sem bagunçar, melhor.
 Remote segue fechado no projetor, sem fundir.
