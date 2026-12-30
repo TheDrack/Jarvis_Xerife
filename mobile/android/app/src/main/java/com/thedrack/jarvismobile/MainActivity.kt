@@ -1,9 +1,11 @@
 package com.thedrack.jarvismobile
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Build
@@ -67,6 +69,14 @@ class MainActivity : ComponentActivity() {
     private lateinit var vpnConsentLauncher: ActivityResultLauncher<Intent>
     private var pendingVpnConsentResult: ((String) -> Unit)? = null
 
+    // Atualização interna de um toque (igual ao Remote): estado
+    // declarado na aba Início, sem caçar link de release.
+    private val mobileUpdateStatus = mutableStateOf("Verificando atualização…")
+    private val mobileUpdateBusy = mutableStateOf(false)
+    private val mobileUpdateButton = mutableStateOf("Atualizar Mobile")
+    private var mobileUpdateOffer: MobileUpdateOffer? = null
+    private var mobileInstallReceiver: BroadcastReceiver? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         vault = TokenVault(this)
@@ -124,18 +134,165 @@ class MainActivity : ComponentActivity() {
                         onSpeak = { speak("Jarvis Mobile ativo. Canal de voz local funcionando.") },
                         onSendChat = ::sendChat,
                         onFetchStatus = ::fetchStatus,
-                        onSpeakReply = ::speak
+                        onSpeakReply = ::speak,
+                        mobileUpdateStatus = mobileUpdateStatus.value,
+                        mobileUpdateBusy = mobileUpdateBusy.value,
+                        mobileUpdateButton = mobileUpdateButton.value,
+                        mobileCurrentBuild = MobileUpdater.currentBuild(this),
+                        mobileCurrentVersion = MobileUpdater.currentVersionName(this),
+                        onMobileUpdate = ::onMobileUpdateClicked
                     )
                 }
             }
         }
         handleVpnResumeIntent(intent)
+        mobileInstallReceiver = MobileUpdater.registerInstallReceiver(this) {
+                status, message, confirmIntent ->
+            onMobileInstallResult(status, message, confirmIntent)
+        }
+        checkMobileUpdate(manual = false)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleVpnResumeIntent(intent)
+    }
+
+    /**
+     * Um toque: se já há build novo conhecido, baixa/confere/instala;
+     * senão verifica a release mais recente e declara o estado.
+     */
+    private fun onMobileUpdateClicked() {
+        val offer = mobileUpdateOffer
+        if (offer != null &&
+            MobileUpdateLogic.isNewer(offer, MobileUpdater.currentBuild(this))
+        ) {
+            startMobileUpdate(offer)
+        } else {
+            checkMobileUpdate(manual = true)
+        }
+    }
+
+    private fun checkMobileUpdate(manual: Boolean) {
+        if (mobileUpdateBusy.value) return
+        mobileUpdateBusy.value = true
+        if (manual) mobileUpdateStatus.value = "Verificando atualização…"
+        Thread {
+            try {
+                val offer = MobileUpdater.fetchLatestOffer()
+                runOnUiThread {
+                    mobileUpdateOffer = offer
+                    val current = MobileUpdater.currentBuild(this)
+                    mobileUpdateButton.value =
+                        MobileUpdateLogic.buttonLabel(offer, current)
+                    mobileUpdateStatus.value =
+                        MobileUpdateLogic.statusLabel(offer, current)
+                }
+            } catch (t: Throwable) {
+                runOnUiThread {
+                    mobileUpdateStatus.value =
+                        "Não consegui verificar a atualização: " +
+                            (t.message ?: t.javaClass.simpleName) +
+                            ". Toque em Atualizar Mobile para tentar de novo."
+                }
+            } finally {
+                runOnUiThread { mobileUpdateBusy.value = false }
+            }
+        }.start()
+    }
+
+    private fun startMobileUpdate(offer: MobileUpdateOffer) {
+        if (mobileUpdateBusy.value) return
+        if (!MobileUpdater.canInstall(this)) {
+            mobileUpdateStatus.value =
+                "Autorize instalar pelo Jarvis Mobile na tela do Android " +
+                    "e toque em Atualizar Mobile de novo."
+            if (!MobileUpdater.openInstallPermissionSettings(this)) {
+                mobileUpdateStatus.value =
+                    "Abra Configurações > Apps > Jarvis Mobile > " +
+                        "Instalar apps desconhecidos, autorize e toque " +
+                        "em Atualizar Mobile de novo."
+            }
+            return
+        }
+        mobileUpdateBusy.value = true
+        mobileUpdateStatus.value = "Baixando build ${offer.build}… 0%"
+        Thread {
+            try {
+                val apk = MobileUpdater.downloadApk(this, offer) { percent ->
+                    runOnUiThread {
+                        mobileUpdateStatus.value =
+                            "Baixando build ${offer.build}… $percent%"
+                    }
+                }
+                val sha = if (offer.sha256 != null) {
+                    MobileUpdater.sha256Hex(apk)
+                } else {
+                    null
+                }
+                val mismatch = MobileUpdateLogic.verifyDownload(
+                    offer, apk.length(), sha
+                ) ?: MobileUpdater.verifyApkIdentity(this, apk, offer)
+                if (mismatch != null) {
+                    apk.delete()
+                    runOnUiThread {
+                        mobileUpdateStatus.value =
+                            "Download não conferiu: $mismatch. " +
+                                "Nada foi instalado; toque em Atualizar " +
+                                "Mobile para tentar de novo."
+                    }
+                    return@Thread
+                }
+                runOnUiThread {
+                    mobileUpdateStatus.value =
+                        "Build ${offer.build} baixado e conferido " +
+                            "(tamanho" +
+                            (if (offer.sha256 != null) " e SHA-256" else "") +
+                            "). Abrindo o instalador do Android…"
+                }
+                MobileUpdater.installApk(this, apk)
+            } catch (t: Throwable) {
+                runOnUiThread {
+                    mobileUpdateStatus.value =
+                        "Falha ao atualizar: " +
+                            (t.message ?: t.javaClass.simpleName) +
+                            ". Toque em Atualizar Mobile para tentar de novo."
+                }
+            } finally {
+                runOnUiThread { mobileUpdateBusy.value = false }
+            }
+        }.start()
+    }
+
+    private fun onMobileInstallResult(
+        status: Int,
+        message: String?,
+        confirmIntent: Intent?
+    ) {
+        when (status) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                if (confirmIntent != null) {
+                    confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(confirmIntent)
+                } else {
+                    mobileUpdateStatus.value =
+                        "O instalador pediu confirmação, mas não trouxe a " +
+                            "tela de confirmação. Toque em Atualizar " +
+                            "Mobile para tentar de novo."
+                }
+            }
+            PackageInstaller.STATUS_SUCCESS -> {
+                mobileUpdateStatus.value = "Mobile atualizado."
+                Toast.makeText(this, "Mobile atualizado", Toast.LENGTH_LONG).show()
+            }
+            else -> {
+                mobileUpdateStatus.value =
+                    "Instalador recusou" +
+                        (if (message.isNullOrBlank()) " (status $status)" else ": $message") +
+                        ". Toque em Atualizar Mobile para tentar de novo."
+            }
+        }
     }
 
     private fun handleVpnResumeIntent(intent: Intent?) {
@@ -447,6 +604,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        MobileUpdater.unregisterInstallReceiver(this, mobileInstallReceiver)
+        mobileInstallReceiver = null
         speech?.stop()
         speech?.shutdown()
         voice.release()
@@ -478,7 +637,13 @@ private fun JarvisMobileScreen(
     onSpeak: () -> Unit,
     onSendChat: (String, (ChatReply) -> Unit) -> Unit,
     onFetchStatus: ((JarvisStatus?) -> Unit) -> Unit,
-    onSpeakReply: (String) -> Unit
+    onSpeakReply: (String) -> Unit,
+    mobileUpdateStatus: String,
+    mobileUpdateBusy: Boolean,
+    mobileUpdateButton: String,
+    mobileCurrentBuild: Int,
+    mobileCurrentVersion: String,
+    onMobileUpdate: () -> Unit
 ) {
     var baseUrl by remember { mutableStateOf(initialBaseUrl) }
     var username by remember { mutableStateOf("") }
@@ -737,6 +902,23 @@ private fun JarvisMobileScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                HudPanel("Atualização do Mobile", tag = "UPDATE") {
+                    Text(
+                        "Instalado: build $mobileCurrentBuild " +
+                            "(versão $mobileCurrentVersion).",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        mobileUpdateStatus,
+                        modifier = Modifier.padding(top = 4.dp),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Button(
+                        onClick = onMobileUpdate,
+                        enabled = !mobileUpdateBusy,
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                    ) { Text(mobileUpdateButton) }
+                }
                 HudPanel("DOT · falar sem abrir tela", tag = "VOZ") {
                     Text(
                         when {
