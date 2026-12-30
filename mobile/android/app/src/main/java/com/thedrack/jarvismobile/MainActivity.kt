@@ -1020,8 +1020,10 @@ private fun JarvisMobileScreen(
                 }
                 HudPanel("Projetor · HY320", tag = "CASA") {
                     Text(
-                        "Controle continua no Jarvis Remote, fechado no projetor. " +
-                            "Aqui é status e atalho, sem fundir os apps.",
+                        "Controle remoto agora mora dentro do Mobile, na aba " +
+                            "Controle, no mesmo app da wake word. O Remote " +
+                            "separado segue como reserva até o módulo interno " +
+                            "estar 100% funcional e provado.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
@@ -1088,6 +1090,10 @@ private fun JarvisMobileScreen(
                         ) { Text("Testar canal") }
                     }
                     Button(
+                        onClick = { tab = 2 },
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) { Text("Abrir controle interno") }
+                    Button(
                         onClick = {
                             val intent = context.packageManager
                                 .getLaunchIntentForPackage("com.thedrackjesus.jarvisremotehid")
@@ -1095,7 +1101,7 @@ private fun JarvisMobileScreen(
                             else message = "Jarvis Remote não encontrado neste aparelho."
                         },
                         modifier = Modifier.padding(top = 8.dp)
-                    ) { Text("Abrir Jarvis Remote") }
+                    ) { Text("Abrir Jarvis Remote (reserva)") }
                 }
                 HudPanel("Agentes e presença", tag = "CORE") {
                     Text(statusLine, style = MaterialTheme.typography.bodySmall)
@@ -1113,33 +1119,16 @@ private fun JarvisMobileScreen(
                 Spacer(modifier = Modifier.padding(bottom = 16.dp))
             }
         } else if (tab == 2) {
-            Column(
-                modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                HudPanel("Controle · projetor", tag = "HY320") {
-                    Text(
-                        "D-pad, touchpad, laser e voz moram no Jarvis Remote. " +
-                            "O Mobile é identidade, presença e DOT.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Button(
-                        onClick = {
-                            val intent = context.packageManager
-                                .getLaunchIntentForPackage("com.thedrackjesus.jarvisremotehid")
-                            if (intent != null) context.startActivity(intent)
-                            else message = "Jarvis Remote não encontrado neste aparelho."
-                        },
-                        modifier = Modifier.padding(top = 8.dp)
-                    ) { Text("Abrir Jarvis Remote") }
-                    Button(
-                        onClick = onSpeak,
-                        enabled = speechReady,
-                        modifier = Modifier.padding(top = 8.dp)
-                    ) { Text("Testar voz neste aparelho") }
-                }
-                Text(message, style = MaterialTheme.typography.bodySmall)
+            // Controle multiplataforma dentro do Mobile (30/12/2026):
+            // grade de ferramentas estilo Launcher + modulo de
+            // controle interno; Remote separado so como reserva.
+            Column(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                ControlTab(
+                    projectorStatus = dotPairStatus,
+                    speechReady = speechReady,
+                    onOpenTab = { tab = it },
+                    onSpeak = onSpeak
+                )
             }
         } else if (tab == 3) {
             Column(modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp)) {
