@@ -5112,8 +5112,12 @@ public class MainActivity extends Activity implements SensorEventListener {
                     // put the usage summary first where it survives.
                     String hist = HidMouseBridge.usageSnapshot() + "\n"
                             + HidMouseBridge.history();
-                    payload.put("history", hist.length() > 8000
-                            ? hist.substring(hist.length() - 8000) : hist);
+                    // 5000: com status/stats/usage e o escape JSON,
+                    // o corpo inteiro fica abaixo dos 8 KiB dos
+                    // Launchers antigos (413 body_too_large em
+                    // 30/12/2026 com o teto anterior de 8000).
+                    payload.put("history", hist.length() > 5000
+                            ? hist.substring(hist.length() - 5000) : hist);
                     payload.put("phone_bond", phoneBondState());
                     WifiChannel.Result r = WifiChannel.cmd(ip, token, payload);
                     if (r.ok()) {
