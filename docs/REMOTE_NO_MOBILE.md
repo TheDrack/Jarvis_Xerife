@@ -16,10 +16,51 @@ sem power/capture no DOT, voz em um aparelho por vez, comando direto sem
 manter conexão, sucesso só com pós-condição, prova física dele antes de
 declarar pronto.
 
+## Padrão de launcher multiplataforma (princípio permanente)
+
+Definido pelo Comandante em 30/12/2026: **independente da
+plataforma, o Jarvis tem um launcher de tela inicial com um botão
+para cada ferramenta.** Desktop, projetor, celular e tablet têm
+design próprio conforme o tamanho da tela, mas o padrão é o
+mesmo: tela inicial launcher com botão por ferramenta. A Home do
+Mobile é a primeira aplicação do padrão fora do projetor; as
+outras plataformas convergem para ele sem redesenhar o padrão.
+
+Aplicação no Mobile (esta fatia):
+
+- **Home = launcher:** todas as ferramentas à mostra em grade,
+  inclusive o botão do controle remoto e a ferramenta exclusiva
+  de conversa com o assistente (Conversa), DOT/voz, Modo Gamer,
+  Mundo, Touchpad/Laser (em fatia) e Remote separado (reserva).
+  O painel de atualização continua visível no topo da Home.
+- **Barra de baixo = configurações:** botões de configuração por
+  área, cada um mudando para uma tela de configuração específica
+  — controle remoto (pareamento/projetor), conexão
+  (agentes/presença), voz (DOT e registro/supervisão) e sessão
+  (login, presença, âncora e avançado) — além do botão que volta
+  ao launcher.
+- **Página do controle remoto específica, sem redesenho:** mesmo
+  padrão de botões, mesma posição e mesmo tamanho do app Jarvis
+  Remote atual que o Comandante aprovou — cabeçalho
+  conectar/status/⋮ (56dp, pesos 1.15/1.55/0.55), D-pad peso 3
+  com cantos Power/Sleep/Anterior/Seguinte nos espaços vagos,
+  volume/play peso 1, Home/Laser/Voltar, barra
+  Teclado/Voz/Atalhos, touchpad quadrado com setas de 46dp nos
+  oito pontos e barra de scroll de 52dp, cliques de 54dp, botão
+  de 52dp com margens de 4dp, raio 16 e as cores do Remote.
+  Touchpad, laser, cantos, teclado e atalhos aparecem na posição
+  deles e declaram "em fatia" ao toque até a fatia de cada um;
+  D-pad/OK/voltar/home/volume/play já executam por Wi-Fi direto
+  com pós-condição. O lado do touchpad segue a fórmula adaptativa
+  do Remote (quadrado que cabe sem rolar), com o orçamento de
+  altura da página do Mobile.
+
 ## O que muda e o que não muda
 
-- **Muda:** a aba Controle do Mobile vira a grade de ferramentas do Jarvis
-  (estilo Launcher) com o módulo de controle remoto interno em destaque.
+- **Muda:** a Home do Mobile vira o launcher de ferramentas do Jarvis
+  (padrão multiplataforma acima), a barra de baixo vira configurações
+  por área e o controle remoto ganha página específica com o design
+  exato do Remote atual.
   Wake word/DOT, conversa, mundo, gamer, atualização e controle são o mesmo
   app, a mesma identidade e o mesmo pareamento por dispositivo.
 - **Não muda nesta etapa:** o app Remote separado continua instalado e
@@ -31,8 +72,8 @@ declarar pronto.
 ```text
 Jarvis Mobile (um app, uma identidade, pareamento por dispositivo)
 ├─ DOT / wake word (openWakeWord) ── voice_command ──┐
-├─ Controle · grade de ferramentas (estilo Launcher) │
-│  └─ Controle remoto interno ────── remote_key ─────┤ POST /cmd LAN 18765
+├─ Home · launcher de ferramentas (grade estilo Launcher) │
+│  └─ Página do controle (design do Remote) ─ remote_key ┤ POST /cmd LAN 18765
 ├─ Conversa / Mundo / Gamer / Atualização            │ escopo navigate
 └─ Remote separado (reserva, até 100%) ──────────────┘
                                         HY320 Launcher (helper de entrada)
@@ -75,12 +116,13 @@ regra invertida para botão discreto:
 
 ## Grade de ferramentas (interface igual à do Launcher)
 
-A aba Controle mostra as ferramentas do Jarvis em grade, como o Launcher do
-projetor mostra apps: controle remoto em destaque (largura inteira), DOT/voz,
-conversa, mundo, projetor/pareamento, modo gamer, atualização, touchpad e
-laser (declarado "em fatia") e o Remote separado (declarado "reserva").
+A Home mostra as ferramentas do Jarvis em grade, como o Launcher do
+projetor mostra apps: controle remoto, conversa exclusiva, DOT/voz,
+modo gamer, mundo, touchpad e laser (declarado "em fatia") e o Remote
+separado (declarado "reserva"), com atualização visível no topo.
 Ferramenta que ainda não está no Mobile declara o estado; nada finge pronto.
-Modelo puro em `JarvisToolGrid`, UI em `ControlScreen.kt`.
+Modelo puro em `JarvisToolGrid`/`JarvisSettingsBar`, UI em
+`ControlScreen.kt` (`HomeLauncherGrid` + `RemotePage`).
 
 ## Critérios objetivos de "100% funcional" (aposentadoria do app separado)
 

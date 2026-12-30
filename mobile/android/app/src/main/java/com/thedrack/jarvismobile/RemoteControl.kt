@@ -31,16 +31,16 @@ import org.json.JSONObject
  * nenhum pareamento novo, nenhum escopo novo nesta fatia).
  */
 enum class RemoteKey(val label: String, val wire: String, val keyCode: Int) {
-    UP("↑", "up", 19),
-    DOWN("↓", "down", 20),
-    LEFT("←", "left", 21),
-    RIGHT("→", "right", 22),
+    UP("▲", "up", 19),
+    DOWN("▼", "down", 20),
+    LEFT("◀", "left", 21),
+    RIGHT("▶", "right", 22),
     OK("OK", "ok", 23),
-    BACK("Voltar", "back", 4),
-    HOME("Home", "home", 3),
-    VOL_UP("Volume +", "vol_up", 24),
-    VOL_DOWN("Volume −", "vol_down", 25),
-    PLAY_PAUSE("Play/Pause", "play_pause", 85);
+    BACK("↩ Voltar", "back", 4),
+    HOME("⌂ Home", "home", 3),
+    VOL_UP("🔊 +", "vol_up", 24),
+    VOL_DOWN("🔉 −", "vol_down", 25),
+    PLAY_PAUSE("⏯", "play_pause", 85);
 
     companion object {
         fun fromWire(wire: String): RemoteKey? =
@@ -159,7 +159,7 @@ object RemoteControlContract {
     }
 }
 
-/** Estado de uma ferramenta na grade estilo Launcher do Controle. */
+/** Estado de uma ferramenta no launcher de tela inicial. */
 enum class JarvisToolState(val label: String) {
     PRONTA("pronta"),
     EM_FATIA("em fatia"),
@@ -167,10 +167,13 @@ enum class JarvisToolState(val label: String) {
 }
 
 /**
- * Ferramenta do Jarvis na grade da aba Controle: interface igual à
- * do Launcher do projetor, só que com as ferramentas do Jarvis em
- * vez dos apps do aparelho (decisão de 30/12/2026). [targetTab]
- * null = módulo interno da própria aba Controle.
+ * Ferramenta do Jarvis no launcher de tela inicial (padrão de
+ * launcher multiplataforma, Comandante 30/12/2026): independente
+ * da plataforma — desktop, projetor, celular, tablet — o Jarvis
+ * abre numa tela inicial tipo launcher com um botão para cada
+ * ferramenta; o design se adapta ao tamanho da tela, o padrão é o
+ * mesmo. [targetPage] é a página interna que o botão abre; null
+ * só para o Remote separado (app reserva, fora do Mobile).
  */
 data class JarvisTool(
     val id: String,
@@ -178,54 +181,51 @@ data class JarvisTool(
     val subtitle: String,
     val glyph: String,
     val state: JarvisToolState,
-    val targetTab: Int?,
+    val targetPage: String?,
     val featured: Boolean = false
 )
 
+/** Páginas internas do Mobile (ferramentas e configurações). */
+object JarvisPages {
+    const val HOME = "home"
+    const val CONTROLE = "controle"
+    const val CONVERSA = "conversa"
+    const val DOT = "dot"
+    const val GAMER = "gamer"
+    const val MUNDO = "mundo"
+    const val CFG_CONTROLE = "cfg-controle"
+    const val CFG_CONEXAO = "cfg-conexao"
+    const val CFG_VOZ = "cfg-voz"
+    const val CFG_SESSAO = "cfg-sessao"
+}
+
 object JarvisToolGrid {
-    // Abas do Mobile: 0 Início, 1 Conversa, 2 Controle, 3 Mundo, 4 Mais.
     fun tools(): List<JarvisTool> = listOf(
         JarvisTool(
             id = "controle-remoto",
             title = "Controle remoto",
-            subtitle = "D-pad, OK, voltar, home e volume no projetor, " +
-                "pelo Wi-Fi direto e no mesmo app da wake word",
+            subtitle = "Página específica com o design do Remote: " +
+                "D-pad, volume, Home/Laser/Voltar, touchpad e cliques",
             glyph = "▣",
             state = JarvisToolState.PRONTA,
-            targetTab = null,
+            targetPage = JarvisPages.CONTROLE,
             featured = true
+        ),
+        JarvisTool(
+            id = "conversa",
+            title = "Conversa",
+            subtitle = "Ferramenta exclusiva para conversar com o assistente",
+            glyph = "◎",
+            state = JarvisToolState.PRONTA,
+            targetPage = JarvisPages.CONVERSA
         ),
         JarvisTool(
             id = "dot-voz",
             title = "DOT · voz",
             subtitle = "Hey Jarvis sem abrir tela; mesmo app, mesmo pareamento",
-            glyph = "◎",
-            state = JarvisToolState.PRONTA,
-            targetTab = 0
-        ),
-        JarvisTool(
-            id = "conversa",
-            title = "Conversa",
-            subtitle = "Falar e escrever com o Jarvis",
             glyph = "◈",
             state = JarvisToolState.PRONTA,
-            targetTab = 1
-        ),
-        JarvisTool(
-            id = "mundo",
-            title = "Mundo",
-            subtitle = "HUD do núcleo: briefing, clima e eventos",
-            glyph = "◉",
-            state = JarvisToolState.PRONTA,
-            targetTab = 3
-        ),
-        JarvisTool(
-            id = "projetor",
-            title = "Projetor",
-            subtitle = "Pareamento por dispositivo e prova do canal LAN",
-            glyph = "⌂",
-            state = JarvisToolState.PRONTA,
-            targetTab = 0
+            targetPage = JarvisPages.DOT
         ),
         JarvisTool(
             id = "gamer",
@@ -233,24 +233,24 @@ object JarvisToolGrid {
             subtitle = "Jogar sem travar, no mesmo aparelho",
             glyph = "✦",
             state = JarvisToolState.PRONTA,
-            targetTab = 0
+            targetPage = JarvisPages.GAMER
         ),
         JarvisTool(
-            id = "atualizacao",
-            title = "Atualização",
-            subtitle = "Atualizar o Mobile de dentro, um toque",
-            glyph = "↻",
+            id = "mundo",
+            title = "Mundo",
+            subtitle = "HUD do núcleo: briefing, clima e eventos",
+            glyph = "◉",
             state = JarvisToolState.PRONTA,
-            targetTab = 0
+            targetPage = JarvisPages.MUNDO
         ),
         JarvisTool(
             id = "touchpad-laser",
             title = "Touchpad e Laser",
-            subtitle = "Setas no touchpad, clique na posição exibida e " +
-                "Laser escrito — fatia seguinte do controle interno",
+            subtitle = "Na página do controle, na posição do Remote; " +
+                "função entra na fatia seguinte",
             glyph = "✥",
             state = JarvisToolState.EM_FATIA,
-            targetTab = null
+            targetPage = JarvisPages.CONTROLE
         ),
         JarvisTool(
             id = "remote-separado",
@@ -259,11 +259,41 @@ object JarvisToolGrid {
                 "interno estar 100% funcional e provado",
             glyph = "▤",
             state = JarvisToolState.RESERVA,
-            targetTab = null
+            targetPage = null
         )
     )
 
     fun featured(): JarvisTool = tools().first { it.featured }
+}
+
+/**
+ * Barra inferior de configurações (Comandante, 30/12/2026): na
+ * parte de baixo ficam os botões de configuração, cada um mudando
+ * para uma tela de configuração específica da área — controle
+ * remoto, conexão, voz/registro e sessão/avançado. O primeiro
+ * botão volta ao launcher de ferramentas.
+ */
+data class JarvisSettingsEntry(
+    val id: String,
+    val label: String,
+    val glyph: String,
+    val page: String
+)
+
+object JarvisSettingsBar {
+    fun entries(): List<JarvisSettingsEntry> = listOf(
+        JarvisSettingsEntry("inicio", "Início", "◈", JarvisPages.HOME),
+        JarvisSettingsEntry(
+            "cfg-controle", "Controle", "⚙", JarvisPages.CFG_CONTROLE
+        ),
+        JarvisSettingsEntry(
+            "cfg-conexao", "Conexão", "⚙", JarvisPages.CFG_CONEXAO
+        ),
+        JarvisSettingsEntry("cfg-voz", "Voz", "⚙", JarvisPages.CFG_VOZ),
+        JarvisSettingsEntry(
+            "cfg-sessao", "Sessão", "⚙", JarvisPages.CFG_SESSAO
+        )
+    )
 }
 
 /**

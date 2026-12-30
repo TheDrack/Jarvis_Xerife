@@ -653,7 +653,7 @@ private fun JarvisMobileScreen(
     var appUsageAccessGranted by remember { mutableStateOf(usageAccessInitiallyGranted) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("Entre e ative a presença para receber eventos do Jarvis.") }
-    var tab by remember { mutableStateOf(0) } // 0 = Presença, 1 = Conversa
+    var page by remember { mutableStateOf(JarvisPages.HOME) }
     var messages by remember { mutableStateOf(listOf<ChatMessage>()) }
     var nextId by remember { mutableStateOf(1L) }
     var draft by remember { mutableStateOf("") }
@@ -882,7 +882,7 @@ private fun JarvisMobileScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize().background(JarvisColors.Void)) {
-        Row(
+        if (page != JarvisPages.CONTROLE) Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -896,7 +896,10 @@ private fun JarvisMobileScreen(
                 )
             }
         }
-        if (tab == 0) {
+        // Launcher de tela inicial (padrão multiplataforma, 30/12/2026):
+        // ferramentas à mostra na Home; barra de baixo só com
+        // botões de configuração por área (docs/REMOTE_NO_MOBILE.md).
+        if (page == JarvisPages.HOME) {
             Column(
                 modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp),
@@ -919,6 +922,25 @@ private fun JarvisMobileScreen(
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                     ) { Text(mobileUpdateButton) }
                 }
+                HomeLauncherGrid(
+                    onOpenPage = { page = it },
+                    onOpenSeparateRemote = {
+                        if (!openSeparateRemote(context)) {
+                            message = "Jarvis Remote não encontrado neste aparelho."
+                        }
+                    }
+                )
+                Spacer(modifier = Modifier.padding(bottom = 16.dp))
+            }
+        } else if (page == JarvisPages.CFG_VOZ ||
+            page == JarvisPages.DOT
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                HudLabel("Configuração · voz e registro", tag = "CONFIG")
                 HudPanel("DOT · falar sem abrir tela", tag = "VOZ") {
                     Text(
                         when {
@@ -984,10 +1006,18 @@ private fun JarvisMobileScreen(
                             }
                         )
                     }
-                    Button(onClick = { tab = 1 }, modifier = Modifier.padding(top = 8.dp)) {
+                    Button(onClick = { page = JarvisPages.CONVERSA }, modifier = Modifier.padding(top = 8.dp)) {
                         Text("Falar agora na Conversa")
                     }
                 }
+                Spacer(modifier = Modifier.padding(bottom = 16.dp))
+            }
+        } else if (page == JarvisPages.GAMER) {
+            Column(
+                modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 HudPanel("Modo Gamer · jogar sem travar", tag = "JOGO") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1018,10 +1048,19 @@ private fun JarvisMobileScreen(
                             modifier = Modifier.padding(top = 6.dp))
                     }
                 }
+                Spacer(modifier = Modifier.padding(bottom = 16.dp))
+            }
+        } else if (page == JarvisPages.CFG_CONTROLE) {
+            Column(
+                modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                HudLabel("Configuração · controle remoto", tag = "CONFIG")
                 HudPanel("Projetor · HY320", tag = "CASA") {
                     Text(
-                        "Controle remoto agora mora dentro do Mobile, na aba " +
-                            "Controle, no mesmo app da wake word. O Remote " +
+                        "Controle remoto agora mora dentro do Mobile, na página " +
+                            "específica dele, no mesmo app da wake word. O Remote " +
                             "separado segue como reserva até o módulo interno " +
                             "estar 100% funcional e provado.",
                         style = MaterialTheme.typography.bodySmall
@@ -1090,7 +1129,7 @@ private fun JarvisMobileScreen(
                         ) { Text("Testar canal") }
                     }
                     Button(
-                        onClick = { tab = 2 },
+                        onClick = { page = JarvisPages.CONTROLE },
                         modifier = Modifier.padding(top = 8.dp)
                     ) { Text("Abrir controle interno") }
                     Button(
@@ -1103,6 +1142,15 @@ private fun JarvisMobileScreen(
                         modifier = Modifier.padding(top = 8.dp)
                     ) { Text("Abrir Jarvis Remote (reserva)") }
                 }
+                Spacer(modifier = Modifier.padding(bottom = 16.dp))
+            }
+        } else if (page == JarvisPages.CFG_CONEXAO) {
+            Column(
+                modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                HudLabel("Configuração · conexão", tag = "CONFIG")
                 HudPanel("Agentes e presença", tag = "CORE") {
                     Text(statusLine, style = MaterialTheme.typography.bodySmall)
                     Text(
@@ -1111,26 +1159,24 @@ private fun JarvisMobileScreen(
                         style = MaterialTheme.typography.bodySmall
                     )
                     if (!loggedIn) {
-                        Button(onClick = { tab = 4 }, modifier = Modifier.padding(top = 8.dp)) {
+                        Button(onClick = { page = JarvisPages.CFG_SESSAO }, modifier = Modifier.padding(top = 8.dp)) {
                             Text("Entrar no Jarvis")
                         }
                     }
                 }
                 Spacer(modifier = Modifier.padding(bottom = 16.dp))
             }
-        } else if (tab == 2) {
-            // Controle multiplataforma dentro do Mobile (30/12/2026):
-            // grade de ferramentas estilo Launcher + modulo de
-            // controle interno; Remote separado so como reserva.
+        } else if (page == JarvisPages.CONTROLE) {
+            // Página específica do controle remoto: mesmo padrão,
+            // posição e tamanho de botões do Jarvis Remote atual.
             Column(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                ControlTab(
+                RemotePage(
                     projectorStatus = dotPairStatus,
-                    speechReady = speechReady,
-                    onOpenTab = { tab = it },
-                    onSpeak = onSpeak
+                    onOpenConfig = { page = JarvisPages.CFG_CONTROLE },
+                    onOpenVoice = { page = JarvisPages.CFG_VOZ }
                 )
             }
-        } else if (tab == 3) {
+        } else if (page == JarvisPages.MUNDO) {
             Column(modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp)) {
                 JarvisHudScreen(
                     initialUrl = hudUrl,
@@ -1139,11 +1185,11 @@ private fun JarvisMobileScreen(
                         context.getSharedPreferences("jarvis_session", Context.MODE_PRIVATE)
                             .edit().putString("hud_url", value).apply()
                     },
-                    onClose = { tab = 0 }
+                    onClose = { page = JarvisPages.HOME }
                 )
 
             }
-        } else if (loggedIn && tab == 1) {
+        } else if (loggedIn && page == JarvisPages.CONVERSA) {
             ChatPanel(
                 modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 12.dp),
                 messages = messages,
@@ -1512,7 +1558,7 @@ private fun JarvisMobileScreen(
                             context.getSharedPreferences("jarvis_session", Context.MODE_PRIVATE)
                                 .edit().putBoolean("app_usage_sharing_enabled", false).apply()
                             status = null
-                            tab = 0
+                            page = JarvisPages.HOME
                             message = "Sessão encerrada."
                         },
                         modifier = Modifier.padding(top = 8.dp)
@@ -1522,22 +1568,23 @@ private fun JarvisMobileScreen(
             }
         }
         NavigationBar(containerColor = JarvisColors.Bg) {
-            listOf("Início" to "◈", "Conversa" to "◎", "Controle" to "▣", "Mundo" to "◉", "Mais" to "≡")
-                .forEachIndexed { index, (label, glyph) ->
-                    NavigationBarItem(
-                        selected = tab == index,
-                        onClick = { tab = index },
-                        icon = { Text(glyph, color = JarvisColors.Mint) },
-                        label = { Text(label) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = JarvisColors.Mint,
-                            selectedTextColor = JarvisColors.Mint,
-                            unselectedIconColor = JarvisColors.Muted,
-                            unselectedTextColor = JarvisColors.Muted,
-                            indicatorColor = JarvisColors.Panel
-                        )
+            JarvisSettingsBar.entries().forEach { entry ->
+                NavigationBarItem(
+                    selected = page == entry.page ||
+                        (entry.page == JarvisPages.CFG_VOZ &&
+                            page == JarvisPages.DOT),
+                    onClick = { page = entry.page },
+                    icon = { Text(entry.glyph, color = JarvisColors.Mint) },
+                    label = { Text(entry.label) },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = JarvisColors.Mint,
+                        selectedTextColor = JarvisColors.Mint,
+                        unselectedIconColor = JarvisColors.Muted,
+                        unselectedTextColor = JarvisColors.Muted,
+                        indicatorColor = JarvisColors.Panel
                     )
-                }
+                )
+            }
         }
     }
 }
