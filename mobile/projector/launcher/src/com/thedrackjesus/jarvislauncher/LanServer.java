@@ -101,6 +101,9 @@ final class LanServer {
             pendingMove = new java.util.concurrent.atomic.AtomicReference<Runnable>();
     private volatile long helperLastAckTs;
     private volatile long helperLastInjectMs = -1;
+    // Power verdadeiro: repeticao na janela nao injeta duas vezes
+    // (segundo POWER religaria/desligaria de novo sem ele pedir).
+    private volatile long lastPowerOffMs;
     private volatile boolean helperAlive;
     private java.net.DatagramSocket helperSocket;
     private java.net.DatagramSocket helperHoverSocket;
@@ -735,14 +738,35 @@ final class LanServer {
                     probe = new JSONObject(body.isEmpty() ? "{}" : body);
                     need = AgentAccess.scopeForAction(probe.optString("action", ""));
                 }
-                if (!AgentAccess.allowed(scopes, need)) { respond(socket, 403, error("scope_denied:" + need)); return keep; }
+                // Voz nao fura o digest: power por voz so dono ou a
+            // funcao remote do celular (confirmada na tela/voz dele);
+            // IA pareada com power usa a acao direta com digest.
+            if ("power".equals(need)
+                    && !DevicePairing.powerDigestExempt(
+                            AgentAccess.functionFor(appContext, presented),
+                            parsed.kind.wire)) {
+                o.put("ok", false);
+                o.put("executed", false);
+                o.put("error", "digest_approval_required:power");
+                o.put("reply_text", "");
+                putAgentState(o);
+                State.log(appContext, "voice_command digest_required"
+                        + " kind=" + parsed.kind.wire
+                        + " source=" + source);
+                return o;
+            }
+            if (!AgentAccess.allowed(scopes, need)) { respond(socket, 403, error("scope_denied:" + need)); return keep; }
                 // Sensitive scope (capture/power) from a paired AI:
                 // the call must carry a single-use approval bound to
                 // the exact digest of its arguments (issued by the
                 // owner via /pair/approve). Changed argument = other
                 // digest = denied. Owner token and the phone remote
                 // (navigate/open/status/message) never reach here.
-                if (DigestApproval.isSensitiveScope(need)) {
+                boolean powerExempt = "power".equals(need) && probe != null
+                        && DevicePairing.powerDigestExempt(
+                                AgentAccess.functionFor(appContext, presented),
+                                probe.optString("action", ""));
+                if (DigestApproval.isSensitiveScope(need) && !powerExempt) {
                     String action;
                     java.util.Map<String, Object> arguments;
                     String approvalId = headers.get("x-jarvis-approval");
@@ -968,7 +992,7 @@ final class LanServer {
                     && "/voice/audio".equals(path)) {
                 voiceAudio(socket, in, headers, lenHeader);
             } else if ("POST".equals(method) && "/cmd".equals(path)) {
-                respond(socket, 200, command(body, owner, scopes));
+                respond(socket, 200, command(body, owner, scopes, presented));
             } else {
                 respond(socket, 404, error("not_found"));
             }
@@ -1327,7 +1351,8 @@ final class LanServer {
     }
 
     private JSONObject command(String body, boolean callerOwner,
-            java.util.Set<String> scopes) throws Exception {
+            java.util.Set<String> scopes, String presented)
+            throws Exception {
         JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
         String action = req.optString("action", "");
         State.log(appContext, "cmd " + action);
@@ -1704,6 +1729,58 @@ final class LanServer {
                 out.put("wifi_lock_held", PowerControl.wifiLockHeld());
                 if (!executed) out.put("error", result);
             }
+        } else if ("power_off".equals(action)) {
+            // Power verdadeiro (Comandante, 30/12/2026): distinto do
+            // standby blank. Escopo power, confirm=true explicito,
+            // dry nunca desliga, repeticao na janela nao reinjeta.
+            // Religar pode pedir botao fisico: quem chama avisa antes.
+            boolean dry = req.optBoolean("dry", false);
+            boolean confirm = req.optBoolean("confirm", false);
+            out.put("dry", dry);
+            out.put("confirm_required", true);
+            out.put("power_state", State.powerState(appContext));
+            if (dry) {
+                out.put("ok", true);
+                out.put("executed", false);
+                out.put("would_power_off", true);
+                State.log(appContext, "power_off dry");
+            } else if (!confirm) {
+                out.put("ok", false);
+                out.put("executed", false);
+                out.put("error", "confirmation_required");
+                State.log(appContext, "power_off refused confirmation_required");
+            } else if (System.currentTimeMillis() - lastPowerOffMs < 10000L) {
+                out.put("ok", false);
+                out.put("executed", false);
+                out.put("error", "power_off_recently_sent");
+                State.log(appContext, "power_off refused recently_sent");
+            } else {
+                boolean sent = helperSend("KEY 26");
+                if (!sent) sent = InputHelperBootstrap.adbReserve(
+                        appContext, "input keyevent 26");
+                if (sent) lastPowerOffMs = System.currentTimeMillis();
+                out.put("ok", sent);
+                out.put("executed", sent);
+                out.put("keycode", 26);
+                out.put("inject_ms", helperLastInjectMs);
+                if (!sent) out.put("error", "key_injection_failed");
+                State.log(appContext, "power_off sent=" + sent);
+            }
+        } else if ("screen_toggle".equals(action)) {
+            // Sleep do controle: blank reversivel liga/desliga pelo
+            // estado real (overlay), nunca lockNow/POWER.
+            boolean blanked = BlankOverlay.isShowing();
+            String result = blanked
+                    ? PowerControl.wake(appContext, "lan-screen-toggle")
+                    : PowerControl.standby(appContext, "lan-screen-toggle");
+            boolean executed = "ok".equals(result);
+            out.put("ok", executed);
+            out.put("executed", executed);
+            out.put("screen", blanked ? "on" : "blank");
+            out.put("power_state", State.powerState(appContext));
+            if (!executed) out.put("error", result);
+            State.log(appContext, "screen_toggle blanked=" + blanked
+                    + " result=" + result);
         } else if ("key".equals(action)) {
             int code = JarvisIme.keyCodeFor(req.optString("key", ""));
             boolean sent = code > 0 && JarvisIme.sendKey(code);
@@ -1735,7 +1812,7 @@ final class LanServer {
                 || "voice_status".equals(action)
                 || "voice_state".equals(action)
                 || "voice_command".equals(action)) {
-            JSONObject v = voiceAction(action, req, callerOwner, scopes);
+            JSONObject v = voiceAction(action, req, callerOwner, scopes, presented);
             java.util.Iterator<String> vk = v.keys();
             while (vk.hasNext()) { String k = vk.next(); out.put(k, v.opt(k)); }
         } else if ("ad_skip_status".equals(action)
@@ -2169,7 +2246,8 @@ final class LanServer {
     // (AgentState.java; speaking e dono da reproducao no projetor).
 
     private JSONObject voiceAction(String action, JSONObject req,
-            boolean owner, java.util.Set<String> scopes) throws Exception {
+            boolean owner, java.util.Set<String> scopes,
+            String presented) throws Exception {
         if ("voice_status".equals(action)) {
             JSONObject o = new JSONObject();
             o.put("ok", true);
@@ -2205,7 +2283,7 @@ final class LanServer {
             return voiceSpeak(text.clean, source,
                     req.optBoolean("interrupt", false));
         }
-        return voiceCommand(req, owner, scopes);
+        return voiceCommand(req, owner, scopes, presented);
     }
 
     private void putAgentState(JSONObject o) throws Exception {
@@ -2481,6 +2559,10 @@ final class LanServer {
                 return "open";
             case STOP_SPEAKING:
                 return "message";
+            case POWER_OFF:
+            case SCREEN_BLANK:
+            case SCREEN_WAKE:
+                return "power";
             default:
                 return "navigate";
         }
@@ -2494,7 +2576,8 @@ final class LanServer {
      * Remote falar/resolver no parser completo dele.
      */
     private JSONObject voiceCommand(JSONObject req, boolean owner,
-            java.util.Set<String> scopes) throws Exception {
+            java.util.Set<String> scopes, String presented)
+            throws Exception {
         JSONObject o = new JSONObject();
         String source = VoiceGuard.sanitizeSource(
                 req.optString("source", null), "remote");
@@ -2782,6 +2865,54 @@ final class LanServer {
                 if (mode == null) o.put("error", "launch_failed");
                 o.put("reply_text", mode != null
                         ? "Tocando suas músicas boas." : "");
+                return;
+            }
+            case SCREEN_BLANK: {
+                String result = PowerControl.standby(
+                        appContext, "voice");
+                boolean ok = "ok".equals(result);
+                o.put("ok", ok);
+                o.put("executed", ok);
+                if (!ok) o.put("error", result);
+                o.put("reply_text", ok
+                        ? "Tela apagada. Fala liga o projetor para voltar."
+                        : "Nao consegui apagar a tela.");
+                return;
+            }
+            case SCREEN_WAKE: {
+                String result = PowerControl.wake(appContext, "voice");
+                boolean ok = "ok".equals(result);
+                o.put("ok", ok);
+                o.put("executed", ok);
+                if (!ok) o.put("error", result);
+                o.put("reply_text", ok ? "Projetor ligado." : "");
+                return;
+            }
+            case POWER_OFF: {
+                // Frase distinta ja confirmada por quem chamou
+                // (confirmacao falada no Mobile); aqui executa com
+                // a mesma guarda anti-repeticao do botao.
+                if (System.currentTimeMillis() - lastPowerOffMs < 10000L) {
+                    o.put("ok", false);
+                    o.put("executed", false);
+                    o.put("error", "power_off_recently_sent");
+                    o.put("reply_text",
+                            "Power ja foi apertado agora pouco.");
+                    return;
+                }
+                boolean sent = helperSend("KEY 26");
+                if (!sent) sent = InputHelperBootstrap.adbReserve(
+                        appContext, "input keyevent 26");
+                if (sent) lastPowerOffMs = System.currentTimeMillis();
+                o.put("ok", sent);
+                o.put("executed", sent);
+                o.put("keycode", 26);
+                if (!sent) o.put("error", "key_injection_failed");
+                o.put("reply_text", sent
+                        ? "Desligando no Power. Religar pode pedir "
+                                + "o botao fisico."
+                        : "Nao consegui apertar o Power.");
+                State.log(appContext, "voice power_off sent=" + sent);
                 return;
             }
             default:

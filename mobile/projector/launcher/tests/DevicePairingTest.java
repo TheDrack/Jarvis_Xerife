@@ -14,8 +14,13 @@ public class DevicePairingTest{
   check(DevicePairing.scopesForFunction("dot",null).equals(dot),"dot padrao = teto");
   Set<String> remote=DevicePairing.scopesForFunction("remote",
    Arrays.asList("remote","power","capture"));
-  check(remote.contains("remote")&&!remote.contains("power")&&!remote.contains("capture"),
-   "remote recortado: "+remote);
+  check(remote.contains("remote")&&remote.contains("power")&&!remote.contains("capture"),
+   "remote com power autorizado, sem capture: "+remote);
+  check(DevicePairing.powerDigestExempt("remote","power_off"),"remote power sem digest");
+  check(DevicePairing.powerDigestExempt("remote","screen_toggle"),"remote sleep sem digest");
+  check(!DevicePairing.powerDigestExempt("remote","capture"),"capture segue digest");
+  check(!DevicePairing.powerDigestExempt("dot","power_off"),"dot nunca isento");
+  check(!DevicePairing.powerDigestExempt(null,"power_off"),"ia pareada segue digest");
   Set<String> future=DevicePairing.scopesForFunction("hud",
    Arrays.asList("navigate","open","power"));
   check(future.equals(new HashSet<String>(Arrays.asList("status","message"))),

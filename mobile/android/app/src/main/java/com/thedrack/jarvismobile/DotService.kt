@@ -245,7 +245,8 @@ class DotService : Service() {
                         "apaga a tela" in folded || "liga o projetor" in folded
                     ) {
                         mediaOnProjector(
-                            pending.first, heard, "power confirmado no projetor"
+                            pending.first, heard,
+                            "power confirmado no projetor", power = true
                         )
                     } else {
                         askAgent(pending.first, heard, "sensível confirmado", sensitiveConfirmed = true)
@@ -278,13 +279,25 @@ class DotService : Service() {
             }
             is DotIntent.Sensitive -> {
                 pendingSensitive = intent.text to System.currentTimeMillis()
-                speakThenCapture("Isso é sensível. Confirma?")
+                speakThenCapture(
+                    if (intent.scope == "power" &&
+                        "power" in DotParser.fold(intent.text)
+                    ) {
+                        "Desligar no Power pode pedir o botão físico " +
+                            "para religar. Confirma?"
+                    } else {
+                        "Isso é sensível. Confirma?"
+                    }
+                )
                 DotVoiceStore(this).append(heard, "sensível:${intent.scope}", "aguardando confirmação")
             }
             is DotIntent.Media ->
                 mediaOnProjector(intent.text, heard, "mídia no projetor")
             is DotIntent.Projector ->
-                mediaOnProjector(intent.text, heard, "comando pré-pronto no projetor")
+                mediaOnProjector(
+                    intent.text, heard, "comando pré-pronto no projetor",
+                    power = DotParser.isWakePhrase(intent.text)
+                )
             is DotIntent.MediaAndVolume -> {
                 val volumeAnswer = applyVolume(intent.volume)
                 mediaOnProjector(
@@ -318,9 +331,18 @@ class DotService : Service() {
      * sem execução a resposta declara o motivo. Não pareado/fora da
      * rede/escopo negado = motivo exato falado, sem roundtrip fingido.
      */
-    private fun mediaOnProjector(text: String, heard: String, understood: String) {
+    private fun mediaOnProjector(
+        text: String, heard: String, understood: String,
+        power: Boolean = false
+    ) {
         io.execute {
-            val outcome = runCatching { DotProjectorClient(this).voiceCommand(text) }
+            val outcome = runCatching {
+                val client = DotProjectorClient(this)
+                // Power/Sleep só pela credencial remote autorizada;
+                // DOT continua sem power por desenho.
+                if (power) client.powerVoiceCommand(text)
+                else client.voiceCommand(text)
+            }
                 .getOrElse {
                     DotProjectorContract.Outcome.Failed(
                         "falha inesperada no canal com o projetor"
@@ -339,8 +361,29 @@ class DotService : Service() {
                     }
                 }
                 DotProjectorContract.Outcome.NotRecognized ->
-                    askAgent(text, heard, understood, mediaRequested = true)
+                    if (power) {
+                        main.post {
+                            finishTurn(
+                                heard, understood,
+                                "O projetor não reconheceu; nada foi feito.",
+                                agent = "projetor-lan", outcome = "falhou"
+                            )
+                        }
+                    } else {
+                        askAgent(text, heard, understood, mediaRequested = true)
+                    }
                 is DotProjectorContract.Outcome.Failed -> {
+                    if (power) {
+                        // Cérebro não executa Power: motivo exato e fim.
+                        main.post {
+                            finishTurn(
+                                heard, understood,
+                                "Não executou: ${outcome.reason}",
+                                agent = "projetor-lan", outcome = "falhou"
+                            )
+                        }
+                        return@execute
+                    }
                     // Cérebro ainda pode responder a parte de conversa,
                     // mas a mídia não aconteceu: o motivo do canal
                     // entra no julgamento final, sem sucesso fingido.

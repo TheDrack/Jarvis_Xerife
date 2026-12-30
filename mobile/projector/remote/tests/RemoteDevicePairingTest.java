@@ -3,7 +3,8 @@ public class RemoteDevicePairingTest{
  static void check(boolean ok,String msg){if(!ok)throw new AssertionError(msg);}
  public static void main(String[] a){
   check("dot".equals(RemoteDevicePairing.sanitizeFunction(" DOT ")),"dot ok");
-  check(RemoteDevicePairing.sanitizeFunction("remote")==null,"remote nao se autoriza");
+  check("remote".equals(RemoteDevicePairing.sanitizeFunction("remote")),"remote interno autorizado com um toque");
+  check(RemoteDevicePairing.functionLabel("remote").contains("Power"),"rotulo declara Power");
   check(RemoteDevicePairing.sanitizeFunction("power")==null,"power negado");
   check(RemoteDevicePairing.sanitizeFunction("capture")==null,"capture negado");
   check(RemoteDevicePairing.sanitizeFunction("admin")==null,"admin negado");
