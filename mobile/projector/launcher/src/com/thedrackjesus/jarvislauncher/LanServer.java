@@ -668,6 +668,16 @@ final class LanServer {
                     return keep;
                 }
                 AgentAccess.markRemoteConnected(ip);
+                // Migracao pareamento por dispositivo: Remote ja
+                // pareado vira funcao remote do celular, sem trocar
+                // credencial nem quebrar botao. Falha aqui nao derruba
+                // a conexao (rollback = comportamento antigo).
+                try {
+                    if (State.tokenMatches(appContext, presented0)) {
+                        AgentAccess.registerOwnerDevice(appContext,
+                                "Celular", "remote");
+                    }
+                } catch (Exception ignored) { }
                 State.log(appContext,
                         "remote_phone_connected via=deep_link");
                 JSONObject okc = new JSONObject();
@@ -700,7 +710,11 @@ final class LanServer {
                     return keep;
                 }
                 JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
-                JSONObject r = AgentAccess.claim(appContext, req.optString("code", ""), req.optString("name", "AI client"));
+                JSONObject r = AgentAccess.claim(appContext, req.optString("code", ""),
+                        req.optString("name", "AI client"),
+                        req.optString("function", null),
+                        req.optString("paired_device_id", null),
+                        req.optString("device_name", null));
                 respond(socket, r.optBoolean("ok") ? 200 : 401, r); return keep;
             }
             boolean owner = State.tokenMatches(appContext, presented);
@@ -776,6 +790,31 @@ final class LanServer {
             } else if ("POST".equals(method) && "/pair/revoke".equals(path)) {
                 JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
                 JSONObject o = new JSONObject(); o.put("ok", AgentAccess.revoke(appContext, req.optString("client_id", "")));
+                respond(socket, 200, o);
+            } else if ("POST".equals(method) && "/pair/device/register".equals(path)) {
+                JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
+                JSONObject r = AgentAccess.registerOwnerDevice(appContext,
+                        req.optString("device_name", "Celular"),
+                        req.optString("function", "remote"));
+                respond(socket, r.optBoolean("ok") ? 200 : 400, r);
+            } else if ("POST".equals(method) && "/pair/device/enroll".equals(path)) {
+                // Funcao nova autorizada por quem ja esta pareado
+                // neste dispositivo: sem codigo de 6 digitos.
+                JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
+                JSONObject r = AgentAccess.enrollFunction(appContext, owner,
+                        presented,
+                        req.optString("paired_device_id", null),
+                        req.optString("device_name", "Celular"),
+                        req.optString("function", null),
+                        req.optString("name", null));
+                respond(socket, r.optBoolean("ok") ? 200 : 403, r);
+            } else if ("GET".equals(method) && "/pair/devices".equals(path)) {
+                respond(socket, 200, AgentAccess.listDevices(appContext));
+            } else if ("POST".equals(method) && "/pair/device/revoke".equals(path)) {
+                JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
+                JSONObject o = new JSONObject();
+                o.put("ok", AgentAccess.revokeDevice(appContext,
+                        req.optString("paired_device_id", "")));
                 respond(socket, 200, o);
             } else if ("GET".equals(method) && "/laser/ws".equals(path)) {
                 laserWebSocket(socket, in, headers);

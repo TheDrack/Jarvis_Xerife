@@ -544,6 +544,27 @@ private fun JarvisMobileScreen(
             }
         )
     }
+    // Pareamento por dispositivo: Remote ja pareado neste celular
+    // autoriza o DOT com um toque; sem codigo de 6 digitos.
+    val dotAuthorizeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        val saved = result.resultCode == android.app.Activity.RESULT_OK &&
+            data != null && DotProjectorClient(context).saveAuthorized(
+                ip = data.getStringExtra("ip") ?: "",
+                port = data.getIntExtra("port", DotProjectorContract.HTTP_PORT),
+                projectorDeviceId = data.getStringExtra("projector_device_id") ?: "",
+                pairedDeviceId = data.getStringExtra("paired_device_id") ?: "",
+                clientId = data.getStringExtra("client_id") ?: "",
+                token = data.getStringExtra("token") ?: ""
+            )
+        dotPairStatus = if (saved) {
+            "DOT pareado pelo celular, sem código. Prova: Hey Jarvis, coloca desenho."
+        } else {
+            "Pareamento pelo celular não concluído. O código da tela do projetor continua como alternativa."
+        }
+    }
     val dotMicLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -827,12 +848,27 @@ private fun JarvisMobileScreen(
                         modifier = Modifier.padding(top = 8.dp)
                     )
                     Text(
-                        "Para parear o DOT: no projetor, Configurações → " +
-                            "Conectar outra IA gera um código de 6 dígitos. " +
-                            "Digite aqui uma vez; o token fica cifrado neste celular.",
+                        "Pareamento é por dispositivo: este celular já pareado " +
+                            "pelo Remote autoriza o DOT com um toque, sem código. " +
+                            "O código da tela do projetor fica só como alternativa.",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 4.dp)
                     )
+                    Button(
+                        onClick = {
+                            val intent = Intent(DotProjectorContract.AUTHORIZE_ACTION)
+                                .setPackage(DotProjectorContract.REMOTE_PACKAGE)
+                                .putExtra("function", "dot")
+                            try {
+                                dotAuthorizeLauncher.launch(intent)
+                            } catch (e: Exception) {
+                                dotPairStatus =
+                                    "Jarvis Remote não encontrado ou antigo demais " +
+                                        "neste aparelho. Atualize o Remote ou use o código abaixo."
+                            }
+                        },
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) { Text("Parear pelo celular (sem código)") }
                     OutlinedTextField(
                         value = dotPairCode,
                         onValueChange = { dotPairCode = it.filter { c -> c.isDigit() }.take(6) },
@@ -855,7 +891,7 @@ private fun JarvisMobileScreen(
                                     }
                                 }
                             }.start()
-                        }) { Text("Parear DOT") }
+                        }) { Text("Parear com código") }
                         Button(
                             onClick = {
                                 dotPairStatus = "Testando o canal com o projetor…"

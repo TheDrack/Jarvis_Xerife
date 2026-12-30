@@ -38,6 +38,14 @@ class DotProjectorContractTest {
     }
 
     @Test
+    fun pairClaimDeclaresDotFunctionUnderDevice() {
+        val payload = org.json.JSONObject(DotProjectorContract.pairClaimPayload("123456"))
+        assertEquals("dot", payload.getString("function"))
+        assertEquals("Celular", payload.getString("device_name"))
+        assertTrue(DotProjectorContract.AUTHORIZE_ACTION.endsWith("AUTHORIZE_DEVICE_FUNCTION"))
+    }
+
+    @Test
     fun voicePayloadDeclaresDotAndDoesNotQueueSpeech() {
         val payload = org.json.JSONObject(
             DotProjectorContract.voiceCommandPayload("coloca desenho")
