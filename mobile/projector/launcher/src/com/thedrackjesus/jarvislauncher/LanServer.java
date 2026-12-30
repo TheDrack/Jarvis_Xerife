@@ -47,7 +47,13 @@ final class LanServer {
     static final int PORT = 18765;
     static final int TLS_PORT = 18767;
     static final int UDP_PORT = 18766;
-    private static final int MAX_BODY = 8192;
+    // 64 KiB: o companion_diagnostic legitimo do Remote carrega
+    // historico de uso (milhares de chars) + status/stats; com o
+    // teto antigo de 8 KiB ele tomava 413 body_too_large sempre
+    // que o historico enchia, justo no diagnostico automatico da
+    // queda do HID (30/12/2026). Continua limitado e LAN-only;
+    // upload e audio de voz tem tetos proprios fora daqui.
+    private static final int MAX_BODY = 64 * 1024;
     private static final long MAX_UPLOAD = 96L * 1024 * 1024;
     private static final long STARTED_TS = System.currentTimeMillis();
     private static final int MAX_MESSAGE = 280;

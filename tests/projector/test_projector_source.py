@@ -350,3 +350,20 @@ def test_voice_power_digest_check_lives_in_voice_command():
     voice = server.index("private JSONObject voiceCommand(")
     assert server.index(marker) > voice
     assert "parsed.kind.wire" not in server[:voice]
+
+def test_lan_body_limit_accepts_remote_diagnostic():
+    """Regressao 30/12/2026: botoes mortos com HTTP 413 na conexao
+    do controle. O companion_diagnostic do Remote (automatico na
+    queda do HID) mandava historico de ate 8000 chars + status/
+    stats/usage e escape JSON, estourando o MAX_BODY de 8192 do
+    Launcher: 413 body_too_large sempre que o historico enchia, e
+    o diagnostico que explicaria a queda nunca chegava. O teto do
+    Launcher aceita o payload legitimo e o Remote enxuga o
+    historico para caber tambem nos Launchers antigos."""
+    server = _read(LAUNCHER_PKG / "LanServer.java")
+    m = re.search(r"MAX_BODY = ([0-9]+) \* 1024", server)
+    assert m and int(m.group(1)) >= 32
+    main = _read(REMOTE_PKG / "MainActivity.java")
+    caps = [int(n) for n in re.findall(
+        r"hist\.length\(\) > ([0-9]+)", main)]
+    assert caps and max(caps) <= 6000
