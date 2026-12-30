@@ -93,7 +93,7 @@ class MobileUpdateTest {
             rejected(releaseJson(assetName = "outro.apk"))
                 .contains("sem asset jarvis-mobile.apk")
         )
-        assertTrue(rejected("""{"tag_name":"mobile-build-315"}""").contains("assets"))
+        assertTrue(rejected("""{"tag_name":"mobile-build-315"}""").contains("sem assets"))
         assertTrue(rejected("não é json").contains("lista de releases"))
     }
 

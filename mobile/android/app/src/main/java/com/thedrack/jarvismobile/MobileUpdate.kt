@@ -137,7 +137,9 @@ object MobileUpdateLogic {
                 "tag da release mais recente não é mobile-build-NNN: \"$tag\""
             )
         val assets = root.optJSONArray("assets")
-            ?: return MobileReleaseParse.Rejected("release $tag sem lista de assets")
+        if (assets == null || assets.length() == 0) {
+            return MobileReleaseParse.Rejected("release $tag sem assets")
+        }
         var asset: JSONObject? = null
         for (i in 0 until assets.length()) {
             val candidate = assets.optJSONObject(i) ?: continue
