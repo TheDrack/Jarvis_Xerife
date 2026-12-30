@@ -41,6 +41,11 @@ object DotProjectorContract {
     const val UDP_PORT = 18766
     const val SOURCE = "dot"
     const val CLIENT_NAME = "Jarvis Mobile DOT"
+    // Pareamento por dispositivo: Remote ja pareado neste celular
+    // autoriza a funcao DOT com um toque, sem codigo de 6 digitos.
+    const val AUTHORIZE_ACTION =
+        "com.thedrackjesus.jarvisremotehid.AUTHORIZE_DEVICE_FUNCTION"
+    const val REMOTE_PACKAGE = "com.thedrackjesus.jarvisremotehid"
 
     data class Candidate(
         val ip: String,
@@ -108,6 +113,8 @@ object DotProjectorContract {
     fun pairClaimPayload(code: String): String = JSONObject()
         .put("code", code.trim())
         .put("name", CLIENT_NAME)
+        .put("function", "dot")
+        .put("device_name", "Celular")
         .toString()
 
     sealed interface Outcome {
@@ -171,7 +178,8 @@ class DotProjectorStore(private val ctx: Context) {
         val port: Int,
         val deviceId: String,
         val clientId: String,
-        val token: String
+        val token: String,
+        val pairedDeviceId: String = ""
     )
 
     fun pairing(): Pairing? {
@@ -182,7 +190,8 @@ class DotProjectorStore(private val ctx: Context) {
             port = prefs.getInt(KEY_PORT, DotProjectorContract.HTTP_PORT),
             deviceId = deviceId,
             clientId = prefs.getString(KEY_CLIENT, "") ?: "",
-            token = token
+            token = token,
+            pairedDeviceId = prefs.getString(KEY_PAIRED_DEVICE, "") ?: ""
         )
     }
 
@@ -195,6 +204,7 @@ class DotProjectorStore(private val ctx: Context) {
             .putInt(KEY_PORT, pairing.port)
             .putString(KEY_DEVICE, pairing.deviceId)
             .putString(KEY_CLIENT, pairing.clientId)
+            .putString(KEY_PAIRED_DEVICE, pairing.pairedDeviceId)
             .commit()
     }
 
@@ -206,7 +216,8 @@ class DotProjectorStore(private val ctx: Context) {
     fun clear() {
         prefs.edit()
             .remove(KEY_IP).remove(KEY_PORT).remove(KEY_DEVICE)
-            .remove(KEY_CLIENT).remove(KEY_IV).remove(KEY_BODY)
+            .remove(KEY_CLIENT).remove(KEY_PAIRED_DEVICE)
+            .remove(KEY_IV).remove(KEY_BODY)
             .commit()
     }
 
@@ -260,6 +271,7 @@ class DotProjectorStore(private val ctx: Context) {
         private const val KEY_PORT = "dot_proj_port"
         private const val KEY_DEVICE = "dot_proj_device_id"
         private const val KEY_CLIENT = "dot_proj_client_id"
+        private const val KEY_PAIRED_DEVICE = "dot_proj_paired_device_id"
         private const val KEY_IV = "dot_proj_iv"
         private const val KEY_BODY = "dot_proj_body"
     }
@@ -356,7 +368,8 @@ class DotProjectorClient(private val ctx: Context) {
                         port = candidate.port,
                         deviceId = root.optString("device_id", candidate.deviceId),
                         clientId = root.optString("client_id"),
-                        token = token
+                        token = token,
+                        pairedDeviceId = root.optString("paired_device_id")
                     )
                 )
                 return PairResult.Paired(candidate.deviceId)
@@ -419,6 +432,29 @@ class DotProjectorClient(private val ctx: Context) {
         } else {
             "Projetor encontrado, mas recusou o DOT; pareie de novo."
         }
+    }
+
+    /**
+     * Resultado da autorizacao por dispositivo (Remote confirmou
+     * com um toque). Token novo da funcao DOT, identidade do
+     * celular; nenhum codigo foi digitado.
+     */
+    fun saveAuthorized(
+        ip: String, port: Int, projectorDeviceId: String,
+        pairedDeviceId: String, clientId: String, token: String
+    ): Boolean {
+        if (ip.isBlank() || token.isBlank()) return false
+        store.save(
+            DotProjectorStore.Pairing(
+                ip = ip,
+                port = if (port in 1024..65535) port else DotProjectorContract.HTTP_PORT,
+                deviceId = projectorDeviceId,
+                clientId = clientId,
+                token = token,
+                pairedDeviceId = pairedDeviceId
+            )
+        )
+        return true
     }
 
     fun unpair() = store.clear()
