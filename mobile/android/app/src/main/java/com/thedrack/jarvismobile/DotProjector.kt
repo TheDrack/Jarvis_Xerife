@@ -104,14 +104,19 @@ object DotProjectorContract {
         return "${parts[0]}.${parts[1]}.${parts[2]}.255"
     }
 
-    fun voiceCommandPayload(text: String): String = JSONObject()
-        .put("action", "voice_command")
-        .put("text", text)
-        .put("source", SOURCE)
-        // O DOT fala a resposta neste aparelho: um aparelho por vez,
-        // sem fila de síntese do Remote no meio.
-        .put("speak_reply", false)
-        .toString()
+    fun voiceCommandPayload(text: String, playlistUrl: String = ""): String {
+        val payload = JSONObject()
+            .put("action", "voice_command")
+            .put("text", text)
+            .put("source", SOURCE)
+            // O DOT fala a resposta neste aparelho: um aparelho por vez,
+            // sem fila de síntese do Remote no meio.
+            .put("speak_reply", false)
+        // "Músicas boas": o link mora no atalho do cliente, como no
+        // Remote; sem ele o Launcher declara playlist_url_required.
+        if (playlistUrl.isNotBlank()) payload.put("playlist_url", playlistUrl.trim())
+        return payload.toString()
+    }
 
     fun pairClaimPayload(code: String): String = JSONObject()
         .put("code", code.trim())
@@ -200,6 +205,13 @@ class DotProjectorStore(private val ctx: Context) {
 
     fun isPaired(): Boolean = pairing() != null
 
+    /** Link da playlist "músicas boas" (atalho do cliente). */
+    fun playlistUrl(): String = prefs.getString(KEY_PLAYLIST, "") ?: ""
+
+    fun savePlaylistUrl(url: String) {
+        prefs.edit().putString(KEY_PLAYLIST, url.trim()).commit()
+    }
+
     fun save(pairing: Pairing) {
         saveToken(pairing.token)
         prefs.edit()
@@ -277,6 +289,7 @@ class DotProjectorStore(private val ctx: Context) {
         private const val KEY_PAIRED_DEVICE = "dot_proj_paired_device_id"
         private const val KEY_IV = "dot_proj_iv"
         private const val KEY_BODY = "dot_proj_body"
+        private const val KEY_PLAYLIST = "dot_musicas_boas_url"
     }
 }
 
@@ -395,7 +408,7 @@ class DotProjectorClient(private val ctx: Context) {
             ?: return DotProjectorContract.Outcome.Failed(
                 DotProjectorContract.NOT_PAIRED_REASON
             )
-        val payload = DotProjectorContract.voiceCommandPayload(text)
+        val payload = DotProjectorContract.voiceCommandPayload(text, store.playlistUrl())
         return when (val result = postCmd(pairing, payload, readTimeoutMs = 12_000)) {
             is CmdResult.Reply ->
                 DotProjectorContract.judgeVoiceReply(result.code, result.body)
@@ -427,6 +440,50 @@ class DotProjectorClient(private val ctx: Context) {
             is CmdResult.TransportFailed ->
                 RemoteControlContract.Outcome.Failed(result.reason)
         }
+    }
+
+    fun playlistUrl(): String = store.playlistUrl()
+    fun savePlaylistUrl(url: String) = store.savePlaylistUrl(url)
+
+    /**
+     * Ação LAN genérica do controle interno (laser, touchpad,
+     * teclado, atalhos): mesmo canal, mesmo pareamento e escopos
+     * já existentes (navigate/open). Sucesso só com ok=true do
+     * projetor; motivo exato julgado em [RemoteControlContract].
+     */
+    fun sendAction(
+        payload: String,
+        readTimeoutMs: Int = 3_000
+    ): RemoteControlContract.ActionOutcome {
+        val pairing = store.pairing()
+            ?: return RemoteControlContract.ActionOutcome.Failed(
+                RemoteControlContract.NOT_PAIRED_REASON
+            )
+        return when (val result = postCmd(pairing, payload, readTimeoutMs)) {
+            is CmdResult.Reply ->
+                RemoteControlContract.judgeActionReply(result.code, result.body)
+            is CmdResult.TransportFailed ->
+                RemoteControlContract.ActionOutcome.Failed(result.reason)
+        }
+    }
+
+    /** Catálogo de apps do projetor para os atalhos (GET /apps). */
+    fun fetchApps(): List<Pair<String, String>> {
+        val pairing = store.pairing() ?: return emptyList()
+        val reply = httpGet(pairing.ip, pairing.port, "/apps?lite=1", pairing.token)
+            ?: return emptyList()
+        if (reply.first !in 200..299) return emptyList()
+        val root = runCatching { JSONObject(reply.second) }.getOrNull()
+            ?: return emptyList()
+        val apps = root.optJSONArray("apps") ?: return emptyList()
+        val out = mutableListOf<Pair<String, String>>()
+        for (i in 0 until apps.length()) {
+            val app = apps.optJSONObject(i) ?: continue
+            val label = app.optString("label")
+            val pkg = app.optString("package")
+            if (label.isNotBlank() && pkg.isNotBlank()) out.add(label to pkg)
+        }
+        return out
     }
 
     private sealed interface CmdResult {

@@ -40,7 +40,10 @@ enum class RemoteKey(val label: String, val wire: String, val keyCode: Int) {
     HOME("⌂ Home", "home", 3),
     VOL_UP("🔊 +", "vol_up", 24),
     VOL_DOWN("🔉 −", "vol_down", 25),
-    PLAY_PAUSE("⏯", "play_pause", 85);
+    PLAY_PAUSE("⏯", "play_pause", 85),
+    PREV("◂◂", "prev", 88),
+    NEXT("▸▸", "next", 87),
+    BACKSPACE("⌫", "backspace", 67);
 
     companion object {
         fun fromWire(wire: String): RemoteKey? =
@@ -109,6 +112,103 @@ object RemoteControlContract {
         data class Executed(val key: RemoteKey, val injectMs: Long?) : Outcome
         /** Não executou, com motivo exato para a UI declarar. */
         data class Failed(val reason: String) : Outcome
+    }
+
+    // ---- Ações do controle completo (laser/touchpad/teclado/atalhos) ----
+    // Mesmo POST /cmd e escopos existentes (navigate/open); nenhum
+    // protocolo, pareamento, escopo ou token novo.
+
+    fun laserShowPayload(): String =
+        JSONObject().put("action", "laser_show").toString()
+
+    fun laserHidePayload(): String =
+        JSONObject().put("action", "laser_hide").toString()
+
+    /** Mira do laser em coordenadas normalizadas 0..1 da tela. */
+    fun laserMovePayload(x: Double, y: Double): String = JSONObject()
+        .put("action", "laser_move")
+        .put("x", x.coerceIn(0.0, 1.0))
+        .put("y", y.coerceIn(0.0, 1.0))
+        .toString()
+
+    /** Arrasto do touchpad: delta em pixels da tela do projetor. */
+    fun remoteMovePayload(dx: Int, dy: Int): String = JSONObject()
+        .put("action", "remote_move").put("dx", dx).put("dy", dy)
+        .toString()
+
+    /** Clique exatamente na posição exibida do ponteiro. */
+    fun remoteTapPayload(button: Int): String = JSONObject()
+        .put("action", "remote_tap").put("button", button)
+        .toString()
+
+    fun remoteScrollPayload(ticks: Int): String = JSONObject()
+        .put("action", "remote_scroll").put("ticks", ticks)
+        .toString()
+
+    fun remoteTextPayload(text: String): String = JSONObject()
+        .put("action", "remote_text").put("text", text)
+        .toString()
+
+    fun openAppPayload(packageName: String): String = JSONObject()
+        .put("action", "open_app").put("package", packageName)
+        .toString()
+
+    fun openPlaylistPayload(url: String): String = JSONObject()
+        .put("action", "open_youtube_playlist").put("url", url.trim())
+        .toString()
+
+    sealed interface ActionOutcome {
+        data class Executed(val detail: String) : ActionOutcome
+        data class Failed(val reason: String) : ActionOutcome
+    }
+
+    /** Julga ação genérica: sucesso só com ok=true do projetor. */
+    fun judgeActionReply(httpCode: Int, body: String): ActionOutcome {
+        val root = runCatching { JSONObject(body) }.getOrNull()
+        val error = root?.optString("error") ?: ""
+        if (error.startsWith("scope_denied")) {
+            return ActionOutcome.Failed(
+                "o pareamento do Mobile não tem permissão para essa ação no projetor"
+            )
+        }
+        if (httpCode == 401 || httpCode == 403) {
+            return ActionOutcome.Failed(
+                "o projetor recusou o pareamento do Mobile; pareie de novo " +
+                    "no painel Projetor da aba Início"
+            )
+        }
+        if (root == null) {
+            return ActionOutcome.Failed(
+                "o projetor respondeu de um jeito que não entendi"
+            )
+        }
+        if (root.optBoolean("ok", false)) {
+            val label = root.optString("label")
+            return ActionOutcome.Executed(
+                if (label.isNotBlank()) label else root.optString("action")
+            )
+        }
+        return ActionOutcome.Failed(
+            when (error) {
+                "overlay_permission_missing" ->
+                    "o projetor não tem permissão de sobreposição para o ponteiro"
+                "tap_injection_failed", "scroll_injection_failed",
+                "key_injection_failed" ->
+                    "o projetor recebeu, mas não conseguiu injetar (helper de entrada caído)"
+                "ime_not_active_or_helper_down", "ime_not_active_or_no_editor" ->
+                    "nenhum campo de texto ativo no projetor para receber o teclado"
+                "package_not_launchable" ->
+                    "esse app não é abrível no projetor"
+                "invalid_playlist_url" ->
+                    "link de playlist inválido; cole o link das músicas boas"
+                "launch_failed" -> "o projetor não conseguiu abrir"
+                "rate_limited" ->
+                    "o projetor pediu para esperar um pouco entre comandos"
+                else ->
+                    if (error.isNotBlank()) "o projetor recusou: $error"
+                    else "o projetor não confirmou a ação"
+            }
+        )
     }
 
     /** Julga a resposta do remote_key sem fingir sucesso. */
@@ -246,10 +346,10 @@ object JarvisToolGrid {
         JarvisTool(
             id = "touchpad-laser",
             title = "Touchpad e Laser",
-            subtitle = "Na página do controle, na posição do Remote; " +
-                "função entra na fatia seguinte",
+            subtitle = "Na página do controle, na posição do Remote: " +
+                "arrastar move, clique na posição exibida, laser escrito",
             glyph = "✥",
-            state = JarvisToolState.EM_FATIA,
+            state = JarvisToolState.PRONTA,
             targetPage = JarvisPages.CONTROLE
         ),
         JarvisTool(
@@ -334,24 +434,24 @@ object RemoteRetirement {
         Criterion(
             "touchpad",
             "Touchpad com setas e clique na posição exibida do ponteiro",
-            CriterionState.PENDENTE
+            CriterionState.IMPLEMENTADO_SEM_PROVA
         ),
         Criterion(
             "laser",
             "Laser escrito (botão Laser, nunca ponto vermelho ambíguo)",
-            CriterionState.PENDENTE
+            CriterionState.IMPLEMENTADO_SEM_PROVA
         ),
         Criterion(
             "cantos",
-            "Botões de canto: Power com confirmação, sleep/blank, " +
-                "anterior e seguinte",
+            "Botões de canto: anterior/seguinte prontos; Power/Sleep " +
+                "aguardam decisão de escopo do Comandante (gate)",
             CriterionState.PENDENTE
         ),
         Criterion(
             "voz-controle",
             "Voz do controle (comandos determinísticos e histórico) " +
                 "sem sair do Mobile",
-            CriterionState.PENDENTE
+            CriterionState.IMPLEMENTADO_SEM_PROVA
         ),
         Criterion(
             "atualizacao-interna",

@@ -2655,6 +2655,12 @@ final class LanServer {
                 voiceKey(o, "ok", "Pausado.");
                 o.put("media_route", "dpad_center");
                 return;
+            case NEXT:
+                voiceKey(o, "next", "Próximo.");
+                return;
+            case PREV:
+                voiceKey(o, "prev", "Anterior.");
+                return;
             case RESUME:
                 voiceKey(o, "ok", "Continuando.");
                 o.put("media_route", "dpad_center");
@@ -3042,6 +3048,8 @@ final class LanServer {
         else if ("vol_up".equals(key)) code = 24;
         else if ("vol_down".equals(key)) code = 25;
         else if ("play_pause".equals(key)) code = 85;
+        else if ("next".equals(key)) code = 87;
+        else if ("prev".equals(key)) code = 88;
         else if ("backspace".equals(key)) code = 67;
         else code = 0;
         if (code == 0) { o.put("ok", false); o.put("error", "unknown_key"); return o; }

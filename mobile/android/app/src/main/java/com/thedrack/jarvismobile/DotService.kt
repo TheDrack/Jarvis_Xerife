@@ -235,8 +235,22 @@ class DotService : Service() {
             pendingSensitive = null
             val fresh = System.currentTimeMillis() - pending.second < CONFIRM_WINDOW_MS
             when {
-                fresh && DotParser.isConfirmation(heard) ->
-                    askAgent(pending.first, heard, "sensível confirmado", sensitiveConfirmed = true)
+                fresh && DotParser.isConfirmation(heard) -> {
+                    // Power/desligar confirmado executa no projetor
+                    // pelo canal LAN (parser dele decide blank/power
+                    // e declara se não executou); outro sensível
+                    // segue para o agente.
+                    val folded = DotParser.fold(pending.first)
+                    if ("deslig" in folded || "power" in folded ||
+                        "apaga a tela" in folded || "liga o projetor" in folded
+                    ) {
+                        mediaOnProjector(
+                            pending.first, heard, "power confirmado no projetor"
+                        )
+                    } else {
+                        askAgent(pending.first, heard, "sensível confirmado", sensitiveConfirmed = true)
+                    }
+                }
                 fresh && DotParser.isRefusal(heard) ->
                     finishTurn(heard, "sensível recusado", "Cancelado.", agent = "local", outcome = "recusado")
                 else ->
@@ -269,6 +283,8 @@ class DotService : Service() {
             }
             is DotIntent.Media ->
                 mediaOnProjector(intent.text, heard, "mídia no projetor")
+            is DotIntent.Projector ->
+                mediaOnProjector(intent.text, heard, "comando pré-pronto no projetor")
             is DotIntent.MediaAndVolume -> {
                 val volumeAnswer = applyVolume(intent.volume)
                 mediaOnProjector(
