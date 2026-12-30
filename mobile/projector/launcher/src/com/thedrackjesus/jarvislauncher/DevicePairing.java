@@ -11,8 +11,12 @@ import java.util.*;
  *
  * Logica pura (sem Android), testavel em JVM: teto de escopos por
  * funcao e quem pode autorizar funcao nova. Nenhuma funcao ganha
- * capture/power/admin por este caminho; sensivel continua no
- * pareamento de IA com aprovacao por digest.
+ * capture/admin por este caminho. Power: decisao do Comandante em
+ * 30/12/2026 ("Autorizo Power/Sleep no Mobile com um toque") -- so
+ * a funcao remote (controle do celular dele, autorizada com um
+ * toque por quem ja esta pareado neste dispositivo ou pelo codigo
+ * da tela Conectar celular) tem power; DOT continua sem power e
+ * IA pareada continua no digest por chamada.
  */
 final class DevicePairing{
  static final String FUNCTION_REMOTE="remote";
@@ -29,12 +33,14 @@ final class DevicePairing{
  /**
   * Teto de escopos da funcao. DOT e voz/midia: status, navigate,
   * open, message -- sem power, sem capture. Remote e o controle
-  * do celular: remote + familia de navegacao. Funcao futura
-  * desconhecida nasce no minimo (status/message), nunca ampla.
+  * do celular: remote + familia de navegacao + power (Power/Sleep
+  * autorizados com um toque, 30/12/2026; sem capture/admin).
+  * Funcao futura desconhecida nasce no minimo (status/message),
+  * nunca ampla.
   */
  static Set<String> scopeCap(String function){
   if(FUNCTION_REMOTE.equals(function))
-   return new HashSet<String>(Arrays.asList("remote","status","navigate","open","message"));
+   return new HashSet<String>(Arrays.asList("remote","status","navigate","open","message","power"));
   if(FUNCTION_DOT.equals(function))
    return new HashSet<String>(Arrays.asList("status","navigate","open","message"));
   return new HashSet<String>(Arrays.asList("status","message"));}
@@ -54,6 +60,19 @@ final class DevicePairing{
  static boolean canAuthorizeFunction(boolean owner,Set<String> authorizerScopes){
   if(owner)return true;
   return authorizerScopes!=null&&authorizerScopes.contains("remote");}
+ /**
+  * Digest por chamada e para IA pareada. A funcao remote do
+  * celular do dono, autorizada com um toque, ja e a aprovacao
+  * humana para Power/Sleep (confirmacao explicita na UI/voz);
+  * exigir digest dela travaria o botao sem ganho. So estas acoes
+  * de power, so nesta funcao; capture e qualquer outra funcao
+  * continuam no digest.
+  */
+ static boolean powerDigestExempt(String function,String action){
+  if(!FUNCTION_REMOTE.equals(function))return false;
+  return "power_off".equals(action)||"standby".equals(action)
+   ||"wake".equals(action)||"screen_toggle".equals(action)
+   ||"screen_blank".equals(action)||"screen_wake".equals(action);}
  /** Codigo de 6 digitos agrupado p/ leitura na TV: "123 456". */
  static String groupedCode(String code){
   if(code==null)return "";
