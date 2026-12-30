@@ -94,7 +94,9 @@ class MobileUpdateTest {
                 .contains("sem asset jarvis-mobile.apk")
         )
         assertTrue(rejected("""{"tag_name":"mobile-build-315"}""").contains("sem assets"))
-        assertTrue(rejected("não é json").contains("lista de releases"))
+        // org.json é leniente com string sem aspas em array; "{" quebra de verdade.
+        assertTrue(rejected("{").contains("lista de releases"))
+        assertTrue(rejected("não é json").contains("nenhuma release"))
     }
 
     @Test
