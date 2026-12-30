@@ -28,6 +28,11 @@ public class DevicePairingTest{
    "dot nao autoriza");
   check(!DevicePairing.canAuthorizeFunction(false,null),"anonimo nao autoriza");
   check("Celular".equals(DevicePairing.sanitizeDeviceName("  ")),"nome padrao");
+  check("123 456".equals(DevicePairing.groupedCode("123456")),"codigo agrupado");
+  check("".equals(DevicePairing.groupedCode(null)),"codigo null");
+  check("5:00".equals(DevicePairing.remainingLabel(300000L,0L)),"restante 5:00");
+  check("0:07".equals(DevicePairing.remainingLabel(7000L,0L)),"restante 0:07");
+  check("0:00".equals(DevicePairing.remainingLabel(0L,9999L)),"vencido 0:00");
   System.out.println("DevicePairingTest ok");
  }
 }
