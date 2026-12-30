@@ -20,7 +20,10 @@ import javax.crypto.spec.GCMParameterSpec
 /**
  * Canal LAN pareado DOT -> projetor (fatia nomeada em 29/12/2026).
  *
- * Reaproveita o protocolo que o Remote já usa, sem fundir os apps:
+ * Reaproveita o protocolo que o Remote já usa. Desde 30/12/2026
+ * este mesmo canal também carrega o controle remoto interno do
+ * Mobile (RemoteControl.kt); o app Remote separado segue como
+ * reserva até o módulo interno estar 100% funcional e provado:
  * descoberta UDP na porta 18766 (`{"action":"discover"}` responde só
  * identidade, sem token), pareamento de IA existente do Launcher
  * (`POST /pair/claim` com o código de 6 dígitos da tela do projetor,
@@ -393,26 +396,72 @@ class DotProjectorClient(private val ctx: Context) {
                 DotProjectorContract.NOT_PAIRED_REASON
             )
         val payload = DotProjectorContract.voiceCommandPayload(text)
-        val first = httpPost(pairing.ip, pairing.port, "/cmd", pairing.token, payload)
-        if (first != null) {
-            return DotProjectorContract.judgeVoiceReply(first.first, first.second)
+        return when (val result = postCmd(pairing, payload, readTimeoutMs = 12_000)) {
+            is CmdResult.Reply ->
+                DotProjectorContract.judgeVoiceReply(result.code, result.body)
+            is CmdResult.TransportFailed ->
+                DotProjectorContract.Outcome.Failed(result.reason)
         }
-        // Endereço guardado não respondeu: IP de DHCP pode ter mudado.
-        val found = DotProjectorContract.choose(discover(), pairing.deviceId)
-            ?: return DotProjectorContract.Outcome.Failed(
-                DotProjectorContract.NOT_FOUND_REASON
+    }
+
+    /**
+     * Tecla do controle remoto interno (fatia 1, 30/12/2026):
+     * mesmo canal LAN, mesmo pareamento por dispositivo e mesmo
+     * protocolo `remote_key` do Remote/Launcher (escopo navigate,
+     * já coberto). Comando direto, sem manter conexão e sem
+     * Bluetooth no caminho: sucesso só com a pós-condição do
+     * projetor julgada em [RemoteControlContract.judgeKeyReply].
+     * Timeout depois de enviar NÃO reexecuta no mesmo endereço (a
+     * tecla pode já ter andado); só tenta de novo se o projetor
+     * mudou de IP e foi redescoberto pela identidade.
+     */
+    fun sendRemoteKey(key: RemoteKey): RemoteControlContract.Outcome {
+        val pairing = store.pairing()
+            ?: return RemoteControlContract.Outcome.Failed(
+                RemoteControlContract.NOT_PAIRED_REASON
             )
+        val payload = RemoteControlContract.remoteKeyPayload(key)
+        return when (val result = postCmd(pairing, payload, readTimeoutMs = 3_000)) {
+            is CmdResult.Reply ->
+                RemoteControlContract.judgeKeyReply(result.code, result.body, key)
+            is CmdResult.TransportFailed ->
+                RemoteControlContract.Outcome.Failed(result.reason)
+        }
+    }
+
+    private sealed interface CmdResult {
+        data class Reply(val code: Int, val body: String) : CmdResult
+        data class TransportFailed(val reason: String) : CmdResult
+    }
+
+    /**
+     * POST /cmd com redescoberta por device_id quando o endereço
+     * guardado não responde (IP de DHCP mudou). Nunca reexecuta no
+     * mesmo endereço após falha de transporte.
+     */
+    private fun postCmd(
+        pairing: DotProjectorStore.Pairing,
+        payload: String,
+        readTimeoutMs: Int
+    ): CmdResult {
+        val first = httpPost(
+            pairing.ip, pairing.port, "/cmd", pairing.token, payload, readTimeoutMs
+        )
+        if (first != null) return CmdResult.Reply(first.first, first.second)
+        val found = DotProjectorContract.choose(discover(), pairing.deviceId)
+            ?: return CmdResult.TransportFailed(DotProjectorContract.NOT_FOUND_REASON)
         if (found.ip == pairing.ip && found.port == pairing.port) {
-            return DotProjectorContract.Outcome.Failed(
+            return CmdResult.TransportFailed(
                 "o projetor está na rede, mas não respondeu ao comando"
             )
         }
         store.updateAddress(found.ip, found.port)
-        val second = httpPost(found.ip, found.port, "/cmd", pairing.token, payload)
-            ?: return DotProjectorContract.Outcome.Failed(
-                "o projetor mudou de endereço na rede e não respondeu ao comando"
-            )
-        return DotProjectorContract.judgeVoiceReply(second.first, second.second)
+        val second = httpPost(
+            found.ip, found.port, "/cmd", pairing.token, payload, readTimeoutMs
+        ) ?: return CmdResult.TransportFailed(
+            "o projetor mudou de endereço na rede e não respondeu ao comando"
+        )
+        return CmdResult.Reply(second.first, second.second)
     }
 
     /** Prova de canal para a UI: status lite autenticado. */
@@ -469,8 +518,9 @@ class DotProjectorClient(private val ctx: Context) {
 
     /** (código, corpo) ou null em falha de transporte. */
     private fun httpPost(
-        ip: String, port: Int, path: String, token: String?, json: String
-    ): Pair<Int, String>? = http(ip, port, "POST", path, token, json)
+        ip: String, port: Int, path: String, token: String?, json: String,
+        readTimeoutMs: Int = 12_000
+    ): Pair<Int, String>? = http(ip, port, "POST", path, token, json, readTimeoutMs)
 
     private fun httpGet(
         ip: String, port: Int, path: String, token: String?
@@ -478,16 +528,17 @@ class DotProjectorClient(private val ctx: Context) {
 
     private fun http(
         ip: String, port: Int, method: String, path: String,
-        token: String?, json: String?
+        token: String?, json: String?, readTimeoutMs: Int = 12_000
     ): Pair<Int, String>? {
         if (ip.isBlank()) return null
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL("http://$ip:$port$path").openConnection() as HttpURLConnection).apply {
                 connectTimeout = 2_500
-                // Abrir mídia no projetor pode demorar; teto falável,
+                // Abrir mídia no projetor pode demorar (12 s); tecla
+                // do controle tem teto curto (3 s). Teto falável,
                 // não o "tenta mais tarde" de timeout curto.
-                readTimeout = 12_000
+                readTimeout = readTimeoutMs
                 requestMethod = method
                 if (!token.isNullOrBlank()) setRequestProperty("X-Jarvis-Token", token)
                 if (json != null) {
