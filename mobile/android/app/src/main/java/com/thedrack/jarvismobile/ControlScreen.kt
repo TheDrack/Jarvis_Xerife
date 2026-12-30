@@ -187,7 +187,10 @@ fun RemotePage(
 ) {
     val context = LocalContext.current
     val client = remember { DotProjectorClient(context) }
-    val paired = remember { client.isPaired() }
+    // Status reflete a credencial que o controle realmente usa
+    // (remote ou DOT); só DOT declarava "sem pareamento" com o
+    // controle pareado e funcionando (30/12/2026).
+    val paired = remember { client.isAnyPaired() }
     var chip by remember {
         mutableStateOf<String?>(
             if (paired) null else RemoteControlContract.NOT_PAIRED_REASON

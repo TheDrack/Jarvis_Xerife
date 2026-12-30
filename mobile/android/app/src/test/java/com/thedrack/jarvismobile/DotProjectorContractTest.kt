@@ -2,6 +2,7 @@ package com.thedrack.jarvismobile
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -35,6 +36,35 @@ class DotProjectorContractTest {
         // Sem identidade conhecida e dois projetores: não chuta.
         assertNull(DotProjectorContract.choose(listOf(other, moved), null))
         assertEquals(moved, DotProjectorContract.choose(listOf(moved), null))
+    }
+
+    @Test
+    fun pairingCodeFieldAcceptsOnlySixDigits() {
+        // Campo de pareamento (30/12/2026): digitar, colar agrupado
+        // da tela e passar do limite nunca apaga nem trava.
+        assertEquals("", DotProjectorContract.sanitizePairingCode(""))
+        assertEquals("123", DotProjectorContract.sanitizePairingCode("123"))
+        assertEquals(
+            "123456",
+            DotProjectorContract.sanitizePairingCode("123 456")
+        )
+        assertEquals(
+            "123456",
+            DotProjectorContract.sanitizePairingCode("12a34b56c78")
+        )
+        assertEquals(
+            "123456",
+            DotProjectorContract.sanitizePairingCode("1234567")
+        )
+    }
+
+    @Test
+    fun pairButtonOnlyRespondsWithCompleteCode() {
+        assertFalse(DotProjectorContract.isCompletePairingCode(""))
+        assertFalse(DotProjectorContract.isCompletePairingCode("12345"))
+        assertTrue(DotProjectorContract.isCompletePairingCode("123456"))
+        assertFalse(DotProjectorContract.isCompletePairingCode("1234567"))
+        assertFalse(DotProjectorContract.isCompletePairingCode("12345a"))
     }
 
     @Test
