@@ -3,26 +3,34 @@ package com.thedrack.jarvismobile
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -32,161 +40,89 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import java.util.concurrent.Executors
 
 /**
- * Aba Controle (30/12/2026): grade estilo Launcher com as
- * ferramentas do Jarvis em vez dos apps do aparelho, controle
- * remoto interno em destaque. Wake word/DOT e controle moram no
- * mesmo app e no mesmo pareamento por dispositivo; o app Remote
- * separado continua instalado como reserva até o módulo interno
- * estar 100% funcional e provado (docs/REMOTE_NO_MOBILE.md).
+ * Padrão de launcher multiplataforma (Comandante, 30/12/2026):
+ * em qualquer plataforma o Jarvis abre numa tela inicial tipo
+ * launcher, com um botão para cada ferramenta; o design se adapta
+ * ao tamanho da tela, o padrão é o mesmo. Esta Home do Mobile é a
+ * primeira aplicação do padrão fora do projetor: todas as
+ * ferramentas à mostra (controle remoto e conversa exclusiva entre
+ * elas) e, na parte de baixo do app, os botões de configuração
+ * levando a telas de configuração específicas por área.
+ *
+ * A página do controle remoto mantém o design anterior do app
+ * Jarvis Remote que o Comandante aprovou: mesmo padrão de botões,
+ * mesma posição e mesmo tamanho (medidas portadas de
+ * mobile/projector/remote MainActivity.buildRemotePanel/buildUi).
+ * Ferramenta ainda em fatia (touchpad, laser, cantos, teclado,
+ * atalhos) aparece na posição dela e declara o estado ao toque —
+ * nada finge funcionar. O Remote separado segue como reserva até
+ * o módulo interno estar 100% funcional e provado
+ * (docs/REMOTE_NO_MOBILE.md).
  */
 @Composable
-fun ControlTab(
-    projectorStatus: String,
-    speechReady: Boolean,
-    onOpenTab: (Int) -> Unit,
-    onSpeak: () -> Unit
+fun HomeLauncherGrid(
+    onOpenPage: (String) -> Unit,
+    onOpenSeparateRemote: () -> Unit
 ) {
-    val context = LocalContext.current
     val tools = remember { JarvisToolGrid.tools() }
-    var selectedId by remember { mutableStateOf(JarvisToolGrid.featured().id) }
-    val selected = tools.first { it.id == selectedId }
     var notice by remember { mutableStateOf<String?>(null) }
 
-    fun openSeparateRemote() {
-        val intent = context.packageManager
-            .getLaunchIntentForPackage(DotProjectorContract.REMOTE_PACKAGE)
-        if (intent != null) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-        } else {
-            notice = "Jarvis Remote separado não encontrado neste aparelho."
+    HudLabel("Ferramentas do Jarvis", tag = "LAUNCHER")
+    Text(
+        "Tela inicial igual à do Launcher: um botão para cada " +
+            "ferramenta do Jarvis. Configurações ficam na barra de baixo.",
+        style = MaterialTheme.typography.bodySmall,
+        color = JarvisColors.Muted
+    )
+    tools.chunked(3).forEach { rowTools ->
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            rowTools.forEach { tool ->
+                ToolTile(tool = tool, modifier = Modifier.weight(1f)) {
+                    when {
+                        tool.id == "remote-separado" -> onOpenSeparateRemote()
+                        tool.targetPage != null -> onOpenPage(tool.targetPage)
+                        else -> notice = tool.subtitle
+                    }
+                }
+            }
+            repeat(3 - rowTools.size) { Spacer(Modifier.weight(1f)) }
         }
     }
-
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        HudLabel("Ferramentas do Jarvis", tag = "CONTROLE")
-        Text(
-            "Mesma grade do Launcher, com as ferramentas do Jarvis em vez " +
-                "dos apps do aparelho. Controle e wake word no mesmo app.",
-            style = MaterialTheme.typography.bodySmall,
-            color = JarvisColors.Muted
-        )
-
-        // Destaque: controle remoto interno, largura inteira.
-        val featured = JarvisToolGrid.featured()
-        ToolTile(
-            tool = featured,
-            selected = selectedId == featured.id,
-            modifier = Modifier.fillMaxWidth()
-        ) { selectedId = featured.id }
-
-        // Restante da grade: 3 colunas, geometria fixa.
-        tools.filter { !it.featured }.chunked(3).forEach { rowTools ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                rowTools.forEach { tool ->
-                    ToolTile(
-                        tool = tool,
-                        selected = selectedId == tool.id,
-                        modifier = Modifier.weight(1f)
-                    ) { selectedId = tool.id }
-                }
-                repeat(3 - rowTools.size) { Spacer(Modifier.weight(1f)) }
-            }
-        }
-
-        when (selected.id) {
-            "controle-remoto" -> RemoteModule(
-                projectorStatus = projectorStatus,
-                onOpenSeparateRemote = ::openSeparateRemote,
-                onOpenPairing = { onOpenTab(0) }
-            )
-            "remote-separado" -> HudPanel("Remote separado · reserva", tag = "RESERVA") {
-                Text(
-                    "O app atual não aposenta agora: só quando o módulo " +
-                        "interno estiver 100% funcional e provado " +
-                        "(${RemoteRetirement.provenCount()}/" +
-                        "${RemoteRetirement.totalCount()} critérios provados). " +
-                        "Touchpad, Laser, cantos e voz do controle ainda " +
-                        "moram nele.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Button(
-                    onClick = ::openSeparateRemote,
-                    modifier = Modifier.padding(top = 8.dp)
-                ) { Text("Abrir Jarvis Remote (reserva)") }
-            }
-            "touchpad-laser" -> HudPanel("Touchpad e Laser · fatia seguinte", tag = "EM FATIA") {
-                Text(
-                    "Ainda não está no Mobile: touchpad com setas, clique " +
-                        "na posição exibida e botão Laser escrito entram na " +
-                        "próxima fatia, com Wi-Fi de fallback declarado. " +
-                        "Até lá, o Remote separado cobre.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Button(
-                    onClick = ::openSeparateRemote,
-                    modifier = Modifier.padding(top = 8.dp)
-                ) { Text("Abrir no Remote (reserva)") }
-            }
-            else -> HudPanel(selected.title, tag = selected.state.label.uppercase()) {
-                Text(selected.subtitle, style = MaterialTheme.typography.bodySmall)
-                if (selected.id == "dot-voz") {
-                    Button(
-                        onClick = onSpeak,
-                        enabled = speechReady,
-                        modifier = Modifier.padding(top = 8.dp)
-                    ) { Text("Testar voz neste aparelho") }
-                }
-                selected.targetTab?.let { tab ->
-                    Button(
-                        onClick = { onOpenTab(tab) },
-                        modifier = Modifier.padding(top = 8.dp)
-                    ) { Text("Abrir ${selected.title}") }
-                }
-            }
-        }
-
-        notice?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = JarvisColors.Amber)
-        }
-        Spacer(Modifier.padding(bottom = 16.dp))
+    notice?.let {
+        Text(it, style = MaterialTheme.typography.bodySmall, color = JarvisColors.Amber)
     }
 }
 
 @Composable
 private fun ToolTile(
     tool: JarvisTool,
-    selected: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Card(
-        modifier = modifier.clickable(onClick = onClick),
+        modifier = modifier.height(104.dp).clickable(onClick = onClick),
         shape = RoundedCornerShape(2.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (selected) {
-                JarvisColors.Panel
-            } else {
-                JarvisColors.Bg
-            }
-        ),
-        border = BorderStroke(
-            if (selected) 2.dp else 1.dp,
-            if (selected) JarvisColors.Mint else JarvisColors.Line
-        )
+        colors = CardDefaults.cardColors(containerColor = JarvisColors.Bg),
+        border = BorderStroke(1.dp, JarvisColors.Line)
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -207,61 +143,63 @@ private fun ToolTile(
                 style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.padding(top = 6.dp)
             )
-            if (tool.featured) {
-                Text(
-                    tool.subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = JarvisColors.Muted,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-            }
         }
     }
 }
 
-/**
- * Módulo de controle interno, fatia 1: D-pad/OK/voltar/home/volume
- * (+ play/pause) por Wi-Fi direto, comando sem manter conexão,
- * sucesso só com a pós-condição do projetor. Cantos do D-pad ficam
- * nomeados e desligados até a fatia deles (Power com confirmação,
- * sleep, anterior, seguinte) — nada de botão que finge funcionar.
- */
+// ---------------------------------------------------------------------
+// Página do controle remoto: layout exato do Jarvis Remote atual.
+// Medidas portadas (dp): raiz padding 14/12/14/14 sobre gradiente
+// rgb(10,20,42)->rgb(5,9,20); cabeçalho 3 células altura 56 com
+// pesos 1.15/1.55/0.55 e margens 4; D-pad peso 3 + volume peso 1;
+// botão minHeight 52, margens 4, raio 16, fundo rgb(18,38,68),
+// pressionado rgb(0,110,160), borda rgb(38,68,110), texto branco
+// bold 16 (OK 24); Home/Laser/Voltar pesos iguais, Laser min 50;
+// barra Teclado/Voz/Atalhos pesos iguais; touchpad quadrado com
+// setas 46dp margens 6 nos 8 pontos, barra de scroll 52dp;
+// cliques minHeight 54. Cantos do D-pad (Power/Sleep/Anterior/
+// Seguinte) ocupam os espaços vagos, como no Remote instalado.
+// ---------------------------------------------------------------------
+
+private val RemoteFill = Color(18, 38, 68)
+private val RemotePressed = Color(0, 110, 160)
+private val RemoteBorder = Color(38, 68, 110)
+private val RemoteCyan = Color(0, 200, 255)
+private val RemotePadFill = Color(10, 24, 44)
+private val RemotePadBorder = Color(0, 140, 190)
+private val RemotePadText = Color(140, 220, 180)
+
 @Composable
-private fun RemoteModule(
+fun RemotePage(
     projectorStatus: String,
-    onOpenSeparateRemote: () -> Unit,
-    onOpenPairing: () -> Unit
+    onOpenConfig: () -> Unit,
+    onOpenVoice: () -> Unit
 ) {
     val context = LocalContext.current
     val client = remember { DotProjectorClient(context) }
     val paired = remember { client.isPaired() }
-    var status by remember {
-        mutableStateOf(
-            if (paired) {
-                "Pronto. Aperte uma tecla: sucesso só quando o projetor confirmar."
-            } else {
-                RemoteControlContract.NOT_PAIRED_REASON
-            }
+    var chip by remember {
+        mutableStateOf<String?>(
+            if (paired) null else RemoteControlContract.NOT_PAIRED_REASON
         )
     }
     var busyKey by remember { mutableStateOf<RemoteKey?>(null) }
     val executor = remember { Executors.newSingleThreadExecutor() }
-    DisposableEffect(Unit) {
-        onDispose { executor.shutdownNow() }
-    }
+    DisposableEffect(Unit) { onDispose { executor.shutdownNow() } }
 
     fun press(key: RemoteKey) {
         // Fila serial: ordem do toque é a ordem no projetor; cada
-        // aperto é um comando direto, sem conexão mantida.
+        // aperto é um comando direto, sem conexão mantida e sem
+        // depender de Bluetooth (Wi-Fi direto primeiro e sempre).
         busyKey = key
-        status = "Enviando ${key.label} pelo Wi-Fi…"
+        chip = "Enviando ${key.label} pelo Wi-Fi…"
         executor.execute {
             val started = System.currentTimeMillis()
             val outcome = client.sendRemoteKey(key)
             val elapsed = System.currentTimeMillis() - started
             Handler(Looper.getMainLooper()).post {
                 busyKey = null
-                status = when (outcome) {
+                chip = when (outcome) {
                     is RemoteControlContract.Outcome.Executed ->
                         "${key.label} confirmado pelo projetor " +
                             "(${elapsed} ms ida e volta" +
@@ -274,95 +212,322 @@ private fun RemoteModule(
         }
     }
 
-    HudPanel("Controle remoto · projetor", tag = "HY320") {
-        Text(
-            RemoteTransportRouter.declareKeyTransport(paired),
-            style = MaterialTheme.typography.bodySmall,
-            color = JarvisColors.Muted
-        )
-        Text(
-            projectorStatus,
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(top = 4.dp)
-        )
-        if (!paired) {
-            Button(onClick = onOpenPairing, modifier = Modifier.padding(top = 8.dp)) {
-                Text("Parear na aba Início")
+    fun emFatia(oQue: String) {
+        chip = "$oQue ainda está em fatia no Mobile; " +
+            "o Remote separado (reserva) cobre até lá."
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(10, 20, 42), Color(5, 9, 20))
+                )
+            )
+            .padding(start = 14.dp, top = 12.dp, end = 14.dp, bottom = 14.dp)
+    ) {
+        // Lado do touchpad: mesma fórmula do Remote (quadrado que
+        // cabe sem rolar), com o orçamento de altura desta página.
+        val sideByWidth = (maxWidth.value - 28 - 52 - 14).toInt()
+        val chromeDp = 64 + 180 + 60 + 60 + 62 + 12
+        val sideByHeight = (maxHeight.value - chromeDp).toInt()
+        val sideDp = maxOf(226, minOf(340, minOf(sideByWidth, sideByHeight)))
+
+        Column(
+            modifier = Modifier.fillMaxSize()
+                .verticalScroll(rememberScrollState())
+        ) {
+            // Cabeçalho: conectar | status | configurações (⋮).
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Box(Modifier.weight(1.15f)) {
+                    RemoteButton(
+                        label = "🔵 Wi-Fi",
+                        textSize = 15,
+                        heightDp = 56,
+                        onClick = onOpenConfig
+                    )
+                }
+                Box(
+                    Modifier.weight(1.55f).padding(4.dp).height(56.dp)
+                        .background(Color(10, 28, 48), RoundedCornerShape(20.dp))
+                        .border(1.dp, RemoteBorder, RoundedCornerShape(20.dp))
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        if (paired) "● pareado · Wi-Fi direto"
+                        else "● sem pareamento",
+                        color = RemotePadText,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                }
+                Box(Modifier.weight(0.55f)) {
+                    RemoteButton(
+                        label = "⋮",
+                        textSize = 24,
+                        heightDp = 56,
+                        onClick = onOpenConfig
+                    )
+                }
             }
-        }
 
-        Spacer(Modifier.height(12.dp))
-        // D-pad 3x3 com cantos nomeados (fatia seguinte), como no Remote.
-        DPadRow(
-            left = { CornerPlaceholder("Power") },
-            center = { KeyButton(RemoteKey.UP, busyKey, ::press) },
-            right = { CornerPlaceholder("Sleep") }
-        )
-        DPadRow(
-            left = { KeyButton(RemoteKey.LEFT, busyKey, ::press) },
-            center = { KeyButton(RemoteKey.OK, busyKey, ::press, primary = true) },
-            right = { KeyButton(RemoteKey.RIGHT, busyKey, ::press) }
-        )
-        DPadRow(
-            left = { CornerPlaceholder("◂◂ Anterior") },
-            center = { KeyButton(RemoteKey.DOWN, busyKey, ::press) },
-            right = { CornerPlaceholder("Seguinte ▸▸") }
-        )
+            // D-pad quadrado (peso 3) + volume/play à direita (peso 1).
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(3f)) {
+                    Row(Modifier.fillMaxWidth()) {
+                        Box(Modifier.weight(1f)) {
+                            CornerButton("Power") {
+                                chip = "Power entra na fatia dos cantos, com " +
+                                    "confirmação e decisão de escopo; até lá, " +
+                                    "o Remote separado cobre."
+                            }
+                        }
+                        Box(Modifier.weight(1f)) {
+                            KeyButton(RemoteKey.UP, busyKey, ::press)
+                        }
+                        Box(Modifier.weight(1f)) {
+                            CornerButton("Sleep") { emFatia("Sleep (tela)") }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth()) {
+                        Box(Modifier.weight(1f)) {
+                            KeyButton(RemoteKey.LEFT, busyKey, ::press)
+                        }
+                        Box(Modifier.weight(1f)) {
+                            KeyButton(RemoteKey.OK, busyKey, ::press, textSize = 24)
+                        }
+                        Box(Modifier.weight(1f)) {
+                            KeyButton(RemoteKey.RIGHT, busyKey, ::press)
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth()) {
+                        Box(Modifier.weight(1f)) {
+                            CornerButton("◂◂") { emFatia("Vídeo anterior") }
+                        }
+                        Box(Modifier.weight(1f)) {
+                            KeyButton(RemoteKey.DOWN, busyKey, ::press)
+                        }
+                        Box(Modifier.weight(1f)) {
+                            CornerButton("▸▸") { emFatia("Vídeo seguinte") }
+                        }
+                    }
+                }
+                Column(Modifier.weight(1f)) {
+                    KeyButton(RemoteKey.VOL_UP, busyKey, ::press)
+                    KeyButton(RemoteKey.VOL_DOWN, busyKey, ::press)
+                    KeyButton(RemoteKey.PLAY_PAUSE, busyKey, ::press)
+                }
+            }
 
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(Modifier.weight(1f)) { KeyButton(RemoteKey.BACK, busyKey, ::press) }
-            Box(Modifier.weight(1f)) { KeyButton(RemoteKey.HOME, busyKey, ::press) }
-            Box(Modifier.weight(1f)) { KeyButton(RemoteKey.PLAY_PAUSE, busyKey, ::press) }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(Modifier.weight(1f)) { KeyButton(RemoteKey.VOL_DOWN, busyKey, ::press) }
-            Box(Modifier.weight(1f)) { KeyButton(RemoteKey.VOL_UP, busyKey, ::press) }
-        }
+            // Home, Laser escrito e Voltar, pesos iguais.
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Box(Modifier.weight(1f)) {
+                    KeyButton(RemoteKey.HOME, busyKey, ::press)
+                }
+                Box(Modifier.weight(1f)) {
+                    RemoteButton(
+                        label = "Laser",
+                        heightDp = 52,
+                        onClick = { emFatia("O Laser") }
+                    )
+                }
+                Box(Modifier.weight(1f)) {
+                    KeyButton(RemoteKey.BACK, busyKey, ::press)
+                }
+            }
 
-        Text(
-            status,
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(top = 10.dp)
-                .background(JarvisColors.Bg)
-                .padding(8.dp)
-                .fillMaxWidth()
-        )
-        Text(
-            "Remote separado segue como reserva até 100% " +
-                "(${RemoteRetirement.provenCount()}/" +
-                "${RemoteRetirement.totalCount()} critérios provados; " +
-                "implementado sem prova física não conta).",
-            style = MaterialTheme.typography.bodySmall,
-            color = JarvisColors.Muted,
-            modifier = Modifier.padding(top = 8.dp)
-        )
-        OutlinedButton(
-            onClick = onOpenSeparateRemote,
-            modifier = Modifier.padding(top = 8.dp)
-        ) { Text("Abrir Remote separado (reserva)") }
+            // Teclado, Voz e Atalhos dividem a mesma barra.
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Box(Modifier.weight(1f)) {
+                    RemoteButton(
+                        label = "⌨ Teclado",
+                        onClick = { emFatia("O teclado do controle") }
+                    )
+                }
+                Box(Modifier.weight(1f)) {
+                    RemoteButton(label = "🎤 Voz", onClick = onOpenVoice)
+                }
+                Box(Modifier.weight(1f)) {
+                    RemoteButton(
+                        label = "⚡ Atalhos",
+                        onClick = { emFatia("Os atalhos do controle") }
+                    )
+                }
+            }
+
+            // Touchpad quadrado + barra de scroll vertical à direita.
+            Row(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                Box(
+                    Modifier.size(sideDp.dp)
+                        .background(RemotePadFill, RoundedCornerShape(22.dp))
+                        .border(1.dp, RemotePadBorder, RoundedCornerShape(22.dp))
+                        .pointerInput(Unit) {
+                            detectDragGestures(
+                                onDragStart = { emFatia("O touchpad") },
+                                onDrag = { change, _ -> change.consume() }
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "🖱️ TOUCHPAD\narraste no centro\nsegure as setas",
+                        color = RemotePadText,
+                        fontSize = 16.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    val arrows = listOf(
+                        "↖" to Alignment.TopStart,
+                        "↑" to Alignment.TopCenter,
+                        "↗" to Alignment.TopEnd,
+                        "←" to Alignment.CenterStart,
+                        "→" to Alignment.CenterEnd,
+                        "↙" to Alignment.BottomStart,
+                        "↓" to Alignment.BottomCenter,
+                        "↘" to Alignment.BottomEnd
+                    )
+                    arrows.forEach { (glyph, alignment) ->
+                        Box(
+                            Modifier.align(alignment).padding(6.dp).size(46.dp)
+                                .background(
+                                    Color(16, 44, 80).copy(alpha = 0.67f),
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .border(
+                                    1.dp, Color(0, 160, 210),
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onPress = { emFatia("As setas do touchpad") }
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(glyph, color = Color(180, 240, 255), fontSize = 18.sp)
+                        }
+                    }
+                    // Chip de estado sobre o touchpad, como o chip de
+                    // voz do Remote: nada no layout se desloca.
+                    chip?.let { message ->
+                        Box(
+                            Modifier.align(Alignment.TopCenter)
+                                .padding(8.dp)
+                                .background(
+                                    Color(8, 24, 48).copy(alpha = 0.88f),
+                                    RoundedCornerShape(16.dp)
+                                )
+                                .border(
+                                    1.dp, Color(0, 160, 210),
+                                    RoundedCornerShape(16.dp)
+                                )
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                message,
+                                color = Color(191, 233, 255),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+                Column(
+                    Modifier.width(52.dp).height(sideDp.dp)
+                        .padding(start = 6.dp)
+                ) {
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        RemoteButton(
+                            label = "▲",
+                            textSize = 22,
+                            fillHeight = true,
+                            onClick = { emFatia("A barra de scroll") }
+                        )
+                    }
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        RemoteButton(
+                            label = "▼",
+                            textSize = 22,
+                            fillHeight = true,
+                            onClick = { emFatia("A barra de scroll") }
+                        )
+                    }
+                }
+            }
+
+            // Cliques esquerdo e direito abaixo do touchpad.
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Box(Modifier.weight(1f)) {
+                    RemoteButton(
+                        label = "🖱 Esquerdo",
+                        heightDp = 54,
+                        onClick = { emFatia("O clique do touchpad") }
+                    )
+                }
+                Box(Modifier.weight(1f)) {
+                    RemoteButton(
+                        label = "🖱 Direito",
+                        heightDp = 54,
+                        onClick = { emFatia("O clique do touchpad") }
+                    )
+                }
+            }
+
+            Text(
+                projectorStatus + " Remote separado segue como reserva " +
+                    "até 100% (${RemoteRetirement.provenCount()}/" +
+                    "${RemoteRetirement.totalCount()} critérios provados).",
+                style = MaterialTheme.typography.bodySmall,
+                color = JarvisColors.Muted,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+        }
     }
 }
 
+/** Botão no padrão exato do Remote: margens 4, raio 16, bold 16. */
 @Composable
-private fun DPadRow(
-    left: @Composable () -> Unit,
-    center: @Composable () -> Unit,
-    right: @Composable () -> Unit
+private fun RemoteButton(
+    label: String,
+    textSize: Int = 16,
+    heightDp: Int = 52,
+    fillHeight: Boolean = false,
+    muted: Boolean = false,
+    onClick: () -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    Box(
+        Modifier.padding(4.dp).fillMaxWidth()
+            .then(if (fillHeight) Modifier.fillMaxHeight() else Modifier.height(heightDp.dp))
+            .background(
+                if (pressed) RemotePressed else RemoteFill,
+                RoundedCornerShape(16.dp)
+            )
+            .border(
+                1.dp,
+                if (pressed) RemoteCyan else RemoteBorder,
+                RoundedCornerShape(16.dp)
+            )
+            .clickable(interactionSource = interaction, indication = null) { onClick() }
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { left() }
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { center() }
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { right() }
+        Text(
+            label,
+            color = if (muted) Color(140, 170, 205) else Color.White,
+            fontSize = textSize.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
     }
 }
 
@@ -371,33 +536,94 @@ private fun KeyButton(
     key: RemoteKey,
     busyKey: RemoteKey?,
     onPress: (RemoteKey) -> Unit,
-    primary: Boolean = false
+    textSize: Int = 16
 ) {
-    Button(
-        onClick = { onPress(key) },
-        modifier = Modifier.fillMaxWidth().height(if (primary) 64.dp else 56.dp)
+    RemoteButton(
+        label = if (busyKey == key) "…" else key.label,
+        textSize = textSize,
+        onClick = { onPress(key) }
+    )
+}
+
+/**
+ * Canto do D-pad na posição e tamanho do Remote instalado.
+ * Power e Sleep são símbolos vetoriais desenhados (a fonte do
+ * aparelho não renderiza o glifo, como no Remote 5.9); anterior e
+ * seguinte são ◂◂/▸▸. Em fatia: toque declara, não finge função.
+ */
+@Composable
+private fun CornerButton(kind: String, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    Box(
+        Modifier.padding(4.dp).fillMaxWidth().height(52.dp)
+            .background(
+                if (pressed) RemotePressed else RemoteFill,
+                RoundedCornerShape(16.dp)
+            )
+            .border(
+                1.dp,
+                if (pressed) RemoteCyan else RemoteBorder,
+                RoundedCornerShape(16.dp)
+            )
+            .clickable(interactionSource = interaction, indication = null) { onClick() },
+        contentAlignment = Alignment.Center
     ) {
-        Text(
-            if (busyKey == key) "…" else key.label,
-            textAlign = TextAlign.Center
-        )
+        when (kind) {
+            "Power" -> Canvas(Modifier.size(26.dp)) {
+                val stroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                drawArc(
+                    color = Color(255, 150, 130),
+                    startAngle = -55f,
+                    sweepAngle = 290f,
+                    useCenter = false,
+                    topLeft = Offset(size.width * 0.14f, size.height * 0.18f),
+                    size = Size(size.width * 0.72f, size.height * 0.72f),
+                    style = stroke
+                )
+                drawLine(
+                    color = Color(255, 150, 130),
+                    start = Offset(size.width / 2f, size.height * 0.04f),
+                    end = Offset(size.width / 2f, size.height * 0.46f),
+                    strokeWidth = 3.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+            "Sleep" -> Canvas(Modifier.size(26.dp)) {
+                drawCircle(
+                    color = Color(191, 233, 255),
+                    radius = size.minDimension * 0.42f,
+                    center = center
+                )
+                drawCircle(
+                    color = RemoteFill,
+                    radius = size.minDimension * 0.36f,
+                    center = Offset(
+                        center.x + size.width * 0.22f,
+                        center.y - size.height * 0.16f
+                    )
+                )
+            }
+            else -> Text(
+                kind,
+                color = Color(140, 170, 205),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+        }
     }
 }
 
-/** Canto reservado e desligado: nomeia a fatia, não finge função. */
-@Composable
-private fun CornerPlaceholder(label: String) {
-    Box(
-        modifier = Modifier.fillMaxWidth().height(56.dp)
-            .background(JarvisColors.Bg, RoundedCornerShape(2.dp))
-            .padding(4.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            "$label\nfatia seguinte",
-            style = MaterialTheme.typography.labelSmall,
-            color = JarvisColors.Dim,
-            textAlign = TextAlign.Center
-        )
+/** Abre o app Remote separado (reserva); devolve false se ausente. */
+fun openSeparateRemote(context: android.content.Context): Boolean {
+    val intent = context.packageManager
+        .getLaunchIntentForPackage(DotProjectorContract.REMOTE_PACKAGE)
+    return if (intent != null) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        true
+    } else {
+        false
     }
 }

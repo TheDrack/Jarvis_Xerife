@@ -154,8 +154,25 @@ class RemoteControlTest {
         assertEquals(1, tools.count { it.featured })
         assertEquals(tools.size, tools.map { it.id }.distinct().size)
         // Controle interno mora na própria aba; o resto abre a aba dona.
-        assertNull(tools.first { it.id == "controle-remoto" }.targetTab)
-        assertEquals(3, tools.first { it.id == "mundo" }.targetTab)
+        assertEquals(
+            JarvisPages.CONTROLE,
+            tools.first { it.id == "controle-remoto" }.targetPage
+        )
+        assertEquals(
+            JarvisPages.CONVERSA,
+            tools.first { it.id == "conversa" }.targetPage
+        )
+        assertEquals(
+            JarvisPages.MUNDO,
+            tools.first { it.id == "mundo" }.targetPage
+        )
+        assertNull(tools.first { it.id == "remote-separado" }.targetPage)
+        // Launcher: toda ferramenta pronta abre página interna;
+        // conversa é ferramenta exclusiva do assistente.
+        assertTrue(
+            tools.filter { it.state == JarvisToolState.PRONTA }
+                .all { it.targetPage != null }
+        )
         // O que ainda não está no Mobile declara estado, não finge pronto.
         assertEquals(
             JarvisToolState.EM_FATIA,
@@ -197,5 +214,21 @@ class RemoteControlTest {
             RemoteRetirement.criteria().size,
             RemoteRetirement.criteria().map { it.id }.distinct().size
         )
+    }
+
+    @Test
+    fun settingsBarOpensSpecificConfigPages() {
+        val entries = JarvisSettingsBar.entries()
+        assertEquals(JarvisPages.HOME, entries.first().page)
+        assertEquals(
+            listOf(
+                JarvisPages.CFG_CONTROLE,
+                JarvisPages.CFG_CONEXAO,
+                JarvisPages.CFG_VOZ,
+                JarvisPages.CFG_SESSAO
+            ),
+            entries.drop(1).map { it.page }
+        )
+        assertEquals(entries.size, entries.map { it.page }.distinct().size)
     }
 }
