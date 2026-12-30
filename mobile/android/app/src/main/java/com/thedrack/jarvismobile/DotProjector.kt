@@ -118,6 +118,21 @@ object DotProjectorContract {
         return payload.toString()
     }
 
+    const val PAIRING_CODE_LENGTH = 6
+
+    /**
+     * Campo de código de pareamento (correção 30/12/2026): só
+     * dígitos, no máximo 6. Colar "123 456" da tela agrupada do
+     * projetor também entra; letra/espaço nunca apaga o que já
+     * foi digitado.
+     */
+    fun sanitizePairingCode(input: String): String =
+        input.filter { it.isDigit() }.take(PAIRING_CODE_LENGTH)
+
+    /** Botão Parear só responde com o código completo. */
+    fun isCompletePairingCode(code: String): Boolean =
+        code.length == PAIRING_CODE_LENGTH && code.all { it.isDigit() }
+
     fun pairClaimPayload(code: String, function: String = "dot"): String =
         JSONObject()
             .put("code", code.trim())
@@ -318,6 +333,14 @@ class DotProjectorClient(private val ctx: Context) {
     fun isPaired(): Boolean = store.isPaired()
     fun isRemotePaired(): Boolean = remoteStore.isPaired()
 
+    /**
+     * Controle interno funciona com qualquer das credenciais do
+     * dispositivo (remote preferida, DOT de reserva): o status da
+     * página do controle tem que refletir isso, senão declara
+     * "sem pareamento" com botão funcionando (30/12/2026).
+     */
+    fun isAnyPaired(): Boolean = isRemotePaired() || isPaired()
+
     /** Descobre projetores Jarvis na LAN (identidade, sem token). */
     fun discover(timeoutMs: Int = 1_600): List<DotProjectorContract.Candidate> {
         val found = LinkedHashMap<String, DotProjectorContract.Candidate>()
@@ -373,8 +396,8 @@ class DotProjectorClient(private val ctx: Context) {
      * presença; token novo nasce no projetor e só o hash fica lá.
      */
     fun pair(code: String, function: String = "dot"): PairResult {
-        val clean = code.trim()
-        if (clean.length != 6 || !clean.all { it.isDigit() }) {
+        val clean = DotProjectorContract.sanitizePairingCode(code)
+        if (!DotProjectorContract.isCompletePairingCode(clean)) {
             return PairResult.Failed("O código de pareamento tem 6 dígitos, como na tela do projetor.")
         }
         val candidates = discover()
@@ -528,12 +551,26 @@ class DotProjectorClient(private val ctx: Context) {
         }
     }
 
-    /** Catálogo de apps do projetor para os atalhos (GET /apps). */
+    /**
+     * Catálogo de apps do projetor para os atalhos (GET /apps).
+     * Mesma credencial do resto do controle (remote ou DOT) e
+     * mesma redescoberta por device_id se o IP de DHCP mudou;
+     * antes só lia a credencial DOT e atalhos vinham vazios com
+     * só o controle pareado (30/12/2026).
+     */
     fun fetchApps(): List<Pair<String, String>> {
-        val pairing = store.pairing() ?: return emptyList()
-        val reply = httpGet(pairing.ip, pairing.port, "/apps?lite=1", pairing.token)
-            ?: return emptyList()
-        if (reply.first !in 200..299) return emptyList()
+        val owner = if (remoteStore.isPaired()) remoteStore else store
+        val pairing = owner.pairing() ?: return emptyList()
+        var reply = httpGet(pairing.ip, pairing.port, "/apps?lite=1", pairing.token)
+        if (reply == null || reply.first !in 200..299) {
+            val found = DotProjectorContract.choose(discover(), pairing.deviceId)
+                ?: return emptyList()
+            if (found.ip != pairing.ip || found.port != pairing.port) {
+                owner.updateAddress(found.ip, found.port)
+                reply = httpGet(found.ip, found.port, "/apps?lite=1", pairing.token)
+            }
+        }
+        if (reply == null || reply.first !in 200..299) return emptyList()
         val root = runCatching { JSONObject(reply.second) }.getOrNull()
             ?: return emptyList()
         val apps = root.optJSONArray("apps") ?: return emptyList()
@@ -583,22 +620,31 @@ class DotProjectorClient(private val ctx: Context) {
         return CmdResult.Reply(second.first, second.second)
     }
 
-    /** Prova de canal para a UI: status lite autenticado. */
+    /**
+     * Prova de canal para a UI: status lite autenticado. Prova a
+     * credencial que existir (DOT ou controle) e declara qual;
+     * antes, só com o controle pareado, dizia "DOT não pareado"
+     * mesmo com o canal vivo (30/12/2026).
+     */
     fun testChannel(): String {
-        val pairing = store.pairing()
-            ?: return "DOT ainda não pareado com o projetor."
+        val dotPairing = store.pairing()
+        val owner = if (dotPairing != null) store else remoteStore
+        val pairing = dotPairing ?: remoteStore.pairing()
+            ?: return "Nenhum pareamento neste celular ainda: pareia " +
+                "pelo celular (sem código) ou com o código da tela."
+        val who = if (dotPairing != null) "ao DOT" else "ao controle"
         val reply = httpGet(pairing.ip, pairing.port, "/status?lite=1", pairing.token)
         if (reply != null && reply.first in 200..299) {
-            return "Canal com o projetor provado: ele respondeu ao DOT."
+            return "Canal com o projetor provado: ele respondeu $who."
         }
         val found = DotProjectorContract.choose(discover(), pairing.deviceId)
             ?: return "Projetor não encontrado nesta rede."
-        store.updateAddress(found.ip, found.port)
+        owner.updateAddress(found.ip, found.port)
         val retry = httpGet(found.ip, found.port, "/status?lite=1", pairing.token)
         return if (retry != null && retry.first in 200..299) {
             "Canal com o projetor provado no endereço novo dele."
         } else {
-            "Projetor encontrado, mas recusou o DOT; pareie de novo."
+            "Projetor encontrado, mas recusou o pareamento; pareie de novo."
         }
     }
 
