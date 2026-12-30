@@ -13,6 +13,12 @@ sealed interface DotIntent {
     data object Mute : DotIntent
     /** Comando de mídia/projetor resolvido pelo agente (LAN/nuvem). */
     data class Media(val text: String) : DotIntent
+    /**
+     * Comando pré-pronto do controle (vocabulário do Remote):
+     * executa no projetor pelo canal LAN pareado, parser
+     * determinístico dele, sem IA e sem Render.
+     */
+    data class Projector(val text: String) : DotIntent
     /** Mídia via agente + volume local no mesmo comando composto. */
     data class MediaAndVolume(val text: String, val volume: Volume) : DotIntent
     /** Power, pagamento, dispatch, credencial: exige confirmação. */
@@ -27,6 +33,33 @@ object DotParser {
         "payment" to listOf("paga", "pagar", "pix", "transfere", "transferir", "compra", "comprar"),
         "credential" to listOf("senha", "token", "codigo de pareamento"),
         "agent.dispatch" to listOf("manda o agente", "despacha", "executa no termux", "roda no termux")
+    )
+
+    // Vocabulário pré-pronto do Remote que o Launcher executa
+    // local (home/voltar/ok/setas/abrir app/parar de falar).
+    // Frase exata ou prefixo de abertura; resto não vira chute.
+    private val projectorExact = setOf(
+        "home", "inicio", "tela inicial", "menu principal",
+        "vai pra home", "vai para home", "volta pra home",
+        "voltar", "volta", "retorna",
+        "ok", "confirma", "clica", "seleciona", "enter", "aperta ok",
+        "pra cima", "para cima", "cima", "sobe",
+        "pra baixo", "para baixo", "baixo", "desce",
+        "pra esquerda", "para esquerda", "esquerda",
+        "pra direita", "para direita", "direita",
+        "para de falar", "pare de falar", "cala a boca", "fica quieto",
+        "proximo", "proximo video", "seguinte", "video seguinte",
+        "anterior", "video anterior",
+        "musicas boas", "toca musicas boas", "coloca musicas boas",
+        "transmitir tela", "transmite a tela", "espelhar tela",
+        "quem esta assistindo", "troca pro perfil kids",
+        "troca para o perfil kids", "coloca no perfil kids",
+        "coloca no meu perfil", "troca pro meu perfil"
+    )
+    private val projectorPrefixes = listOf(
+        "abre ", "abrir ", "abra ", "lanca ", "inicia ",
+        "entra no ", "entra na ", "vai pro ", "vai para o ",
+        "vai pra ", "vai para a "
     )
 
     private val mediaHints = listOf(
@@ -71,6 +104,21 @@ object DotParser {
         }
         for ((scope, hints) in sensitivePatterns) {
             if (hints.any { it in lower }) return DotIntent.Sensitive(text, scope)
+        }
+
+        // Volume/mudo DO PROJETOR é comando do controle (LAN);
+        // volume sem destino continua local neste aparelho.
+        if ("projetor" in lower &&
+            ("volume" in lower || "abaixa" in lower ||
+                "aumenta" in lower || "mudo" in lower ||
+                "silencia" in lower || "som" in lower)
+        ) {
+            return DotIntent.Projector(text)
+        }
+        if (lower in projectorExact ||
+            projectorPrefixes.any { lower.startsWith(it) }
+        ) {
+            return DotIntent.Projector(text)
         }
 
         if ("volume" in lower || "abaixa" in lower || "aumenta" in lower) {

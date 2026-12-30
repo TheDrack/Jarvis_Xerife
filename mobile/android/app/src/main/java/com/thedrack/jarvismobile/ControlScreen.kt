@@ -1,6 +1,13 @@
 package com.thedrack.jarvismobile
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.Canvas
@@ -28,9 +35,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -212,9 +222,182 @@ fun RemotePage(
         }
     }
 
-    fun emFatia(oQue: String) {
-        chip = "$oQue ainda está em fatia no Mobile; " +
-            "o Remote separado (reserva) cobre até lá."
+    var laserOn by remember { mutableStateOf(false) }
+    var panel by remember { mutableStateOf("") }
+    var keyboardText by remember { mutableStateOf("") }
+    var playlistText by remember { mutableStateOf(client.playlistUrl()) }
+    var shortcutApps by remember {
+        mutableStateOf<List<Pair<String, String>>>(emptyList())
+    }
+    var listening by remember { mutableStateOf(false) }
+    val moveAcc = remember { floatArrayOf(0f, 0f) }
+    var lastMoveMs by remember { mutableStateOf(0L) }
+
+    /** Ação LAN genérica com pós-condição julgada; chip declara. */
+    fun act(label: String, payload: String, timeoutMs: Int = 3_000) {
+        chip = "Enviando $label pelo Wi-Fi…"
+        executor.execute {
+            val outcome = client.sendAction(payload, timeoutMs)
+            Handler(Looper.getMainLooper()).post {
+                chip = when (outcome) {
+                    is RemoteControlContract.ActionOutcome.Executed ->
+                        "$label confirmado pelo projetor."
+                    is RemoteControlContract.ActionOutcome.Failed ->
+                        "$label não executou: ${outcome.reason}"
+                }
+            }
+        }
+    }
+
+    fun toggleLaser() {
+        if (laserOn) {
+            laserOn = false
+            act("Laser desligado", RemoteControlContract.laserHidePayload())
+        } else {
+            laserOn = true
+            chip = "Laser ligado: pose atual é o centro; " +
+                "mova o celular para mirar, toque em Laser para congelar."
+            executor.execute {
+                client.sendAction(RemoteControlContract.laserShowPayload())
+            }
+        }
+    }
+
+    // Mira do laser por giroscópio (mesma LaserMath do Remote):
+    // pose ao ligar vira o centro; alvo normalizado vai por
+    // laser_move com teto de ritmo, sem manter conexão.
+    DisposableEffect(laserOn) {
+        if (!laserOn) return@DisposableEffect onDispose { }
+        val sensorManager = context.getSystemService(
+            Context.SENSOR_SERVICE
+        ) as? SensorManager
+        val sensor = sensorManager?.getDefaultSensor(
+            Sensor.TYPE_ROTATION_VECTOR
+        ) ?: sensorManager?.getDefaultSensor(
+            Sensor.TYPE_GAME_ROTATION_VECTOR
+        )
+        if (sensorManager == null || sensor == null) {
+            chip = "Laser sem sensor de rotação neste aparelho; " +
+                "arraste no touchpad para mover o ponteiro."
+            return@DisposableEffect onDispose { }
+        }
+        var calibration: LaserMath.Calibration? = null
+        var lastSentMs = 0L
+        val listener = object : SensorEventListener {
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+            override fun onSensorChanged(event: SensorEvent) {
+                val v = event.values
+                if (v.size < 3) return
+                val w = if (v.size >= 4) v[3].toDouble() else {
+                    val rest = 1.0 - v[0] * v[0] - v[1] * v[1] - v[2] * v[2]
+                    if (rest > 0) kotlin.math.sqrt(rest) else 0.0
+                }
+                val quat = LaserMath.Quat(
+                    v[0].toDouble(), v[1].toDouble(), v[2].toDouble(), w
+                )
+                val base = calibration
+                if (base == null) {
+                    calibration = LaserMath.Calibration.fromSamples(
+                        listOf(quat)
+                    )
+                    return
+                }
+                val now = System.currentTimeMillis()
+                if (now - lastSentMs < 90) return
+                lastSentMs = now
+                val yp = LaserMath.yawPitch(base, quat)
+                val target = LaserMath.laserTarget(yp[0], yp[1], 24.0, 1, 1)
+                executor.execute {
+                    client.sendAction(
+                        RemoteControlContract.laserMovePayload(
+                            target[0], target[1]
+                        ),
+                        readTimeoutMs = 1_500
+                    )
+                }
+            }
+        }
+        sensorManager.registerListener(
+            listener, sensor, SensorManager.SENSOR_DELAY_GAME
+        )
+        onDispose { sensorManager.unregisterListener(listener) }
+    }
+
+    val micLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            chip = "Permissão de microfone necessária para a voz do controle."
+        }
+    }
+
+    /** Voz do controle: comando pré-pronto executa no projetor. */
+    fun voiceControl() {
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        listening = true
+        chip = "Ouvindo… fala o comando (ex.: coloca desenho, pausa, próximo)."
+        VoiceInput(context).listen(
+            onPartialText = { chip = "Ouvindo: $it" },
+            onFinalText = { heard ->
+                listening = false
+                val intent = DotParser.parse(heard)
+                val text = when (intent) {
+                    is DotIntent.Projector -> intent.text
+                    is DotIntent.Media -> intent.text
+                    else -> null
+                }
+                if (text == null) {
+                    chip = "\"$heard\" não é comando pré-pronto do controle; " +
+                        "usa a Conversa ou o Hey Jarvis para o resto."
+                } else {
+                    chip = "Comando: \"$text\" — enviando ao projetor…"
+                    executor.execute {
+                        val outcome = client.voiceCommand(text)
+                        Handler(Looper.getMainLooper()).post {
+                            chip = when (outcome) {
+                                is DotProjectorContract.Outcome.Executed ->
+                                    outcome.replyText.ifBlank {
+                                        "Feito no projetor."
+                                    }
+                                DotProjectorContract.Outcome.NotRecognized ->
+                                    "O projetor não reconheceu \"$text\"; " +
+                                        "nada foi executado."
+                                is DotProjectorContract.Outcome.Failed ->
+                                    "Não executou: ${outcome.reason}"
+                            }
+                        }
+                    }
+                }
+            },
+            onFailure = { reason ->
+                listening = false
+                chip = reason
+            }
+        )
+    }
+
+    fun openShortcuts() {
+        panel = if (panel == "atalhos") "" else "atalhos"
+        if (panel == "atalhos" && shortcutApps.isEmpty()) {
+            chip = "Buscando os apps do projetor…"
+            executor.execute {
+                val apps = client.fetchApps()
+                Handler(Looper.getMainLooper()).post {
+                    shortcutApps = apps
+                    chip = if (apps.isEmpty()) {
+                        "Não consegui listar os apps do projetor; " +
+                            "confere o pareamento."
+                    } else {
+                        "${apps.size} apps do projetor nos atalhos."
+                    }
+                }
+            }
+        }
     }
 
     BoxWithConstraints(
@@ -290,7 +473,7 @@ fun RemotePage(
                             KeyButton(RemoteKey.UP, busyKey, ::press)
                         }
                         Box(Modifier.weight(1f)) {
-                            CornerButton("Sleep") { emFatia("Sleep (tela)") }
+                            CornerButton("Sleep") { chip = "Sleep (blank reversível) aguarda a mesma decisão de escopo do Power; até lá, o Remote separado cobre." }
                         }
                     }
                     Row(Modifier.fillMaxWidth()) {
@@ -306,13 +489,13 @@ fun RemotePage(
                     }
                     Row(Modifier.fillMaxWidth()) {
                         Box(Modifier.weight(1f)) {
-                            CornerButton("◂◂") { emFatia("Vídeo anterior") }
+                            CornerButton("◂◂") { press(RemoteKey.PREV) }
                         }
                         Box(Modifier.weight(1f)) {
                             KeyButton(RemoteKey.DOWN, busyKey, ::press)
                         }
                         Box(Modifier.weight(1f)) {
-                            CornerButton("▸▸") { emFatia("Vídeo seguinte") }
+                            CornerButton("▸▸") { press(RemoteKey.NEXT) }
                         }
                     }
                 }
@@ -330,9 +513,9 @@ fun RemotePage(
                 }
                 Box(Modifier.weight(1f)) {
                     RemoteButton(
-                        label = "Laser",
+                        label = if (laserOn) "Laser ligado" else "Laser",
                         heightDp = 52,
-                        onClick = { emFatia("O Laser") }
+                        onClick = { toggleLaser() }
                     )
                 }
                 Box(Modifier.weight(1f)) {
@@ -345,16 +528,16 @@ fun RemotePage(
                 Box(Modifier.weight(1f)) {
                     RemoteButton(
                         label = "⌨ Teclado",
-                        onClick = { emFatia("O teclado do controle") }
+                        onClick = { panel = if (panel == "teclado") "" else "teclado" }
                     )
                 }
                 Box(Modifier.weight(1f)) {
-                    RemoteButton(label = "🎤 Voz", onClick = onOpenVoice)
+                    RemoteButton(label = if (listening) "🎤 Ouvindo" else "🎤 Voz", onClick = { voiceControl() })
                 }
                 Box(Modifier.weight(1f)) {
                     RemoteButton(
                         label = "⚡ Atalhos",
-                        onClick = { emFatia("Os atalhos do controle") }
+                        onClick = { openShortcuts() }
                     )
                 }
             }
@@ -367,8 +550,27 @@ fun RemotePage(
                         .border(1.dp, RemotePadBorder, RoundedCornerShape(22.dp))
                         .pointerInput(Unit) {
                             detectDragGestures(
-                                onDragStart = { emFatia("O touchpad") },
-                                onDrag = { change, _ -> change.consume() }
+                                onDrag = { change, drag ->
+                                    change.consume()
+                                    moveAcc[0] += drag.x
+                                    moveAcc[1] += drag.y
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastMoveMs >= 70) {
+                                        lastMoveMs = now
+                                        val dx = (moveAcc[0] * 1.6f).toInt()
+                                        val dy = (moveAcc[1] * 1.6f).toInt()
+                                        moveAcc[0] = 0f; moveAcc[1] = 0f
+                                        if (dx != 0 || dy != 0) {
+                                            executor.execute {
+                                                client.sendAction(
+                                                    RemoteControlContract
+                                                        .remoteMovePayload(dx, dy),
+                                                    readTimeoutMs = 1_500
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             )
                         },
                     contentAlignment = Alignment.Center
@@ -380,16 +582,16 @@ fun RemotePage(
                         textAlign = TextAlign.Center
                     )
                     val arrows = listOf(
-                        "↖" to Alignment.TopStart,
-                        "↑" to Alignment.TopCenter,
-                        "↗" to Alignment.TopEnd,
-                        "←" to Alignment.CenterStart,
-                        "→" to Alignment.CenterEnd,
-                        "↙" to Alignment.BottomStart,
-                        "↓" to Alignment.BottomCenter,
-                        "↘" to Alignment.BottomEnd
+                        Triple("↖", Alignment.TopStart, -36 to -36),
+                        Triple("↑", Alignment.TopCenter, 0 to -36),
+                        Triple("↗", Alignment.TopEnd, 36 to -36),
+                        Triple("←", Alignment.CenterStart, -36 to 0),
+                        Triple("→", Alignment.CenterEnd, 36 to 0),
+                        Triple("↙", Alignment.BottomStart, -36 to 36),
+                        Triple("↓", Alignment.BottomCenter, 0 to 36),
+                        Triple("↘", Alignment.BottomEnd, 36 to 36)
                     )
-                    arrows.forEach { (glyph, alignment) ->
+                    arrows.forEach { (glyph, alignment, delta) ->
                         Box(
                             Modifier.align(alignment).padding(6.dp).size(46.dp)
                                 .background(
@@ -402,7 +604,17 @@ fun RemotePage(
                                 )
                                 .pointerInput(Unit) {
                                     detectTapGestures(
-                                        onPress = { emFatia("As setas do touchpad") }
+                                        onPress = {
+                                            executor.execute {
+                                                client.sendAction(
+                                                    RemoteControlContract
+                                                        .remoteMovePayload(
+                                                            delta.first, delta.second
+                                                        ),
+                                                    readTimeoutMs = 1_500
+                                                )
+                                            }
+                                        }
                                     )
                                 },
                             contentAlignment = Alignment.Center
@@ -447,7 +659,10 @@ fun RemotePage(
                             label = "▲",
                             textSize = 22,
                             fillHeight = true,
-                            onClick = { emFatia("A barra de scroll") }
+                            onClick = {
+                                act("Scroll para cima",
+                                    RemoteControlContract.remoteScrollPayload(3))
+                            }
                         )
                     }
                     Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -455,7 +670,10 @@ fun RemotePage(
                             label = "▼",
                             textSize = 22,
                             fillHeight = true,
-                            onClick = { emFatia("A barra de scroll") }
+                            onClick = {
+                                act("Scroll para baixo",
+                                    RemoteControlContract.remoteScrollPayload(-3))
+                            }
                         )
                     }
                 }
@@ -467,15 +685,120 @@ fun RemotePage(
                     RemoteButton(
                         label = "🖱 Esquerdo",
                         heightDp = 54,
-                        onClick = { emFatia("O clique do touchpad") }
+                        onClick = {
+                            act("Clique esquerdo",
+                                RemoteControlContract.remoteTapPayload(1))
+                        }
                     )
                 }
                 Box(Modifier.weight(1f)) {
                     RemoteButton(
                         label = "🖱 Direito",
                         heightDp = 54,
-                        onClick = { emFatia("O clique do touchpad") }
+                        onClick = {
+                            act("Clique direito",
+                                RemoteControlContract.remoteTapPayload(2))
+                        }
                     )
+                }
+            }
+
+            // Painel do teclado do controle: texto e teclas pelo
+            // canal existente (remote_text/remote_key, navigate).
+            if (panel == "teclado") {
+                Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    OutlinedTextField(
+                        value = keyboardText,
+                        onValueChange = { keyboardText = it },
+                        label = { Text("Texto para o projetor") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Box(Modifier.weight(1f)) {
+                            RemoteButton(label = "Enviar texto", onClick = {
+                                if (keyboardText.isBlank()) {
+                                    chip = "Digita o texto primeiro."
+                                } else {
+                                    act(
+                                        "Texto",
+                                        RemoteControlContract
+                                            .remoteTextPayload(keyboardText),
+                                        timeoutMs = 5_000
+                                    )
+                                }
+                            })
+                        }
+                        Box(Modifier.weight(1f)) {
+                            RemoteButton(label = "⌫ Apagar", onClick = {
+                                press(RemoteKey.BACKSPACE)
+                            })
+                        }
+                        Box(Modifier.weight(1f)) {
+                            RemoteButton(label = "⏎ Enter", onClick = {
+                                press(RemoteKey.OK)
+                            })
+                        }
+                    }
+                }
+            }
+
+            // Painel de atalhos: apps reais do projetor (GET /apps)
+            // abrindo por open_app, e músicas boas pela playlist
+            // guardada neste aparelho, como no Remote.
+            if (panel == "atalhos") {
+                Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    OutlinedTextField(
+                        value = playlistText,
+                        onValueChange = { playlistText = it },
+                        label = { Text("Link da playlist Músicas boas") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Box(Modifier.weight(1f)) {
+                            RemoteButton(label = "🎵 Músicas boas", onClick = {
+                                client.savePlaylistUrl(playlistText)
+                                if (playlistText.isBlank()) {
+                                    chip = "Cola o link da playlist primeiro."
+                                } else {
+                                    act(
+                                        "Músicas boas",
+                                        RemoteControlContract
+                                            .openPlaylistPayload(playlistText),
+                                        timeoutMs = 8_000
+                                    )
+                                }
+                            })
+                        }
+                        Box(Modifier.weight(1f)) {
+                            RemoteButton(label = "Salvar link", onClick = {
+                                client.savePlaylistUrl(playlistText)
+                                chip = "Link das músicas boas salvo neste aparelho."
+                            })
+                        }
+                    }
+                    shortcutApps.chunked(3).forEach { rowApps ->
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            rowApps.forEach { (label, pkg) ->
+                                Box(Modifier.weight(1f)) {
+                                    RemoteButton(
+                                        label = label,
+                                        textSize = 14,
+                                        onClick = {
+                                            act(
+                                                label,
+                                                RemoteControlContract
+                                                    .openAppPayload(pkg),
+                                                timeoutMs = 8_000
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                            repeat(3 - rowApps.size) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
                 }
             }
 

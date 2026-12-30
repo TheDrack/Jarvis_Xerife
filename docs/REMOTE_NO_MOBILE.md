@@ -140,18 +140,26 @@ como provado; o contador vive em `RemoteRetirement` e aparece na UI
    app, mesmo pareamento por dispositivo, nenhum código novo. *(fatia 1:
    implementado, sem prova física)*
 4. **Touchpad** com setas (híbrido: arrastar move, bordas aceleram, sem OK
-   dentro) e clique na posição exibida do ponteiro. *(pendente)*
+   dentro) e clique na posição exibida do ponteiro. *(implementado
+   30/12/2026: arrasto `remote_move`, setas, scroll e cliques
+   esquerdo/direito `remote_tap` na posição exibida; sem prova física)*
 5. **Laser escrito:** botão "Laser" nomeado (nunca ponto vermelho ambíguo),
-   mira sem clicar ao soltar. *(pendente)*
+   mira sem clicar ao soltar. *(implementado 30/12/2026: giroscópio com a
+   mesma `LaserMath` do Remote, pose ao ligar vira o centro,
+   `laser_show/hide/move`; sem prova física)*
 6. **Botões de canto:** Power com confirmação (distinto do sleep/blank
    reversível), sleep, anterior e seguinte. Exige decisão de escopo: power
    não entra no teto da função DOT; caminho é função `remote` sob o mesmo
    dispositivo autorizada com um toque e/ou digest de aprovação do Launcher,
-   nunca escopo amplo silencioso. Anterior/seguinte exigem estender o
-   `remote_key` do Launcher (keycodes 88/87). *(pendente, com gate de escopo)*
+   nunca escopo amplo silencioso. Anterior/seguinte implementados
+   30/12/2026 (`remote_key` next/prev, keycodes 87/88 no Launcher).
+   *(Power/Sleep pendentes, com gate de escopo dele)*
 7. **Voz do controle** sem sair do Mobile: comandos determinísticos primeiro,
-   histórico de três lados, um aparelho fala por vez. *(pendente; DOT já
-   cobre mídia por voz, falta a paridade do Remote)*
+   histórico de três lados, um aparelho fala por vez. *(implementado
+   30/12/2026: vocabulário pré-pronto do Remote roteado no parser do DOT
+   para o canal LAN — navegação, abrir app, mídia, próximo/anterior,
+   músicas boas com playlist do cliente, volume do projetor; botão Voz
+   na página do controle; sem prova física)*
 8. **Atualização interna** de um toque cobrindo o módulo de controle (build
    novo chega de dentro do Mobile, sem caçar link). *(já existe no Mobile,
    sem prova física do módulo novo)*
@@ -170,16 +178,15 @@ duplicação escondida.
    existentes, transporte/fallback declarado, cantos nomeados e desligados,
    testes unitários da lógica pura, build Android verde no CI. Sem release
    manual, sem instalar no aparelho dele.
-2. **Touchpad + clique na posição exibida** (`remote_move`/`remote_tap`),
-   latest-wins, uma requisição em voo; Bluetooth só se provar ganho, com
-   fallback Wi-Fi declarado. Testes da geometria/ritmo.
-3. **Laser escrito** (`laser_*` do Launcher): botão nomeado, segurar não
-   clica ao soltar, calibração herdada do desenho do Remote.
-4. **Cantos:** anterior/seguinte (estender `remote_key` no Launcher +
-   testes), sleep/blank reversível, Power com confirmação e decisão de
-   escopo registrada antes de codar (gate dele).
-5. **Voz do controle** no Mobile: parser determinístico, histórico local de
-   três lados, cristalização do comando repetido com pós-condição.
+2. ~~Touchpad + clique na posição exibida~~ feito 30/12/2026 (atualização
+   completa pedida pelo Comandante), junto de laser por giroscópio,
+   teclado (`remote_text`), atalhos (apps do projetor via `GET /apps` +
+   músicas boas), voz pré-pronta e cantos anterior/seguinte.
+3. **Cantos Power/Sleep:** única pendência funcional, gate dele — decisão
+   de escopo registrada antes de codar (função `remote` sob o mesmo
+   dispositivo autorizada com um toque e/ou digest; nunca escopo amplo
+   silencioso). Sleep/blank e Power são escopo `power` no Launcher e o
+   pareamento do Mobile (função DOT) não o tem, por desenho.
 6. **Prova física guiada e aposentadoria:** roteiro curto de toques dele
    (D-pad com Bluetooth desligado, touchpad, laser, cantos, voz, desenho
    sem interrupção); critérios viram PROVADO um a um; 9/9 libera aposentar
