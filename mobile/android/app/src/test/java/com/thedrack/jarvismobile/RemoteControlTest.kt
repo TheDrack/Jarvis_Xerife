@@ -231,4 +231,58 @@ class RemoteControlTest {
         )
         assertEquals(entries.size, entries.map { it.page }.distinct().size)
     }
+
+    @Test
+    fun completeControlPayloadsReuseExistingLanActions() {
+        assertEquals("prev", RemoteKey.PREV.wire); assertEquals(88, RemoteKey.PREV.keyCode)
+        assertEquals("next", RemoteKey.NEXT.wire); assertEquals(87, RemoteKey.NEXT.keyCode)
+        assertEquals(
+            "laser_show",
+            JSONObject(RemoteControlContract.laserShowPayload()).getString("action")
+        )
+        val move = JSONObject(RemoteControlContract.laserMovePayload(1.4, -0.2))
+        assertEquals("laser_move", move.getString("action"))
+        assertEquals(1.0, move.getDouble("x"), 0.001)
+        assertEquals(0.0, move.getDouble("y"), 0.001)
+        assertEquals(
+            "remote_move",
+            JSONObject(RemoteControlContract.remoteMovePayload(10, -5))
+                .getString("action")
+        )
+        assertEquals(
+            1,
+            JSONObject(RemoteControlContract.remoteTapPayload(1)).getInt("button")
+        )
+        assertEquals(
+            "remote_text",
+            JSONObject(RemoteControlContract.remoteTextPayload("oi"))
+                .getString("action")
+        )
+        assertEquals(
+            "open_app",
+            JSONObject(RemoteControlContract.openAppPayload("com.x"))
+                .getString("action")
+        )
+    }
+
+    @Test
+    fun actionOutcomeOnlyWithOkTrue() {
+        assertTrue(
+            RemoteControlContract.judgeActionReply(
+                200, "{\"ok\":true,\"action\":\"laser_show\"}"
+            ) is RemoteControlContract.ActionOutcome.Executed
+        )
+        val denied = RemoteControlContract.judgeActionReply(
+            403, "{\"ok\":false,\"error\":\"scope_denied:power\"}"
+        )
+        assertTrue(denied is RemoteControlContract.ActionOutcome.Failed)
+        val ime = RemoteControlContract.judgeActionReply(
+            200, "{\"ok\":false,\"error\":\"ime_not_active_or_helper_down\"}"
+        )
+        assertTrue(ime is RemoteControlContract.ActionOutcome.Failed)
+        assertTrue(
+            (ime as RemoteControlContract.ActionOutcome.Failed).reason
+                .contains("campo de texto")
+        )
+    }
 }

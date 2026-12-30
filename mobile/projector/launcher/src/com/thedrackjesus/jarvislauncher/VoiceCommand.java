@@ -36,6 +36,7 @@ final class VoiceCommand {
         VOLUME_SET("volume_set"),
         VOLUME_MUTE("volume_mute"), VOLUME_UNMUTE("volume_unmute"),
         PAUSE("pause"), RESUME("resume"),
+        NEXT("next"), PREV("prev"),
         OPEN_APP("open_app"), PLAY_MEDIA("play_media"),
         MUSICAS_BOAS("musicas_boas"),
         STOP_SPEAKING("stop_speaking");
@@ -198,6 +199,15 @@ final class VoiceCommand {
                 "pausar o video", "para o video", "parar o video",
                 "pausa ai", "espera ai")) {
             return new Parsed(Kind.PAUSE, "", 1, n);
+        }
+        if (oneOf(n, "proximo", "proximo video", "seguinte",
+                "video seguinte", "proxima", "passa o video",
+                "pula o video", "avanca o video")) {
+            return new Parsed(Kind.NEXT, "", 1, n);
+        }
+        if (oneOf(n, "anterior", "video anterior", "volta o video anterior",
+                "video de antes")) {
+            return new Parsed(Kind.PREV, "", 1, n);
         }
         if (oneOf(n, "continua", "continuar", "retoma", "retomar",
                 "play", "toca", "tocar", "reproduz", "reproduzir",

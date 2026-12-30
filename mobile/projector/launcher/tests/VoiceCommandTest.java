@@ -161,6 +161,10 @@ public final class VoiceCommandTest {
         kind(VoiceCommand.Kind.MUSICAS_BOAS, "toca musicas boas");
         kind(VoiceCommand.Kind.PLAY_MEDIA,
                 "quero ouvir Galinha Pintadinha");
+        kind(VoiceCommand.Kind.NEXT, "proximo video");
+        kind(VoiceCommand.Kind.NEXT, "seguinte");
+        kind(VoiceCommand.Kind.PREV, "video anterior");
+        kind(VoiceCommand.Kind.PREV, "anterior");
         kind(VoiceCommand.Kind.NONE, "por favor");
 
         System.out.println("VoiceCommandTest OK (" + checks + " checks)");
