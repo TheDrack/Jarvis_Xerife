@@ -113,19 +113,25 @@ object RemoteControlContract {
 
     /** Julga a resposta do remote_key sem fingir sucesso. */
     fun judgeKeyReply(httpCode: Int, body: String, expected: RemoteKey): Outcome {
+        val root = runCatching { JSONObject(body) }.getOrNull()
+        val error = root?.optString("error") ?: ""
+        // Escopo negado vem com 403 do Launcher: motivo exato antes
+        // do genérico de pareamento recusado.
+        if (error.startsWith("scope_denied")) {
+            return Outcome.Failed(
+                "o pareamento do Mobile não tem permissão de navegação no projetor"
+            )
+        }
         if (httpCode == 401 || httpCode == 403) {
             return Outcome.Failed(
                 "o projetor recusou o pareamento do Mobile; pareie de novo " +
                     "no painel Projetor da aba Início"
             )
         }
-        val root = runCatching { JSONObject(body) }.getOrNull()
-            ?: return Outcome.Failed("o projetor respondeu de um jeito que não entendi")
-        val error = root.optString("error")
+        if (root == null) {
+            return Outcome.Failed("o projetor respondeu de um jeito que não entendi")
+        }
         return when {
-            error.startsWith("scope_denied") -> Outcome.Failed(
-                "o pareamento do Mobile não tem permissão de navegação no projetor"
-            )
             error == "rate_limited" -> Outcome.Failed(
                 "o projetor pediu para esperar um pouco entre comandos"
             )

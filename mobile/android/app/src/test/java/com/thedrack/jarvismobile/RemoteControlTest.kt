@@ -76,11 +76,17 @@ class RemoteControlTest {
             (injection as RemoteControlContract.Outcome.Failed).reason
                 .contains("helper de entrada")
         )
+        // 403 de escopo declara escopo; 403 sem escopo declara pareamento.
         val scope = RemoteControlContract.judgeKeyReply(
             403, """{"error":"scope_denied:navigate"}""", RemoteKey.OK
         )
         assertTrue(
             (scope as RemoteControlContract.Outcome.Failed).reason
+                .contains("não tem permissão de navegação")
+        )
+        val auth = RemoteControlContract.judgeKeyReply(403, "{}", RemoteKey.OK)
+        assertTrue(
+            (auth as RemoteControlContract.Outcome.Failed).reason
                 .contains("pareie de novo")
         )
         val unknown = RemoteControlContract.judgeKeyReply(
