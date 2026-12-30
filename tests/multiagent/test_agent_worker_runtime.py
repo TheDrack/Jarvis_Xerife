@@ -40,7 +40,9 @@ class StopAfterWait(Event):
 def test_runtime_polls_and_stops_after_idle_wait():
     worker = FakeWorker([None])
     stop = StopAfterWait()
-    run_worker_loop(worker, stop, idle_interval_seconds=0.01)
+    # jitter pinned: idle waits are jittered by default (ADR-020)
+    run_worker_loop(worker, stop, idle_interval_seconds=0.01,
+                    jitter=lambda seconds: seconds)
     assert worker.calls == 1
     assert stop.waited == [0.01]
 
@@ -52,6 +54,7 @@ def test_runtime_retries_errors_with_bounded_exponential_backoff():
     run_worker_loop(
         worker, stop, min_error_backoff_seconds=0.5,
         max_error_backoff_seconds=1.0, on_error=errors.append,
+        jitter=lambda seconds: seconds,
     )
     assert [str(error) for error in errors] == ["temporary", "still down"]
     assert stop.waited == [0.5, 1.0, 2.0]

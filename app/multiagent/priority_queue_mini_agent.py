@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -65,6 +66,60 @@ class TaskQueueHTTPError(RuntimeError):
     def __init__(self, status_code: int, path: str) -> None:
         self.status_code = status_code
         super().__init__(f"Jarvis task API returned HTTP {status_code} ({path}).")
+
+
+class TaskQueueUnavailableError(RuntimeError):
+    """Transport failure reaching the task API (suspended/sleeping host, DNS...).
+
+    Distinct from an HTTP error response so the worker loop can back off
+    for minutes instead of hammering a host that is down on purpose
+    (Render on demand, ADR-020).
+    """
+
+
+def resolve_task_queue_api_base_url(configured: str | None = None) -> str:
+    """Resolve the queue API base URL, preferring localhost when co-located.
+
+    Workers started inside the API process on Render used to call the
+    service's own public URL, paying public bandwidth (and a TLS
+    handshake per poll) to talk to themselves. When this process is the
+    Render service (``RENDER_EXTERNAL_URL`` is set by Render) and the
+    configured URL points at that same host -- or no URL is configured
+    at all -- talk to ``127.0.0.1:$PORT`` instead. External workers
+    (VM, Termux) have no ``RENDER_EXTERNAL_URL`` and keep the configured
+    public URL untouched.
+    """
+    if configured is None:
+        configured = os.getenv("JARVIS_TASK_QUEUE_API_URL", "")
+    configured = configured.strip().rstrip("/")
+    render_external = os.getenv("RENDER_EXTERNAL_URL", "").strip()
+    port_raw = os.getenv("PORT", "").strip()
+    if not render_external or not port_raw:
+        return configured
+    try:
+        port = int(port_raw)
+    except ValueError:
+        return configured
+    if not 1 <= port <= 65535:
+        return configured
+    render_host = urlparse(render_external).hostname
+    if not render_host:
+        return configured
+    if configured:
+        parsed = urlparse(configured)
+        if (parsed.hostname or "").lower() != render_host.lower():
+            return configured
+        path = parsed.path.rstrip("/")
+    else:
+        path = ""
+    local_url = f"http://127.0.0.1:{port}{path}"
+    if local_url != configured:
+        logger.info(
+            "Task queue worker is co-located with the API; using %s "
+            "instead of the public URL (Render on demand, ADR-020)",
+            local_url,
+        )
+    return local_url
 
 
 class PriorityQueueMiniAgent:
@@ -133,7 +188,13 @@ class PriorityQueueMiniAgent:
         else:
             self.handler = handler
         self.lease_seconds = lease_seconds
+        # One persistent HTTP client per worker, created lazily and
+        # reused across polls so idle cycles reuse the connection
+        # instead of paying a TLS handshake per cycle (ADR-020).
+        # An injected client stays owned by the caller.
         self._client = client
+        self._owns_client = client is None
+        self._client_lock = threading.Lock()
         self._closed = False
         # Local advertisement only. The server overwrites model_provider and
         # available_tools from the provisioned worker credential record at
@@ -149,9 +210,30 @@ class PriorityQueueMiniAgent:
         if self._closed:
             return
         self._closed = True
+        if self._owns_client and self._client is not None:
+            self._client.close()
+            self._client = None
         close_handler = getattr(self._provider_handler, "close", None)
         if callable(close_handler):
             close_handler()
+
+    def _get_client(self) -> httpx.Client:
+        """Return the worker's persistent client, creating it once."""
+        if self._client is None:
+            with self._client_lock:
+                if self._client is None:
+                    self._client = httpx.Client(
+                        timeout=15.0,
+                        limits=httpx.Limits(
+                            max_connections=4,
+                            max_keepalive_connections=2,
+                            # Outlive the longest idle poll wait (60s by
+                            # default) so the connection is still warm
+                            # on the next cycle.
+                            keepalive_expiry=180.0,
+                        ),
+                    )
+        return self._client
 
     @classmethod
     def from_env(
@@ -161,7 +243,7 @@ class PriorityQueueMiniAgent:
     ) -> PriorityQueueMiniAgent:
         agent_id = (agent_id or os.getenv("JARVIS_AGENT_ID", "mini-freellmapi-1")).strip()
         api_token = os.getenv("JARVIS_TASK_QUEUE_API_TOKEN", "").strip()
-        api_base_url = os.getenv("JARVIS_TASK_QUEUE_API_URL", "").strip()
+        api_base_url = resolve_task_queue_api_base_url()
         username = os.getenv("JARVIS_TASK_QUEUE_USERNAME", "").strip() or None
         password = os.getenv("JARVIS_TASK_QUEUE_PASSWORD", "") or None
         remote_inference = (
@@ -235,8 +317,7 @@ class PriorityQueueMiniAgent:
 
     def run_once(self) -> dict[str, Any] | None:
         """Heartbeat and claim one highest-priority eligible task, or return None."""
-        owned_client = self._client is None
-        client = self._client or httpx.Client(timeout=15.0)
+        client = self._get_client()
         headers = {
             "X-Jarvis-Worker-Token": self.worker_token,
             "Content-Type": "application/json",
@@ -244,96 +325,92 @@ class PriorityQueueMiniAgent:
         }
         if self.api_token:
             headers["Authorization"] = f"Bearer {self.api_token}"
+        if not self.api_token and self.username and self.password:
+            self._login(client, headers)
+        self._post(client, "/v1/agents/heartbeat", headers, {
+            "agent_id": self.agent_id,
+            "runtime_version": "jarvis-freellmapi-mini/1",
+            "environment": os.getenv("JARVIS_AGENT_ENVIRONMENT", "local").strip() or "local",
+            "model_provider": self.provider_id,
+            "available_tools": list(self.available_tools),
+            "status": "available",
+            "concurrency_limit": 1,
+        })
+        claimed = self._post(client, "/v1/agent-tasks/claim-next", headers, {
+            "agent_id": self.agent_id,
+            "lease_seconds": self.lease_seconds,
+        })
+        task = claimed.get("task")
+        if not task:
+            return None
+
+        task_id = str(task.get("task_id") or "")
+        attempt_id = str(task.get("attempt_id") or "")
+        objective = task.get("objective")
+        if not task_id or not attempt_id or not isinstance(objective, str) or not objective.strip():
+            raise RuntimeError("Claimed task is missing task_id, attempt_id, or objective.")
+
+        message = AgentMessage.create(
+            task_id=task_id,
+            sender_id=str(task.get("leader_id") or "jarvis-leader"),
+            recipient_id=self.agent_id,
+            kind="request",
+            payload={
+                "attempt_id": attempt_id,
+                "objective": objective,
+                "task_type": task.get("task_type", "general"),
+                "constraints": task.get("constraints") or [],
+                "acceptance_criteria": task.get("acceptance_criteria") or [],
+                "context": _context_from_task(task),
+                "required_tools": task.get("required_tools") or [],
+                "model": task.get("model"),
+            },
+        )
+        renew_stop = threading.Event()
+        lease_lost = threading.Event()
+        renew_thread = threading.Thread(
+            target=self._renew_lease_loop,
+            args=(client, headers, task_id, attempt_id, renew_stop, lease_lost),
+            name=f"JarvisLeaseRenewal-{self.agent_id}",
+            daemon=True,
+        )
+        renew_thread.start()
         try:
-            if not self.api_token and self.username and self.password:
-                self._login(client, headers)
-            self._post(client, "/v1/agents/heartbeat", headers, {
-                "agent_id": self.agent_id,
-                "runtime_version": "jarvis-freellmapi-mini/1",
-                "environment": os.getenv("JARVIS_AGENT_ENVIRONMENT", "local").strip() or "local",
-                "model_provider": self.provider_id,
-                "available_tools": list(self.available_tools),
-                "status": "available",
-                "concurrency_limit": 1,
-            })
-            claimed = self._post(client, "/v1/agent-tasks/claim-next", headers, {
-                "agent_id": self.agent_id,
-                "lease_seconds": self.lease_seconds,
-            })
-            task = claimed.get("task")
-            if not task:
-                return None
-
-            task_id = str(task.get("task_id") or "")
-            attempt_id = str(task.get("attempt_id") or "")
-            objective = task.get("objective")
-            if not task_id or not attempt_id or not isinstance(objective, str) or not objective.strip():
-                raise RuntimeError("Claimed task is missing task_id, attempt_id, or objective.")
-
-            message = AgentMessage.create(
-                task_id=task_id,
-                sender_id=str(task.get("leader_id") or "jarvis-leader"),
-                recipient_id=self.agent_id,
-                kind="request",
-                payload={
-                    "attempt_id": attempt_id,
-                    "objective": objective,
-                    "task_type": task.get("task_type", "general"),
-                    "constraints": task.get("constraints") or [],
-                    "acceptance_criteria": task.get("acceptance_criteria") or [],
-                    "context": _context_from_task(task),
-                    "required_tools": task.get("required_tools") or [],
-                    "model": task.get("model"),
-                },
-            )
-            renew_stop = threading.Event()
-            lease_lost = threading.Event()
-            renew_thread = threading.Thread(
-                target=self._renew_lease_loop,
-                args=(client, headers, task_id, attempt_id, renew_stop, lease_lost),
-                name=f"JarvisLeaseRenewal-{self.agent_id}",
-                daemon=True,
-            )
-            renew_thread.start()
             try:
-                try:
-                    result = dict(self.handler(message))
-                except Exception as exc:  # noqa: BLE001 - release the claim, then surface it
-                    renew_stop.set()
-                    renew_thread.join(timeout=16.0)
-                    self._release_after_failure(client, headers, task_id, attempt_id, exc)
-                    raise
+                result = dict(self.handler(message))
+            except Exception as exc:  # noqa: BLE001 - release the claim, then surface it
                 renew_stop.set()
                 renew_thread.join(timeout=16.0)
-                if renew_thread.is_alive():
-                    lease_lost.set()
-                    logger.error("Lease renewal thread did not stop before task completion")
-                if lease_lost.is_set():
-                    error = RuntimeError("task lease was lost before completion")
-                    self._release_after_failure(client, headers, task_id, attempt_id, error)
-                    raise error
-            finally:
-                renew_stop.set()
-                renew_thread.join(timeout=16.0)
-            if not result.get("success"):
-                self._post(client, f"/v1/agent-tasks/{task_id}/finish", headers, {
-                    "agent_id": self.agent_id,
-                    "attempt_id": attempt_id,
-                    "status": "failed",
-                    "result": result,
-                })
-                return {"task_id": task_id, "status": "failed", "result": result}
-
-            finished = self._post(client, f"/v1/agent-tasks/{task_id}/finish", headers, {
+                self._release_after_failure(client, headers, task_id, attempt_id, exc)
+                raise
+            renew_stop.set()
+            renew_thread.join(timeout=16.0)
+            if renew_thread.is_alive():
+                lease_lost.set()
+                logger.error("Lease renewal thread did not stop before task completion")
+            if lease_lost.is_set():
+                error = RuntimeError("task lease was lost before completion")
+                self._release_after_failure(client, headers, task_id, attempt_id, error)
+                raise error
+        finally:
+            renew_stop.set()
+            renew_thread.join(timeout=16.0)
+        if not result.get("success"):
+            self._post(client, f"/v1/agent-tasks/{task_id}/finish", headers, {
                 "agent_id": self.agent_id,
                 "attempt_id": attempt_id,
-                "status": "completed",
+                "status": "failed",
                 "result": result,
             })
-            return {"task_id": task_id, "status": "completed", "result": result, "finish": finished}
-        finally:
-            if owned_client:
-                client.close()
+            return {"task_id": task_id, "status": "failed", "result": result}
+
+        finished = self._post(client, f"/v1/agent-tasks/{task_id}/finish", headers, {
+            "agent_id": self.agent_id,
+            "attempt_id": attempt_id,
+            "status": "completed",
+            "result": result,
+        })
+        return {"task_id": task_id, "status": "completed", "result": result, "finish": finished}
 
     def _lease_renewal_interval(self) -> float:
         """Renew at one-third of the lease, with a one-second minimum."""
@@ -445,9 +522,13 @@ class PriorityQueueMiniAgent:
                 data={"username": self.username, "password": self.password},
             )
         except httpx.HTTPError as exc:
-            raise RuntimeError("Jarvis task API login endpoint is unreachable.") from exc
+            raise TaskQueueUnavailableError(
+                "Jarvis task API login endpoint is unreachable."
+            ) from exc
         if response.is_error:
-            raise RuntimeError(f"Jarvis task API login returned HTTP {response.status_code}.")
+            # Preserve the status so a suspended host (503) gets the
+            # long unavailable backoff instead of the short error one.
+            raise TaskQueueHTTPError(response.status_code, "/token")
         try:
             token = response.json().get("access_token")
         except (ValueError, AttributeError) as exc:
@@ -478,7 +559,9 @@ class PriorityQueueMiniAgent:
                     json=payload,
                 )
         except httpx.HTTPError as exc:
-            raise RuntimeError(f"Jarvis task API is unreachable ({path}).") from exc
+            raise TaskQueueUnavailableError(
+                f"Jarvis task API is unreachable ({path})."
+            ) from exc
         if response.is_error:
             raise TaskQueueHTTPError(response.status_code, path)
         try:
