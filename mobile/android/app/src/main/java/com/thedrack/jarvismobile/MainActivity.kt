@@ -26,7 +26,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.background
 import androidx.compose.material3.Button
 import androidx.compose.material3.NavigationBar
@@ -41,11 +44,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.google.android.gms.auth.api.signin.GoogleSignIn
@@ -699,7 +705,7 @@ private fun JarvisMobileScreen(
     val dotStore = remember { DotVoiceStore(context) }
     var dotConsent by remember { mutableStateOf(dotStore.state().consentGiven) }
     var dotListening by remember { mutableStateOf(DotService.isListening(context)) }
-    var dotPairCode by remember { mutableStateOf("") }
+    var dotPairCode by rememberSaveable { mutableStateOf("") }
     var dotPairStatus by remember {
         mutableStateOf(
             if (DotProjectorStore(context).isPaired()) {
@@ -855,6 +861,37 @@ private fun JarvisMobileScreen(
         }
     }
 
+    /**
+     * Parear com o código digitado: mesmo caminho do botão e da
+     * tecla Done do teclado numérico. Só dispara com 6 dígitos;
+     * sucesso limpa o campo, falha declara o motivo exato.
+     */
+    fun pairWithCode(function: String) {
+        if (!DotProjectorContract.isCompletePairingCode(dotPairCode)) {
+            dotPairStatus =
+                "Digita os 6 dígitos do código da tela do projetor."
+            return
+        }
+        val code = dotPairCode
+        dotPairStatus = "Procurando o projetor na rede…"
+        Thread {
+            val result = DotProjectorClient(context).pair(code, function = function)
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                dotPairStatus = when (result) {
+                    is DotProjectorClient.PairResult.Paired -> {
+                        dotPairCode = ""
+                        if (function == "remote") {
+                            "Controle + Power/Sleep pareados com o código da tela Conectar celular."
+                        } else {
+                            "DOT pareado com o projetor. Prova: Hey Jarvis, coloca desenho."
+                        }
+                    }
+                    is DotProjectorClient.PairResult.Failed -> result.reason
+                }
+            }
+        }.start()
+    }
+
     fun sendDraft() {
         val text = draft.trim()
         if (text.isEmpty() || chatBusy) return
@@ -887,7 +924,7 @@ private fun JarvisMobileScreen(
         else -> "Entre para conversar."
     }
 
-    Column(modifier = Modifier.fillMaxSize().background(JarvisColors.Void)) {
+    Column(modifier = Modifier.fillMaxSize().imePadding().background(JarvisColors.Void)) {
         if (page != JarvisPages.CONTROLE) Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -1125,27 +1162,40 @@ private fun JarvisMobileScreen(
                     )
                     OutlinedTextField(
                         value = dotPairCode,
-                        onValueChange = { dotPairCode = it.filter { c -> c.isDigit() }.take(6) },
+                        onValueChange = {
+                            dotPairCode =
+                                DotProjectorContract.sanitizePairingCode(it)
+                        },
                         label = { Text("Código do projetor") },
+                        placeholder = { Text("000000") },
+                        supportingText = {
+                            Text(
+                                if (DotProjectorContract
+                                        .isCompletePairingCode(dotPairCode)
+                                ) {
+                                    "Código completo: toca em Parear."
+                                } else {
+                                    "6 dígitos da tela do projetor " +
+                                        "(${dotPairCode.length}/6)."
+                                }
+                            )
+                        },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { pairWithCode("dot") }
+                        ),
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                     )
                     Row(modifier = Modifier.padding(top = 8.dp)) {
-                        Button(onClick = {
-                            dotPairStatus = "Procurando o projetor na rede…"
-                            Thread {
-                                val result = DotProjectorClient(context).pair(dotPairCode)
-                                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                    dotPairStatus = when (result) {
-                                        is DotProjectorClient.PairResult.Paired -> {
-                                            dotPairCode = ""
-                                            "DOT pareado com o projetor. Prova: Hey Jarvis, coloca desenho."
-                                        }
-                                        is DotProjectorClient.PairResult.Failed -> result.reason
-                                    }
-                                }
-                            }.start()
-                        }) { Text("Parear com código") }
+                        Button(
+                            onClick = { pairWithCode("dot") },
+                            enabled = DotProjectorContract
+                                .isCompletePairingCode(dotPairCode)
+                        ) { Text("Parear com código") }
                         Button(
                             onClick = {
                                 dotPairStatus = "Testando o canal com o projetor…"
@@ -1160,22 +1210,9 @@ private fun JarvisMobileScreen(
                         ) { Text("Testar canal") }
                     }
                     Button(
-                        onClick = {
-                            dotPairStatus = "Procurando o projetor na rede…"
-                            Thread {
-                                val result = DotProjectorClient(context)
-                                    .pair(dotPairCode, function = "remote")
-                                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                    dotPairStatus = when (result) {
-                                        is DotProjectorClient.PairResult.Paired -> {
-                                            dotPairCode = ""
-                                            "Controle + Power/Sleep pareados com o código da tela Conectar celular."
-                                        }
-                                        is DotProjectorClient.PairResult.Failed -> result.reason
-                                    }
-                                }
-                            }.start()
-                        },
+                        onClick = { pairWithCode("remote") },
+                        enabled = DotProjectorContract
+                            .isCompletePairingCode(dotPairCode),
                         modifier = Modifier.padding(top = 8.dp)
                     ) { Text("Parear controle + Power/Sleep com código") }
                     Button(
