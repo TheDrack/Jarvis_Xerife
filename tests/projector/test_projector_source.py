@@ -335,3 +335,18 @@ def test_voice_actions_reuse_existing_scopes_and_limits():
     assert "power" in _read(REMOTE_PKG / "VoiceCommandParser.java")
     manifest = _read(REMOTE / "AndroidManifest.xml")
     assert "RECORD_AUDIO" in manifest
+
+
+def test_voice_power_digest_check_lives_in_voice_command():
+    """Regressao 30/12/2026 (PR #1014): o bloco de digest de power por
+    voz caiu no handler HTTP, onde parsed/o/source nao existem -- o
+    Launcher 4.83 nao compilava e Power/Sleep nao chegava ao aparelho.
+    O bloco vive em voiceCommand, depois do recorte de escopo: IA
+    pareada com power segue no digest, funcao remote e isenta, DOT
+    nem chega aqui (scope_denied:power antes)."""
+    server = _read(LAUNCHER_PKG / "LanServer.java")
+    marker = '"digest_approval_required:power"'
+    assert server.count(marker) == 1
+    voice = server.index("private JSONObject voiceCommand(")
+    assert server.index(marker) > voice
+    assert "parsed.kind.wire" not in server[:voice]
