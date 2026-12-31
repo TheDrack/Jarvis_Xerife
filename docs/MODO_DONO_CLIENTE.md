@@ -133,9 +133,14 @@ Desenho do Comandante: manutenção mora no Termux, uso mora no app.
 
 - **Rota de dono (Termux/Muse):** função `maintenance`, identidade
   própria, só hash armazenado, revogável por cliente/dispositivo.
-  Primeira concessão exige presença: código de 6 dígitos mostrado na
-  tela do projetor (Conectar celular), digitado no claim a partir do
-  Termux, somente em modo dono. Escopos: `maintenance` + `status` —
+  Conexão de dono é direta pelo token/IP mostrados na Home no modo
+  dono (solicitação do Comandante, para conectar sem ficar clicando
+  em botão): o dono digita o token no Termux/Mobile, sem código de
+  6 dígitos — esse código fica só para cliente escopado/DOT na
+  entrega. O token de dono autoriza o enroll `maintenance`
+  (`mobile/projector/tools/owner_connect.py`); em modo cliente a
+  Home mostra "modo cliente", sem chave-mestra na tela, e o QR
+  carrega só código escopado. Escopos: `maintenance` + `status` —
   instalar/atualizar o Launcher (`/upload` + `update_jarvis`/
   `install_apk`), diagnóstico e status. Shell, arquivos, captura,
   desinstalar e listar/revogar dispositivos seguem `admin` (só a
