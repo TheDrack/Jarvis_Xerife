@@ -341,3 +341,7 @@ Mobile inteiro (release mobile-build-*), não o Remote separado.
 Os 20 testes do Remote antigo rodam contra as classes coladas
 em `RemotePortedParityTest`. Critérios de aposentadoria seguem
 0/9 até prova física dele; Remote separado continua reserva.
+
+> Registro do incidente de 31/12/2026 (helper ausente, ADB fechado sem
+> substituta, sucesso falso): `docs/PROJETOR_DOR_DE_CABECA_2026-12-31.md`.
+> Remote só aposenta com Mobile 100% provado — ver regra 5 de lá.
