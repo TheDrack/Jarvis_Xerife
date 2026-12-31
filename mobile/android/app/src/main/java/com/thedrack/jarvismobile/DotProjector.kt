@@ -163,6 +163,16 @@ object DotProjectorContract {
     /** Julga a resposta HTTP do voice_command sem fingir sucesso. */
     fun judgeVoiceReply(httpCode: Int, body: String): Outcome {
         val root = runCatching { JSONObject(body) }.getOrNull()
+        // 403 com scope_denied:<escopo> e motivo exato, nao
+        // "pareie de novo" generico (DOT 403, 31/12/2026).
+        val error = root?.optString("error").orEmpty()
+        if (error.startsWith("scope_denied")) {
+            val need = error.substringAfter(":", "").ifBlank { "?" }
+            return Outcome.Failed(
+                "o projetor negou o escopo $need para o DOT; " +
+                    "reautorize o DOT pelo celular no painel Projetor"
+            )
+        }
         if (httpCode == 401 || httpCode == 403) {
             return Outcome.Failed(
                 "o projetor recusou o pareamento do DOT; pareie de novo " +
@@ -171,12 +181,6 @@ object DotProjectorContract {
         }
         if (root == null) {
             return Outcome.Failed("o projetor respondeu de um jeito que não entendi")
-        }
-        val error = root.optString("error")
-        if (error.startsWith("scope_denied")) {
-            return Outcome.Failed(
-                "o pareamento do DOT não tem permissão para esse comando no projetor"
-            )
         }
         if (error == "rate_limited") {
             return Outcome.Failed("o projetor pediu para esperar um pouco entre comandos")
@@ -718,12 +722,56 @@ class DotProjectorClient(private val ctx: Context) {
      * comando pode já ter rodado -- declarar, não duplicar).
      */
     fun voiceCommand(text: String): DotProjectorContract.Outcome {
-        val pairing = store.pairing()
+        // Voz do controle funciona, DOT deu 403 (31/12/2026):
+        // wake word usa o mesmo canal da pagina de controle
+        // colada do Remote -- IP/token de dono guardados por ela
+        // nas prefs "wifi" -- em vez do caminho paralelo escopado.
+        val wifi = ctx.getSharedPreferences("wifi", Context.MODE_PRIVATE)
+        val ownerIp = wifi.getString("ip", "").orEmpty().trim()
+        val ownerToken = wifi.getString("token", "").orEmpty().trim()
+        val payload0 = DotProjectorContract.voiceCommandPayload(
+            text, store.playlistUrl()
+        )
+        if (ownerIp.isNotBlank() && ownerToken.isNotBlank()) {
+            val owner = httpPost(
+                ownerIp, DotProjectorContract.HTTP_PORT, "/cmd",
+                ownerToken, payload0, readTimeoutMs = 12_000
+            )
+            if (owner != null && owner.first in 200..299) {
+                return DotProjectorContract.judgeVoiceReply(
+                    owner.first, owner.second
+                )
+            }
+        }
+        val pairing = store.pairing() ?: remoteStore.pairing()
             ?: return DotProjectorContract.Outcome.Failed(
                 DotProjectorContract.NOT_PAIRED_REASON
             )
         val payload = DotProjectorContract.voiceCommandPayload(text, store.playlistUrl())
-        return when (val result = postCmd(pairing, payload, readTimeoutMs = 12_000)) {
+        val result = postCmd(pairing, payload, readTimeoutMs = 12_000)
+        // DOT 403 (31/12/2026): credencial DOT antiga sem o escopo
+        // exigido. A funcao remote deste mesmo celular ja foi
+        // autorizada pelo dono e implica navigate/open/message;
+        // reserva por ela, sem alargar escopo de ninguem. Power
+        // continua fora: scope_denied:power nao cai aqui.
+        if (result is CmdResult.Reply && result.code == 403 &&
+            result.body.contains("scope_denied") &&
+            !result.body.contains("scope_denied:power")
+        ) {
+            val remote = remoteStore.pairing()
+            if (remote != null && remote.token != pairing.token) {
+                val retry = postCmd(
+                    remote, payload, readTimeoutMs = 12_000,
+                    owner = remoteStore
+                )
+                if (retry is CmdResult.Reply) {
+                    return DotProjectorContract.judgeVoiceReply(
+                        retry.code, retry.body
+                    )
+                }
+            }
+        }
+        return when (result) {
             is CmdResult.Reply ->
                 DotProjectorContract.judgeVoiceReply(result.code, result.body)
             is CmdResult.TransportFailed ->

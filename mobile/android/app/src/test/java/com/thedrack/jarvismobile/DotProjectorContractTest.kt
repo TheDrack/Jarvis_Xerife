@@ -110,11 +110,11 @@ class DotProjectorContractTest {
     @Test
     fun scopeDeniedAndAuthFailHonestly() {
         val denied = DotProjectorContract.judgeVoiceReply(
-            200, """{"ok":false,"executed":false,"error":"scope_denied:open"}"""
+            403, """{"ok":false,"executed":false,"error":"scope_denied:open"}"""
         )
         assertTrue(
             (denied as DotProjectorContract.Outcome.Failed).reason
-                .contains("permissão")
+                .contains("escopo open")
         )
         val auth = DotProjectorContract.judgeVoiceReply(403, "{}")
         assertTrue(
