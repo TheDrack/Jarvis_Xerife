@@ -18,7 +18,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -1131,19 +1134,59 @@ private fun JarvisMobileScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize().imePadding().background(JarvisColors.Void)) {
-        if (page != JarvisPages.CONTROLE) Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            JarvisOrb(active = loggedIn && status?.isActive == true)
-            Column(modifier = Modifier.padding(start = 12.dp)) {
-                Text("J.A.R.V.I.S.", style = MaterialTheme.typography.headlineLarge)
-                Text(
-                    statusLine.uppercase(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = JarvisColors.Muted
+        if (page != JarvisPages.CONTROLE) {
+            val systemActive = loggedIn && status?.isActive == true
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(JarvisColors.Bg, JarvisColors.Void)
+                        )
+                    )
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                JarvisOrb(active = systemActive, diameter = 46.dp)
+                Column(modifier = Modifier.padding(start = 12.dp).weight(1f)) {
+                    Text(
+                        "J.A.R.V.I.S.",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = JarvisColors.Ink
+                    )
+                    Text(
+                        statusLine.uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (systemActive) JarvisColors.Mint else JarvisColors.Muted,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+                HudPill(
+                    label = when {
+                        !loggedIn -> "Entrar"
+                        presenceActive -> "Presença"
+                        else -> "Sem presença"
+                    },
+                    color = when {
+                        !loggedIn -> JarvisColors.Amber
+                        presenceActive -> JarvisColors.Mint
+                        else -> JarvisColors.Muted
+                    }
                 )
             }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(
+                                JarvisColors.Mint.copy(alpha = 0.5f),
+                                JarvisColors.Line.copy(alpha = 0f)
+                            )
+                        )
+                    )
+            )
         }
         // Launcher de tela inicial (padrão multiplataforma, 30/12/2026):
         // ferramentas à mostra na Home; barra de baixo só com
@@ -1154,23 +1197,6 @@ private fun JarvisMobileScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                HudPanel("Atualização do Mobile", tag = "UPDATE") {
-                    Text(
-                        "Instalado: build $mobileCurrentBuild " +
-                            "(versão $mobileCurrentVersion).",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Text(
-                        mobileUpdateStatus,
-                        modifier = Modifier.padding(top = 4.dp),
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Button(
-                        onClick = onMobileUpdate,
-                        enabled = !mobileUpdateBusy,
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-                    ) { Text(mobileUpdateButton) }
-                }
                 // Espelho da atualização automática do projetor
                 // (31/12/2026): só aparece com credencial de dono
                 // neste celular; cliente escopado não vê nem manda.
@@ -1256,6 +1282,32 @@ private fun JarvisMobileScreen(
                         }
                     }
                 )
+                HudPanel(
+                    "Atualização do Mobile",
+                    tag = "UPDATE",
+                    trailing = {
+                        HudPill(
+                            label = "build $mobileCurrentBuild",
+                            color = JarvisColors.Muted
+                        )
+                    }
+                ) {
+                    Text(
+                        "Versão instalada: $mobileCurrentVersion.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JarvisColors.Muted
+                    )
+                    Text(
+                        mobileUpdateStatus,
+                        modifier = Modifier.padding(top = 4.dp),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Button(
+                        onClick = onMobileUpdate,
+                        enabled = !mobileUpdateBusy,
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
+                    ) { Text(mobileUpdateButton) }
+                }
                 Spacer(modifier = Modifier.padding(bottom = 16.dp))
             }
         } else if (page == JarvisPages.CFG_VOZ ||

@@ -94,17 +94,23 @@ fun HomeLauncherGrid(
     val tools = remember { JarvisToolGrid.tools() }
     var notice by remember { mutableStateOf<String?>(null) }
 
-    HudLabel("Ferramentas do Jarvis", tag = "LAUNCHER")
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        HudLabel("Ferramentas do Jarvis", tag = "LAUNCHER")
+        Spacer(Modifier.weight(1f))
+        HudPill("${tools.size} ferramentas", JarvisColors.Muted)
+    }
     Text(
-        "Tela inicial igual à do Launcher: um botão para cada " +
-            "ferramenta do Jarvis. Configurações ficam na barra de baixo.",
+        "Um botão para cada ferramenta. Configurações ficam na barra de baixo.",
         style = MaterialTheme.typography.bodySmall,
         color = JarvisColors.Muted
     )
-    tools.chunked(3).forEach { rowTools ->
+    tools.chunked(2).forEach { rowTools ->
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             rowTools.forEach { tool ->
                 ToolTile(tool = tool, modifier = Modifier.weight(1f)) {
@@ -115,11 +121,19 @@ fun HomeLauncherGrid(
                     }
                 }
             }
-            repeat(3 - rowTools.size) { Spacer(Modifier.weight(1f)) }
+            if (rowTools.size == 1) Spacer(Modifier.weight(1f))
         }
     }
     notice?.let {
-        Text(it, style = MaterialTheme.typography.bodySmall, color = JarvisColors.Amber)
+        Text(
+            it,
+            style = MaterialTheme.typography.bodySmall,
+            color = JarvisColors.Amber,
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(JarvisColors.Amber.copy(alpha = 0.08f), RoundedCornerShape(2.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+        )
     }
 }
 
@@ -129,30 +143,69 @@ private fun ToolTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val stateColor = when (tool.state) {
+        JarvisToolState.PRONTA -> JarvisColors.Mint
+        JarvisToolState.EM_FATIA -> JarvisColors.Amber
+        JarvisToolState.RESERVA -> JarvisColors.Muted
+    }
+    val borderColor = if (tool.featured) {
+        JarvisColors.Mint.copy(alpha = 0.65f)
+    } else {
+        JarvisColors.Line
+    }
     Card(
-        modifier = modifier.height(104.dp).clickable(onClick = onClick),
+        modifier = modifier.height(116.dp).clickable(onClick = onClick),
         shape = RoundedCornerShape(2.dp),
-        colors = CardDefaults.cardColors(containerColor = JarvisColors.Bg),
-        border = BorderStroke(1.dp, JarvisColors.Line)
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        border = BorderStroke(1.dp, borderColor)
     ) {
-        Column(modifier = Modifier.padding(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(tool.glyph, color = JarvisColors.Mint)
-                Spacer(Modifier.padding(start = 6.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            JarvisColors.Panel.copy(alpha = 0.9f),
+                            JarvisColors.Bg.copy(alpha = 0.9f)
+                        )
+                    )
+                )
+                .padding(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .background(JarvisColors.Mint.copy(alpha = 0.1f), RoundedCornerShape(2.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(tool.glyph, color = JarvisColors.Mint, fontSize = 15.sp)
+                }
+                Spacer(Modifier.weight(1f))
                 Text(
                     tool.state.label.uppercase(),
                     style = MaterialTheme.typography.labelSmall,
-                    color = when (tool.state) {
-                        JarvisToolState.PRONTA -> JarvisColors.Mint
-                        JarvisToolState.EM_FATIA -> JarvisColors.Amber
-                        JarvisToolState.RESERVA -> JarvisColors.Muted
-                    }
+                    color = stateColor
                 )
             }
             Text(
                 tool.title,
                 style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.padding(top = 6.dp)
+                color = JarvisColors.Ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+            Text(
+                tool.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = JarvisColors.Muted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp)
             )
         }
     }
