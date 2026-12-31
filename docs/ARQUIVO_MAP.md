@@ -72,7 +72,7 @@ graph LR
     app_application_services_prospecting["<b>prospecting</b><br/><hr/>📄 geocoding.py: GeocodingService, geocode"]
     class app_application_services_prospecting support
     app_application_services --> app_application_services_prospecting
-    app_communication["<b>communication</b><br/><hr/>📄 bootstrap.py: create_default_communication_registry<br/>📄 capture.py: redact_secrets<br/>📄 chatgpt_plan.py: ChatGPTPlanCommunicationAdapter, send_prompt<br/>📄 contracts.py: CommunicationRequest, CommunicationCaptureRecord<br/>📄 dispatcher.py: create_chatgpt_plan_dispatcher, resolve_principal<br/>📄 registry.py: CommunicationRegistry, register<br/>📄 replay.py: CommunicationReplay, execute"]
+    app_communication["<b>communication</b><br/><hr/>📄 bootstrap.py: create_default_communication_registry<br/>📄 capture.py: redact_secrets<br/>📄 chatgpt_plan.py: ChatGPTPlanCommunicationAdapter, send_prompt<br/>📄 command_packs.py: payload_sha256, validate_pack<br/>📄 contracts.py: CommunicationRequest, CommunicationCaptureRecord<br/>📄 dispatcher.py: create_chatgpt_plan_dispatcher, resolve_principal<br/>📄 registry.py: CommunicationRegistry, register<br/>📄 replay.py: CommunicationReplay, execute"]
     class app_communication support
     app --> app_communication
     app_communication_dot["<b>dot</b><br/><hr/>📄 adapters.py: OpenWakeWordDetector, score<br/>📄 core.py: State, WakeDetector, score<br/>📄 dot_envelope.py: canonical, make, class<br/>📄 dot_voice_log.py: redact, class, synced_copy<br/>📄 gamer_executor.py: class, class, GamerExecutor<br/>📄 gamer_mode.py: class, class, plan_on<br/>📄 parser_ptbr.py: class, sensitive, method_id<br/>📄 supervision.py: supervision_verdict, correlation_id<br/>📄 sync_queue.py: record_id, class"]
