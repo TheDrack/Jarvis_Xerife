@@ -190,7 +190,10 @@ final class AgentAccess{
   // diagnostico sao maintenance, nao admin generico. Shell,
   // arquivos, captura e desinstalar seguem admin (so dono).
   if(a.equals("update_jarvis")||a.equals("install_apk")
-   ||a.equals("companion_diagnostic"))return "maintenance";
+   ||a.equals("companion_diagnostic")
+   ||a.equals("launcher_update_check")
+   ||a.equals("launcher_update_install")
+   ||a.equals("launcher_update_rollback"))return "maintenance";
   if(a.startsWith("bluetooth_")||a.startsWith("companion_")||a.startsWith("hud_"))return "remote";
   return "admin";}
  static String scopeForRoute(String method,String path){

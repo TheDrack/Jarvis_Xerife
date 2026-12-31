@@ -341,6 +341,44 @@ class DotProjectorClient(private val ctx: Context) {
      */
     fun isAnyPaired(): Boolean = isRemotePaired() || isPaired()
 
+    /**
+     * Credencial de dono neste celular (token do QR em modo dono,
+     * sem client_id). Só com ela o botão de atualizar o projetor
+     * aparece; cliente escopado remote não tem maintenance e o
+     * projetor recusaria de qualquer forma.
+     */
+    fun hasOwnerCredential(): Boolean =
+        ProjectorUpdateLogic.hasOwnerCredential(
+            remoteStore.pairing()?.clientId
+        )
+
+    /**
+     * Atualização automática do projetor espelhada no Mobile
+     * (31/12/2026): manda o Launcher verificar/instalar/voltar
+     * sozinho pela credencial de dono. Devolve a mensagem já
+     * julgada; instalação só é confirmada pelo health lá.
+     */
+    fun projectorUpdate(action: String): String {
+        val pairing = remoteStore.pairing()
+            ?: return "Controle ainda não pareado: pareie pelo QR " +
+                "da tela do projetor para atualizar ele daqui."
+        if (!hasOwnerCredential()) {
+            return "Esta credencial é de cliente (escopo remote), " +
+                "sem dono/manutenção: o projetor recusaria. " +
+                "Pareie como dono pelo QR da tela dele ou use o " +
+                "botão Atualização automática na Home do projetor."
+        }
+        return when (val result = postCmd(
+            pairing, ProjectorUpdateLogic.payload(action),
+            readTimeoutMs = 15_000, owner = remoteStore
+        )) {
+            is CmdResult.Reply ->
+                ProjectorUpdateLogic.judgeReply(result.code, result.body)
+            is CmdResult.TransportFailed ->
+                "Atualização não chegou ao projetor: ${result.reason}."
+        }
+    }
+
     /** Descobre projetores Jarvis na LAN (identidade, sem token). */
     fun discover(timeoutMs: Int = 1_600): List<DotProjectorContract.Candidate> {
         val found = LinkedHashMap<String, DotProjectorContract.Candidate>()
