@@ -75,11 +75,29 @@ do MuseDive; as fecháveis sem gate novo entraram na fatia seguinte:
   não cria segredo; atualização interna recusa release sem digest
   SHA-256; Details do DOT mostra os últimos registros três lados.
 
-Gate que continua do Comandante: o Remote pareado por QR recebe hoje
-o token permanente do dono (decisão dele de 22/12/2026), o que anula
-escopos/digest para esse cliente. Trocar por cliente escopado
-`remote` fecha shell/exec/arquivos para quem só aperta botão, mas é
-mudança de comportamento que só ele aprova.
+## Modo dono × modo cliente (decisão do Comandante, 31/12/2026)
+
+O Remote pareado por QR recebe hoje o token permanente do dono
+(decisão dele de 22/12/2026), o que anula escopos/digest para esse
+cliente. Isso **não é defeito a corrigir no aparelho dele**: é o
+modo dono. Nas palavras dele: "isso é necessário pra mim, não para
+outros. Por enquanto tem porque precisamos, mas quando for fazer a
+divulgação, venda, etc... a gente entrega o escopado".
+
+- **Modo dono (aparelho do Comandante, uso interno):** chave-mestra
+  permanente no Remote/Mobile dele — terminal, arquivos, instalação,
+  captura e controle sem fricção, porque a manutenção e o
+  desenvolvimento do Jarvis dependem disso. Não trocar por cliente
+  escopado neste aparelho sem nova decisão dele.
+- **Modo cliente (divulgação, venda e entrega):** quem recebe o
+  produto pareia como cliente escopado `remote` — só controle
+  (navigate/open/status/message, power com digest), sem
+  shell/exec/arquivos/admin. O QR de entrega nunca carrega a
+  chave-mestra; escopos, digest de ação sensível, apps proibidos,
+  kill-switch e freio global valem inteiros.
+- A troca de modo é decisão de produto na entrega, não migração do
+  aparelho do dono: o mesmo código serve os dois, e o que muda é a
+  credencial emitida no pareamento.
 
 ## Limites honestos
 
