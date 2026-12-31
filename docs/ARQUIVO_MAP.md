@@ -250,6 +250,9 @@ graph LR
     mobile_android_app_src_main_java_com_thedrack_jarvismobile["<b>jarvismobile</b>"]
     class mobile_android_app_src_main_java_com_thedrack_jarvismobile support
     mobile_android_app_src_main_java_com_thedrack --> mobile_android_app_src_main_java_com_thedrack_jarvismobile
+    mobile_android_app_src_main_java_com_thedrack_jarvismobile_remote["<b>remote</b>"]
+    class mobile_android_app_src_main_java_com_thedrack_jarvismobile_remote support
+    mobile_android_app_src_main_java_com_thedrack_jarvismobile --> mobile_android_app_src_main_java_com_thedrack_jarvismobile_remote
     mobile_android_app_src_main_res["<b>res</b>"]
     class mobile_android_app_src_main_res support
     mobile_android_app_src_main --> mobile_android_app_src_main_res
@@ -280,6 +283,9 @@ graph LR
     mobile_android_app_src_test_java_com_thedrack_jarvismobile["<b>jarvismobile</b>"]
     class mobile_android_app_src_test_java_com_thedrack_jarvismobile support
     mobile_android_app_src_test_java_com_thedrack --> mobile_android_app_src_test_java_com_thedrack_jarvismobile
+    mobile_android_app_src_test_java_com_thedrack_jarvismobile_remote["<b>remote</b>"]
+    class mobile_android_app_src_test_java_com_thedrack_jarvismobile_remote support
+    mobile_android_app_src_test_java_com_thedrack_jarvismobile --> mobile_android_app_src_test_java_com_thedrack_jarvismobile_remote
     mobile_android_dot-reference["<b>dot-reference</b>"]
     class mobile_android_dot-reference support
     mobile_android --> mobile_android_dot-reference
