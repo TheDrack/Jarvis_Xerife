@@ -58,6 +58,10 @@ import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.ApiException
 import org.json.JSONObject
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.core.content.FileProvider
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -81,6 +85,11 @@ class MainActivity : ComponentActivity() {
     private val mobileUpdateBusy = mutableStateOf(false)
     private val mobileUpdateButton = mutableStateOf("Atualizar Mobile")
     private var mobileUpdateOffer: MobileUpdateOffer? = null
+    // Deep link de conexao (jarvisremote://connect ou
+    // jarvismobile://connect) vindo da pagina de setup do QR:
+    // guardado ate a tela consumir no mesmo fluxo do scanner.
+    // O conteudo carrega credencial: nunca logar nem exibir.
+    private val pendingConnectText = mutableStateOf<String?>(null)
     private var mobileInstallReceiver: BroadcastReceiver? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -146,12 +155,17 @@ class MainActivity : ComponentActivity() {
                         mobileUpdateButton = mobileUpdateButton.value,
                         mobileCurrentBuild = MobileUpdater.currentBuild(this),
                         mobileCurrentVersion = MobileUpdater.currentVersionName(this),
-                        onMobileUpdate = ::onMobileUpdateClicked
+                        onMobileUpdate = ::onMobileUpdateClicked,
+                        pendingConnectText = pendingConnectText.value,
+                        onPendingConnectConsumed = {
+                            pendingConnectText.value = null
+                        }
                     )
                 }
             }
         }
         handleVpnResumeIntent(intent)
+        handleConnectIntent(intent)
         mobileInstallReceiver = MobileUpdater.registerInstallReceiver(this) {
                 status, message, confirmIntent ->
             onMobileInstallResult(status, message, confirmIntent)
@@ -163,6 +177,25 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleVpnResumeIntent(intent)
+        handleConnectIntent(intent)
+    }
+
+    /**
+     * Rota provada pelo leitor de QR do Google (31/12/2026): o QR
+     * abre o link interno de setup, cuja pagina redireciona para
+     * jarvisremote://connect. Registrar esse esquema faz o Mobile
+     * receber dono/cliente no lugar do Remote antigo. O texto vai
+     * para o mesmo onScannedQr do scanner, que valida no projetor
+     * antes de guardar no cofre e declara dono ou cliente.
+     */
+    private fun handleConnectIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme != "jarvisremote" &&
+            data.scheme != "jarvismobile"
+        ) return
+        pendingConnectText.value = data.toString()
+        // Nao repetir a credencial se a activity recriar.
+        intent.data = null
     }
 
     /**
@@ -649,7 +682,9 @@ private fun JarvisMobileScreen(
     mobileUpdateButton: String,
     mobileCurrentBuild: Int,
     mobileCurrentVersion: String,
-    onMobileUpdate: () -> Unit
+    onMobileUpdate: () -> Unit,
+    pendingConnectText: String? = null,
+    onPendingConnectConsumed: () -> Unit = {}
 ) {
     var baseUrl by remember { mutableStateOf(initialBaseUrl) }
     var username by remember { mutableStateOf("") }
@@ -817,6 +852,93 @@ private fun JarvisMobileScreen(
                     dotPairStatus = message
                 }
             }.start()
+        }
+    }
+    // Deep link da pagina de setup: mesmo fluxo seguro do scanner.
+    LaunchedEffect(pendingConnectText) {
+        val text = pendingConnectText ?: return@LaunchedEffect
+        onPendingConnectConsumed()
+        page = JarvisPages.DOT
+        onScannedQr(text)
+    }
+    // Coletor de QR por foto (31/12/2026): QR projetado inclinado
+    // nao leu ao vivo. Foto tirada ou da galeria passa por
+    // correcao automatica de angulo/contraste no aparelho, sem
+    // upload; temporario apagado apos a leitura. O texto lido
+    // segue o mesmo onScannedQr seguro do scanner ao vivo.
+    fun decodeQrPhoto(uri: Uri, tempFile: File?) {
+        dotPairStatus = "Corrigindo ângulo e contraste da foto…"
+        Thread {
+            val result = try {
+                val bitmap = context.contentResolver.openInputStream(uri)
+                    ?.use { BitmapFactory.decodeStream(it) }
+                if (bitmap == null) {
+                    QrPhotoDecoder.Result.Failed(
+                        "Não consegui abrir essa foto. Tire outra " +
+                            "foto do código grande na tela do projetor."
+                    )
+                } else {
+                    val pixels = IntArray(bitmap.width * bitmap.height)
+                    bitmap.getPixels(
+                        pixels, 0, bitmap.width, 0, 0,
+                        bitmap.width, bitmap.height
+                    )
+                    QrPhotoDecoder.decode(pixels, bitmap.width, bitmap.height)
+                }
+            } catch (_: Throwable) {
+                QrPhotoDecoder.Result.Failed(
+                    "Não consegui abrir essa foto. Tire outra " +
+                        "foto do código grande na tela do projetor."
+                )
+            } finally {
+                tempFile?.delete()
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                when (result) {
+                    is QrPhotoDecoder.Result.Found -> onScannedQr(result.text)
+                    is QrPhotoDecoder.Result.Failed ->
+                        dotPairStatus = result.reason
+                }
+            }
+        }.start()
+    }
+    val qrPhotoGallery = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri == null) {
+            dotPairStatus = "Nenhuma foto escolhida; nada foi lido."
+        } else {
+            decodeQrPhoto(uri, null)
+        }
+    }
+    var qrPhotoTemp by remember { mutableStateOf<File?>(null) }
+    val qrPhotoCamera = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { saved ->
+        val temp = qrPhotoTemp
+        qrPhotoTemp = null
+        if (saved && temp != null) {
+            decodeQrPhoto(Uri.fromFile(temp), temp)
+        } else {
+            temp?.delete()
+            dotPairStatus = "Foto não tirada; nada foi lido. " +
+                "O código digitado continua funcionando."
+        }
+    }
+    fun takeQrPhoto() {
+        try {
+            val dir = File(context.cacheDir, "qr-photo")
+            dir.mkdirs()
+            val temp = File(dir, "qr-${System.currentTimeMillis()}.jpg")
+            qrPhotoTemp = temp
+            val uri = FileProvider.getUriForFile(
+                context, "com.thedrack.jarvismobile.qrphoto", temp
+            )
+            qrPhotoCamera.launch(uri)
+        } catch (_: Throwable) {
+            dotPairStatus = "A câmera não abriu para a foto. " +
+                "Use a foto da galeria ou o código digitado."
+>>>>>>> origin/main
         }
     }
     fun requestRecoveryPairing() {
@@ -1049,6 +1171,83 @@ private fun JarvisMobileScreen(
                         enabled = !mobileUpdateBusy,
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                     ) { Text(mobileUpdateButton) }
+                }
+                // Espelho da atualização automática do projetor
+                // (31/12/2026): só aparece com credencial de dono
+                // neste celular; cliente escopado não vê nem manda.
+                val projectorClient = remember {
+                    DotProjectorClient(context)
+                }
+                if (projectorClient.hasOwnerCredential()) {
+                    var projectorUpdateStatus by remember {
+                        mutableStateOf(
+                            "Manda o projetor verificar, baixar, " +
+                                "conferir e instalar sozinho."
+                        )
+                    }
+                    var projectorUpdateBusy by remember {
+                        mutableStateOf(false)
+                    }
+                    fun projectorUpdate(action: String) {
+                        if (projectorUpdateBusy) return
+                        projectorUpdateBusy = true
+                        projectorUpdateStatus =
+                            "Falando com o projetor…"
+                        Thread {
+                            val reply =
+                                projectorClient.projectorUpdate(action)
+                            android.os.Handler(
+                                android.os.Looper.getMainLooper()
+                            ).post {
+                                projectorUpdateStatus = reply
+                                projectorUpdateBusy = false
+                            }
+                        }.start()
+                    }
+                    HudPanel(
+                        "Atualização do projetor", tag = "UPDATE"
+                    ) {
+                        Text(
+                            projectorUpdateStatus,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Button(
+                            onClick = {
+                                projectorUpdate(
+                                    ProjectorUpdateLogic.ACTION_INSTALL
+                                )
+                            },
+                            enabled = !projectorUpdateBusy,
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(top = 8.dp)
+                        ) {
+                            Text(
+                                ProjectorUpdateLogic.buttonLabel(
+                                    false, null
+                                )
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                projectorUpdate(
+                                    ProjectorUpdateLogic.ACTION_CHECK
+                                )
+                            },
+                            enabled = !projectorUpdateBusy,
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(top = 8.dp)
+                        ) { Text("Verificar atualização do projetor") }
+                        Button(
+                            onClick = {
+                                projectorUpdate(
+                                    ProjectorUpdateLogic.ACTION_ROLLBACK
+                                )
+                            },
+                            enabled = !projectorUpdateBusy,
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(top = 8.dp)
+                        ) { Text("Voltar projetor ao Launcher anterior") }
+                    }
                 }
                 HomeLauncherGrid(
                     onOpenPage = { page = it },
@@ -1347,6 +1546,21 @@ private fun JarvisMobileScreen(
                             onCancel = { showQrScanner = false }
                         )
                     }
+                    Row(modifier = Modifier.padding(top = 8.dp)) {
+                        Button(onClick = { takeQrPhoto() }) {
+                            Text("🖼️ QR por foto")
+                        }
+                        Button(
+                            onClick = { qrPhotoGallery.launch("image/*") },
+                            modifier = Modifier.padding(start = 8.dp)
+                        ) { Text("Foto da galeria") }
+                    }
+                    Text(
+                        "QR inclinado na parede? Tire uma foto dele: " +
+                            "o app corrige ângulo e contraste sozinho, " +
+                            "aqui no celular, sem enviar a foto.",
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
                     Button(
                         onClick = { requestRecoveryPairing() },
                         modifier = Modifier.padding(top = 8.dp)

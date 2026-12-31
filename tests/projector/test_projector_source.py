@@ -436,3 +436,95 @@ def test_button_attempts_leave_trace_and_ack_after_execution():
     assert "ERR " in udp and "no_ack_timeout" in udp
     assert "button_attempt" in main
     assert "noteFallback(act, true, 0, 0)" not in main
+
+
+def test_owner_route_termux_maintenance_contract():
+    """Rota de dono pelo Termux (31/12/2026): maintenance separada
+    da rota de usuario pelo app; bootstrap nunca fecha a ultima
+    rota de dono sem substituta provada."""
+    access = _read(LAUNCHER_PKG / "AgentAccess.java")
+    pairing = _read(LAUNCHER_PKG / "DevicePairing.java")
+    mode = _read(LAUNCHER_PKG / "ProductMode.java")
+    bootstrap = _read(LAUNCHER_PKG / "InputHelperBootstrap.java")
+    guard = _read(LAUNCHER_PKG / "OwnerRouteGuard.java")
+    server = _read(LAUNCHER_PKG / "LanServer.java")
+    # Funcao maintenance com teto proprio, sem admin/capture.
+    assert 'FUNCTION_MAINTENANCE="maintenance"' in pairing
+    assert '"maintenance","status"' in pairing
+    # Usuario pelo app nunca concede maintenance.
+    assert "canAuthorizeFunction(owner,authScopes,fn)" in access
+    assert "FUNCTION_MAINTENANCE.equals(function))return false" in pairing
+    # Primeira concessao: codigo da tela, so em modo dono.
+    assert "maintenance_requires_owner_screen_code" in access
+    assert "State.isOwnerMode(c)" in access
+    # Modo cliente nunca recebe maintenance.
+    assert '"maintenance"' in mode and "clientScopeDenied" in mode
+    # Escopos de manutencao: instalar/atualizar/diagnostico/upload.
+    assert 'a.equals("update_jarvis")' in access
+    assert 'return "maintenance"' in access
+    assert 'path.equals("/upload"))return "maintenance"' in access
+    # Guarda do bootstrap com teste de contrato JVM.
+    assert "mayCloseAdb" in guard
+    assert "OwnerRouteGuard.mayCloseAdb" in bootstrap
+    assert "liveMaintenanceClient" in bootstrap
+    assert "KEPT_OPEN_NO_OWNER_ROUTE" in bootstrap
+    # Trace da rota de dono sem argumentos nem token.
+    assert "recordMaintenanceTrace" in access
+    assert "maintenance_trace_tail" in server
+    assert "maintenance_route_live" in server
+
+
+def test_launcher_auto_update_contract(tmp_path):
+    """Botao Atualizacao automatica (31/12/2026): o Launcher
+    verifica/baixa/confere/instala sozinho a partir de release
+    assinada; baixar APK na mao nao e o caminho."""
+    logic = _read(LAUNCHER_PKG / "LauncherUpdate.java")
+    updater = _read(LAUNCHER_PKG / "LauncherUpdater.java")
+    main = _read(LAUNCHER_PKG / "MainActivity.java")
+    boot = _read(LAUNCHER_PKG / "BootReceiver.java")
+    server = _read(LAUNCHER_PKG / "LanServer.java")
+    access = _read(LAUNCHER_PKG / "AgentAccess.java")
+    build = _read(LAUNCHER / "build.sh")
+    # Fonte assinada/verificavel: release + manifesto + digest.
+    assert "launcher-build-" in logic
+    assert "jarvis-launcher-update.json" in logic
+    assert "TheDrack/Jarvis_Xerife" in logic
+    # Recusas: downgrade, hash, assinatura, draft/prerelease.
+    assert "downgrade recusado" in logic
+    assert "verifySignature" in logic and "verifyDownload" in logic
+    assert "rascunho" in logic and "prerelease" in logic
+    # Botao visivel na Home, alcancavel com controle fisico.
+    assert "Atualização automática" in logic
+    assert "updateButton" in main and "onUpdateButtonClicked" in main
+    # Verificacao ao ligar sem roubar a tela; auto so dono/maintenance+DO.
+    assert "LauncherUpdater.onBoot" in boot
+    assert "autoInstallAllowed" in logic
+    assert "liveMaintenanceClient" in updater
+    assert "isDeviceOwner" in updater
+    # Rollback: APK anterior guardado + health + oferta de volta.
+    assert "savePreviousApk" in updater
+    assert "healthDecision" in logic
+    assert "rollback_offered" in updater
+    assert "Voltar ao Launcher anterior" in main
+    # Espelho LAN com escopo maintenance (cliente remote nao manda).
+    assert 'a.equals("launcher_update_install")' in access
+    assert '"launcher_update_check"' in server
+    assert '"launcher_update_rollback"' in server
+    # Teste JVM puro roda no build do Launcher.
+    assert "LauncherUpdateTest" in build
+    # Logica pura compila e passa fora do Android.
+    javac = shutil.which("javac")
+    java = shutil.which("java")
+    if javac and java:
+        out = tmp_path / "classes"
+        out.mkdir()
+        subprocess.run(
+            [javac, "-encoding", "UTF-8", "-d", str(out),
+             str(LAUNCHER_PKG / "LauncherUpdate.java"),
+             str(LAUNCHER / "tests" / "LauncherUpdateTest.java")],
+            check=True, capture_output=True, text=True)
+        run = subprocess.run(
+            [java, "-cp", str(out),
+             "com.thedrackjesus.jarvislauncher.LauncherUpdateTest"],
+            check=True, capture_output=True, text=True)
+        assert "LauncherUpdateTest OK" in run.stdout

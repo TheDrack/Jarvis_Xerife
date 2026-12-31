@@ -21,6 +21,11 @@ import java.util.*;
 final class DevicePairing{
  static final String FUNCTION_REMOTE="remote";
  static final String FUNCTION_DOT="dot";
+ // Rota de dono pelo Termux (31/12/2026): manutencao separada
+ // da rota de usuario pelo app. So nasce com presenca na tela
+ // em modo dono ou autorizada pelo dono; app de usuario nunca
+ // a concede e modo cliente nunca a recebe.
+ static final String FUNCTION_MAINTENANCE="maintenance";
  private DevicePairing(){}
  /** Nome de funcao aceito, ou null. Minusculas, [a-z0-9_-], 2..24. */
  static String sanitizeFunction(String in){
@@ -43,6 +48,8 @@ final class DevicePairing{
    return new HashSet<String>(Arrays.asList("remote","status","navigate","open","message","power"));
   if(FUNCTION_DOT.equals(function))
    return new HashSet<String>(Arrays.asList("status","navigate","open","message"));
+  if(FUNCTION_MAINTENANCE.equals(function))
+   return new HashSet<String>(Arrays.asList("maintenance","status"));
   return new HashSet<String>(Arrays.asList("status","message"));}
  /** Escopos pedidos recortados pelo teto da funcao; vazio = teto. */
  static Set<String> scopesForFunction(String function,Collection<String> wanted){
@@ -58,7 +65,12 @@ final class DevicePairing{
   * funcao de voz nao vira porta de entrada de outra funcao.
   */
  static boolean canAuthorizeFunction(boolean owner,Set<String> authorizerScopes){
+  return canAuthorizeFunction(owner,authorizerScopes,null);}
+ static boolean canAuthorizeFunction(boolean owner,Set<String> authorizerScopes,String function){
   if(owner)return true;
+  // Manutencao e rota de dono: cliente de usuario (remote/dot)
+  // nunca a concede, nem para o proprio dispositivo.
+  if(FUNCTION_MAINTENANCE.equals(function))return false;
   return authorizerScopes!=null&&authorizerScopes.contains("remote");}
  /**
   * Digest por chamada e para IA pareada. A funcao remote do
