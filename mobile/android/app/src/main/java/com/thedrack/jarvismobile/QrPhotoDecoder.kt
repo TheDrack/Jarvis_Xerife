@@ -143,7 +143,9 @@ object QrPhotoDecoder {
         // inclinacao, entao tenta varias margens e tamanhos.
         val cx = corners.map { it[0] }.average().toFloat()
         val cy = corners.map { it[1] }.average().toFloat()
-        for (margin in listOf(1.18f, 1.0f, 1.35f, 1.5f)) {
+        for (margin in listOf(
+            1.18f, 1.0f, 1.1f, 1.25f, 1.35f, 1.45f, 1.55f, 0.95f
+        )) {
             val expanded = Array(4) { i ->
                 floatArrayOf(
                     cx + (corners[i][0] - cx) * margin,
