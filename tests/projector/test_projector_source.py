@@ -528,3 +528,26 @@ def test_launcher_auto_update_contract(tmp_path):
              "com.thedrackjesus.jarvislauncher.LauncherUpdateTest"],
             check=True, capture_output=True, text=True)
         assert "LauncherUpdateTest OK" in run.stdout
+
+
+def test_helper_honest_route_trace_and_backoff():
+    """31/12/2026: helper morto, ok da reserva ADB lenta escondido,
+    inject_ms=-1, status com flag velha, HTTP sem trace e bootstrap
+    martelando 2.884 tentativas."""
+    server = _read(LAUNCHER_PKG / "LanServer.java")
+    bootstrap = _read(LAUNCHER_PKG / "InputHelperBootstrap.java")
+    access = _read(LAUNCHER_PKG / "AgentAccess.java")
+    health = _read(LAUNCHER_PKG / "HelperHealth.java")
+    # Status com ping vivo, nao flag velha
+    assert "pingHelper(appContext)" in server
+    assert "input_helper_bootstrap_sent" in server
+    # Rota honesta + inject so do helper, trace no HTTP
+    assert "execution_route" in server
+    assert "honestInjectMs" in server and "traceRemote" in server
+    assert '"adb_reserve"' in server
+    # Selftest maintenance prova injecao sem alargar escopo
+    assert "helper_selftest" in server
+    assert 'a.equals("helper_selftest")' in access
+    # Backoff com teto, sent/alive/key registrados
+    assert "backoffMs" in bootstrap and "consecutiveFailures" in bootstrap
+    assert "BACKOFF_CAP_MS" in health
