@@ -18,13 +18,20 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
 
 class AccessibilityPairingActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val token = AccessibilityBridgeCredentials.getOrCreate(this)
         setContent {
+            var token by remember {
+                mutableStateOf(AccessibilityBridgeCredentials.getOrCreate(this))
+            }
+            var revealed by remember { mutableStateOf(false) }
             val clipboard = LocalClipboardManager.current
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -34,9 +41,25 @@ class AccessibilityPairingActivity : ComponentActivity() {
                     ) {
                         Text("Jarvis — pareamento de acessibilidade", style = MaterialTheme.typography.titleLarge)
                         Text("O segredo abaixo autentica apenas conexões locais do Termux para este aparelho. Não o envie para serviços externos.")
-                        Text(token, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            if (revealed) token else "Segredo oculto. Revele só para parear o Termux.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Button(onClick = { revealed = !revealed }) {
+                            Text(if (revealed) "Ocultar segredo" else "Revelar segredo")
+                        }
                         Button(onClick = { clipboard.setText(AnnotatedString(token)) }) {
                             Text("Copiar segredo local")
+                        }
+                        Button(onClick = {
+                            token = AccessibilityBridgeCredentials.rotate(this@AccessibilityPairingActivity)
+                            revealed = true
+                            AccessibilityGuard.recordTrace(
+                                this@AccessibilityPairingActivity,
+                                "token_rotate", "by_owner", 0
+                            )
+                        }) {
+                            Text("Rotacionar segredo (invalida o antigo)")
                         }
                         Button(onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
                             Text("Abrir configurações de Acessibilidade")

@@ -38,6 +38,11 @@ final class CaptureManager {
     private static volatile int lastHash;
     private static volatile long lastFrameTs;
     private static volatile String lastError = "";
+    // TTL da sessao consentida: captura nao fica aberta para sempre.
+    // 2h cobre filme/desenho longo; depois exige novo consentimento.
+    static final long SESSION_TTL_MS = 2L * 60L * 60L * 1000L;
+    private static volatile long sessionStartedTs;
+    private static volatile long sessionExpiresTs;
 
     private CaptureManager() {}
 
@@ -48,7 +53,17 @@ final class CaptureManager {
     }
 
     static synchronized boolean isActive() {
+        if (projection != null && sessionExpiresTs > 0
+                && System.currentTimeMillis() > sessionExpiresTs) {
+            stopLocked();
+            lastError = "capture_session_expired";
+            return false;
+        }
         return projection != null;
+    }
+
+    static synchronized long sessionExpiresTs() {
+        return projection == null ? 0L : sessionExpiresTs;
     }
 
     static synchronized long lastFrameTs() {
@@ -63,6 +78,7 @@ final class CaptureManager {
      *  capture bottleneck on this low-RAM projector (measured
      *  2026-12-18: ~0.4 fps MJPEG while playing video). */
     static byte[] lastPng() {
+        if (!isActive()) return null;
         Bitmap b = lastBitmap;
         if (b == null) return null;
         ByteArrayOutputStream png = new ByteArrayOutputStream();
@@ -74,7 +90,7 @@ final class CaptureManager {
     }
 
     static synchronized byte[] lastJpeg() {
-        return lastJpeg;
+        return isActive() ? lastJpeg : null;
     }
 
     /** Copia reduzida do ultimo frame para percepcao leve no proprio
@@ -197,6 +213,8 @@ final class CaptureManager {
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     reader.getSurface(), null, handler);
             lastError = "";
+            sessionStartedTs = System.currentTimeMillis();
+            sessionExpiresTs = sessionStartedTs + SESSION_TTL_MS;
             return display != null;
         } catch (Exception e) {
             lastError = e.getClass().getSimpleName();
@@ -234,6 +252,8 @@ final class CaptureManager {
         lastJpeg = null;
         lastHash = 0;
         lastFrameTs = 0L;
+        sessionStartedTs = 0L;
+        sessionExpiresTs = 0L;
     }
 
     private static Bitmap toBitmap(Image image) {

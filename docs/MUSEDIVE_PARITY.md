@@ -51,6 +51,36 @@ verificação independente em aparelho deles.
   recusar, o erro declara o estado real e os comandos internos seguem
   o canal principal — limite provado, não proibição.
 
+## Fatia 2 — freio global e lacunas das auditorias internas
+
+As auditorias do Mobile e do Launcher/Remote apontaram lacunas além
+do MuseDive; as fecháveis sem gate novo entraram na fatia seguinte:
+
+- **Freio global do projetor:** estado persistido `agent_paused`
+  consultado antes de input/captura/fala/abrir app (HTTP e UDP);
+  `agent_pause`/`agent_stop` derrubam captura, fala e acessibilidade;
+  `agent_resume` explícito religa. Botão Parar/Retomar na notificação
+  do Launcher e dentro da box do canto superior direito, com estado
+  do agente renderizado na box. O serviço continua vivo obedecendo ao
+  estado — parar não depende de matar processo que ressuscita.
+- **TTL de captura:** sessão MediaProjection consentida expira em 2h
+  e exige novo consentimento; `capture_session_expires_ts` no status.
+- **Apagar/instalar com confirmação:** `cleanup_approved` e
+  `install_session` exigem `confirm=true` além das travas existentes
+  (nomes/extensões e hash obrigatório por arquivo).
+- **UHID autenticado:** helper órfão de ponteiro real agora exige o
+  mesmo segredo local do helper de input e recusa iniciar sem ele.
+- **Mobile:** rotação do segredo de acessibilidade (antigo invalida
+  na hora), segredo oculto até revelar, requisição não autenticada
+  não cria segredo; atualização interna recusa release sem digest
+  SHA-256; Details do DOT mostra os últimos registros três lados.
+
+Gate que continua do Comandante: o Remote pareado por QR recebe hoje
+o token permanente do dono (decisão dele de 22/12/2026), o que anula
+escopos/digest para esse cliente. Trocar por cliente escopado
+`remote` fecha shell/exec/arquivos para quem só aperta botão, mas é
+mudança de comportamento que só ele aprova.
+
 ## Limites honestos
 
 - Tap/swipe por coordenada não conhece o rótulo do alvo: a proteção é
