@@ -4,21 +4,19 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
 
 /**
- * Comandos como dados (31/12/2026): pack versionado no Supabase,
- * buscado pelo endpoint do Jarvis, cache local offline e fallback
- * embutido. Payload é dado declarativo validado — enum fechado de
+ * Comandos como dados (31/12/2026): pack versionado com fonte no
+ * Supabase (escrita só do dono), servido pelo projetor na LAN
+ * (GET /command-pack pelo canal pareado) — sem Render no caminho,
+ * sem chave no app. Cache local offline e fallback embutido.
+ * Payload é dado declarativo validado — enum fechado de
  * ações, allowlist de teclas, sem shell/URL/eval. Pack não concede
  * escopo: power nem entra na allowlist.
  */
 object CommandPack {
     const val PACK_ID = "default"
-    const val ENDPOINT =
-        "https://jarvis-api-c47i.onrender.com/v1/command-packs/default"
     private const val CACHE_FILE = "command-pack-cache.json"
     private const val MAX_AGE_MS = 6 * 60 * 60 * 1000L
 
@@ -131,18 +129,19 @@ object CommandPack {
      * (anti-rollback silencioso) com hash/esquema válidos.
      * Falha de rede/servidor mantém cache/embutido e declara.
      */
-    fun refresh(ctx: Context): String {
+    /**
+     * [fetch] busca o corpo do pack no projetor pela LAN pareada
+     * (DotProjectorClient.fetchCommandPackBody); null = fora da
+     * rede/sem pareamento, mantém cache/embutido e declara.
+     */
+    fun refresh(ctx: Context, fetch: () -> String?): String {
         val current = active(ctx)
         val file = cacheFile(ctx)
         if (file.exists() &&
             System.currentTimeMillis() - file.lastModified() < MAX_AGE_MS
         ) return "cache v${current.version} válido"
-        val body = runCatching {
-            val conn = URL(ENDPOINT).openConnection() as HttpURLConnection
-            conn.connectTimeout = 8_000
-            conn.readTimeout = 8_000
-            conn.inputStream.bufferedReader().readText()
-        }.getOrNull() ?: return "sem rede/servidor; usando v${current.version}"
+        val body = runCatching { fetch() }.getOrNull()
+            ?: return "projetor fora da rede; usando v${current.version}"
         val o = runCatching { JSONObject(body) }.getOrNull()
             ?: return "resposta inválida; usando v${current.version}"
         val pack = parse(

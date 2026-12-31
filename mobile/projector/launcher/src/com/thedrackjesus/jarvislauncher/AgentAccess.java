@@ -194,6 +194,7 @@ final class AgentAccess{
    ||a.equals("companion_diagnostic")
    ||a.equals("launcher_update_check")
    ||a.equals("launcher_update_install")
+   ||a.equals("command_pack_update")
    ||a.equals("launcher_update_rollback"))return "maintenance";
   if(a.startsWith("bluetooth_")||a.startsWith("companion_")||a.startsWith("hud_"))return "remote";
   return "admin";}
@@ -203,7 +204,7 @@ final class AgentAccess{
   if(path.equals("/pair/device/enroll")||path.equals("/pair/device/register"))return "remote";
   if(path.equals("/pair/devices")||path.equals("/pair/device/revoke"))return "admin";
   if(path.equals("/upload"))return "maintenance";
-  if(path.equals("/remote/version")||path.equals("/remote/apk"))return "remote";if(path.equals("/status")||path.equals("/apps"))return "status";if(path.startsWith("/capture")||path.equals("/stream.mjpg")||path.equals("/viewer"))return "capture";
+  if(path.equals("/remote/version")||path.equals("/remote/apk"))return "remote";if(path.equals("/status")||path.equals("/apps")||path.equals("/command-pack"))return "status";if(path.startsWith("/capture")||path.equals("/stream.mjpg")||path.equals("/viewer"))return "capture";
   // Voz v4.75: presenca/fila/audio/done do Remote = message (o
   // escopo remote do celular implica message; IA pareada idem).
   if(path.startsWith("/voice/"))return "message";
