@@ -899,3 +899,50 @@ object ControlTrace {
         return record
     }
 }
+
+/**
+ * Atualizar o Launcher do projetor pelo Mobile em modo dono
+ * (31/12/2026): o pareamento escopado não instala (admin), então
+ * quem leu o QR de dono no scanner guarda a chave-mestra e usa
+ * /upload + update_jarvis, que já existiam no Launcher sem
+ * nenhum cliente. Cliente escopado recebe recusa declarada,
+ * nunca tentativa silenciosa.
+ */
+object OwnerLauncherUpdate {
+    const val APK_NAME = "jarvis-launcher.apk"
+    const val MAX_APK_BYTES = 32 * 1024 * 1024
+
+    /** Dono = token do QR sem client_id; escopado tem client_id. */
+    fun isOwner(clientId: String): Boolean = clientId.isBlank()
+
+    fun sha256Hex(bytes: ByteArray): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        return digest.digest(bytes).joinToString("") { "%02x".format(it) }
+    }
+
+    fun uploadPath(sha256: String): String =
+        "/upload?name=$APK_NAME&sha256=$sha256"
+
+    fun updatePayload(sha256: String): String =
+        JSONObject()
+            .put("action", "update_jarvis")
+            .put("sha256", sha256)
+            .toString()
+
+    /** Mensagem falável do resultado; nunca contém token. */
+    fun judge(code: Int, body: String): String {
+        val root = runCatching { JSONObject(body) }.getOrNull()
+        if (code in 200..299 && root?.optBoolean("ok", false) == true) {
+            return if (root.optBoolean("executed", false)) {
+                "Projetor atualizando sozinho (Device Owner). " +
+                    "Aguarde ele voltar e prove o D-pad no controle."
+            } else {
+                "Atualização enviada. Se o projetor pedir " +
+                    "confirmação na tela dele, confirme uma vez."
+            }
+        }
+        val error = root?.optString("error").orEmpty()
+        return "Projetor recusou a atualização" +
+            if (error.isNotBlank()) ": $error." else " (HTTP $code)."
+    }
+}

@@ -297,4 +297,32 @@ class RemoteMigrationTest {
         assertEquals("ok=true do projetor", http.getString("postcondition"))
         assertTrue(http.getBoolean("sensitive_confirmed"))
     }
+
+    // ---- Atualizar projetor (dono) ----
+
+    @Test
+    fun ownerUpdateOnlyForOwnerPairing() {
+        assertTrue(OwnerLauncherUpdate.isOwner(""))
+        assertFalse(OwnerLauncherUpdate.isOwner("client-123"))
+        val sha = OwnerLauncherUpdate.sha256Hex("abc".toByteArray())
+        assertEquals(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            sha
+        )
+        assertTrue(
+            OwnerLauncherUpdate.uploadPath(sha)
+                .startsWith("/upload?name=jarvis-launcher.apk&sha256=")
+        )
+        val payload = JSONObject(OwnerLauncherUpdate.updatePayload(sha))
+        assertEquals("update_jarvis", payload.getString("action"))
+        assertEquals(sha, payload.getString("sha256"))
+        assertTrue(
+            OwnerLauncherUpdate.judge(200, "{\"ok\":true,\"executed\":true}")
+                .contains("atualizando sozinho")
+        )
+        assertTrue(
+            OwnerLauncherUpdate.judge(403, "{\"ok\":false,\"error\":\"forbidden\"}")
+                .contains("forbidden")
+        )
+    }
 }
