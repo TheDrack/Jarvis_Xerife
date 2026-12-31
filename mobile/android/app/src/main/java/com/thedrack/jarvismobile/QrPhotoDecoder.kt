@@ -151,13 +151,19 @@ object QrPhotoDecoder {
                 )
             }
             for (size in listOf(640, 480, 900)) {
+                // Homografia de verdade (perspectiva), nao bilinear:
+                // resolve o mapeamento quadrado -> cantos da foto.
+                val homography = solveHomography(expanded) ?: continue
                 val warped = ByteArray(size * size)
                 for (y in 0 until size) {
-                    val v = y.toFloat() / (size - 1)
+                    val v = y.toDouble() / (size - 1)
                     for (x in 0 until size) {
-                        val u = x.toFloat() / (size - 1)
-                        val px = bilinear(expanded, u, v, 0)
-                        val py = bilinear(expanded, u, v, 1)
+                        val u = x.toDouble() / (size - 1)
+                        val denom = homography[6] * u + homography[7] * v + 1.0
+                        val px = ((homography[0] * u + homography[1] * v +
+                            homography[2]) / denom).toFloat()
+                        val py = ((homography[3] * u + homography[4] * v +
+                            homography[5]) / denom).toFloat()
                         warped[y * size + x] = sample(gray, w, h, px, py)
                     }
                 }
@@ -173,13 +179,50 @@ object QrPhotoDecoder {
         return null
     }
 
-    private fun bilinear(
-        corners: Array<FloatArray>, u: Float, v: Float, axis: Int
-    ): Float {
-        val top = corners[0][axis] + (corners[1][axis] - corners[0][axis]) * u
-        val bottom = corners[3][axis] +
-            (corners[2][axis] - corners[3][axis]) * u
-        return top + (bottom - top) * v
+    /** Homografia quadrado unitario -> cantos, via sistema 8x8. */
+    private fun solveHomography(corners: Array<FloatArray>): DoubleArray? {
+        val unit = arrayOf(
+            doubleArrayOf(0.0, 0.0), doubleArrayOf(1.0, 0.0),
+            doubleArrayOf(1.0, 1.0), doubleArrayOf(0.0, 1.0)
+        )
+        val a = Array(8) { DoubleArray(8) }
+        val b = DoubleArray(8)
+        for (i in 0 until 4) {
+            val (u, v) = unit[i]
+            val x = corners[i][0].toDouble()
+            val y = corners[i][1].toDouble()
+            a[2 * i] = doubleArrayOf(u, v, 1.0, 0.0, 0.0, 0.0, -x * u, -x * v)
+            b[2 * i] = x
+            a[2 * i + 1] =
+                doubleArrayOf(0.0, 0.0, 0.0, u, v, 1.0, -y * u, -y * v)
+            b[2 * i + 1] = y
+        }
+        // Eliminacao gaussiana com pivot parcial.
+        for (col in 0 until 8) {
+            var pivot = col
+            for (row in col + 1 until 8) {
+                if (kotlin.math.abs(a[row][col]) >
+                    kotlin.math.abs(a[pivot][col])
+                ) pivot = row
+            }
+            if (kotlin.math.abs(a[pivot][col]) < 1e-9) return null
+            if (pivot != col) {
+                val tmpRow = a[col]; a[col] = a[pivot]; a[pivot] = tmpRow
+                val tmpB = b[col]; b[col] = b[pivot]; b[pivot] = tmpB
+            }
+            for (row in col + 1 until 8) {
+                val factor = a[row][col] / a[col][col]
+                for (k in col until 8) a[row][k] -= factor * a[col][k]
+                b[row] -= factor * b[col]
+            }
+        }
+        val result = DoubleArray(8)
+        for (row in 7 downTo 0) {
+            var sum = b[row]
+            for (k in row + 1 until 8) sum -= a[row][k] * result[k]
+            result[row] = sum / a[row][row]
+        }
+        return result
     }
 
     private fun sample(
