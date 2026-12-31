@@ -1027,6 +1027,83 @@ private fun JarvisMobileScreen(
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                     ) { Text(mobileUpdateButton) }
                 }
+                // Espelho da atualização automática do projetor
+                // (31/12/2026): só aparece com credencial de dono
+                // neste celular; cliente escopado não vê nem manda.
+                val projectorClient = remember {
+                    DotProjectorClient(context)
+                }
+                if (projectorClient.hasOwnerCredential()) {
+                    var projectorUpdateStatus by remember {
+                        mutableStateOf(
+                            "Manda o projetor verificar, baixar, " +
+                                "conferir e instalar sozinho."
+                        )
+                    }
+                    var projectorUpdateBusy by remember {
+                        mutableStateOf(false)
+                    }
+                    fun projectorUpdate(action: String) {
+                        if (projectorUpdateBusy) return
+                        projectorUpdateBusy = true
+                        projectorUpdateStatus =
+                            "Falando com o projetor…"
+                        Thread {
+                            val reply =
+                                projectorClient.projectorUpdate(action)
+                            android.os.Handler(
+                                android.os.Looper.getMainLooper()
+                            ).post {
+                                projectorUpdateStatus = reply
+                                projectorUpdateBusy = false
+                            }
+                        }.start()
+                    }
+                    HudPanel(
+                        "Atualização do projetor", tag = "UPDATE"
+                    ) {
+                        Text(
+                            projectorUpdateStatus,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Button(
+                            onClick = {
+                                projectorUpdate(
+                                    ProjectorUpdateLogic.ACTION_INSTALL
+                                )
+                            },
+                            enabled = !projectorUpdateBusy,
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(top = 8.dp)
+                        ) {
+                            Text(
+                                ProjectorUpdateLogic.buttonLabel(
+                                    false, null
+                                )
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                projectorUpdate(
+                                    ProjectorUpdateLogic.ACTION_CHECK
+                                )
+                            },
+                            enabled = !projectorUpdateBusy,
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(top = 8.dp)
+                        ) { Text("Verificar atualização do projetor") }
+                        Button(
+                            onClick = {
+                                projectorUpdate(
+                                    ProjectorUpdateLogic.ACTION_ROLLBACK
+                                )
+                            },
+                            enabled = !projectorUpdateBusy,
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(top = 8.dp)
+                        ) { Text("Voltar projetor ao Launcher anterior") }
+                    }
+                }
                 HomeLauncherGrid(
                     onOpenPage = { page = it },
                     onOpenSeparateRemote = {
