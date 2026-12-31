@@ -72,10 +72,9 @@ class MobileUpdateTest {
     }
 
     @Test
-    fun parseLatestReleaseWithoutDigestKeepsSizeCheckOnly() {
-        val offer = ok(releaseJson(digest = null))
-        assertNull(offer.sha256)
-        assertNull(MobileUpdateLogic.verifyDownload(offer, offer.bytes, null))
+    fun parseLatestReleaseWithoutDigestIsRefused() {
+        // Sem digest nao instala: tamanho sozinho nao prova o APK.
+        assertTrue(rejected(releaseJson(digest = null)).contains("digest"))
     }
 
     @Test

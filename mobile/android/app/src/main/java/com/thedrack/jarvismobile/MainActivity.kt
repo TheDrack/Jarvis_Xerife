@@ -1052,6 +1052,24 @@ private fun JarvisMobileScreen(
                     Button(onClick = { page = JarvisPages.CONVERSA }, modifier = Modifier.padding(top = 8.dp)) {
                         Text("Falar agora na Conversa")
                     }
+                    // Details do DOT: registro tres lados visivel no
+                    // aparelho (antes so a contagem aparecia).
+                    val dotEntries = remember(dotConsent) {
+                        dotStore.entries().takeLast(10).reversed()
+                    }
+                    if (dotEntries.isNotEmpty()) {
+                        Text(
+                            "Últimos comandos (falou · entendeu · respondeu)",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(top = 12.dp)
+                        )
+                        dotEntries.forEach { entry ->
+                            Text(
+                                entry.replace("\t", " · "),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
                 }
                 Spacer(modifier = Modifier.padding(bottom = 16.dp))
             }

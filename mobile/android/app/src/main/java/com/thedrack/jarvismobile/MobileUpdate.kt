@@ -166,7 +166,10 @@ object MobileUpdateLogic {
         }
         val digest = apk.optString("digest", "")
         val sha256 = when {
-            digest.isEmpty() -> null
+            // Sem digest nao instala: tamanho sozinho nao prova o APK.
+            digest.isEmpty() -> return MobileReleaseParse.Rejected(
+                "release $tag sem digest sha256 do asset; atualização recusada"
+            )
             digest.startsWith("sha256:") &&
                 SHA256_PATTERN.matches(digest.removePrefix("sha256:")) ->
                 digest.removePrefix("sha256:").lowercase()
@@ -201,14 +204,15 @@ object MobileUpdateLogic {
             return "tamanho baixado $downloadedBytes bytes difere do " +
                 "anunciado ${offer.bytes} bytes"
         }
-        if (offer.sha256 != null) {
-            if (downloadedSha256 == null) {
-                return "não foi possível calcular o SHA-256 do download"
-            }
-            if (!offer.sha256.equals(downloadedSha256, ignoreCase = true)) {
-                return "SHA-256 baixado $downloadedSha256 difere do " +
-                    "digest da release ${offer.sha256}"
-            }
+        if (offer.sha256 == null) {
+            return "release sem digest sha256; atualização recusada"
+        }
+        if (downloadedSha256 == null) {
+            return "não foi possível calcular o SHA-256 do download"
+        }
+        if (!offer.sha256.equals(downloadedSha256, ignoreCase = true)) {
+            return "SHA-256 baixado $downloadedSha256 difere do " +
+                "digest da release ${offer.sha256}"
         }
         return null
     }
