@@ -325,3 +325,7 @@ Bluetooth desligado comparando a velocidade com o Remote
 antigo (sem toque de Bluetooth), touchpad, laser, cantos, voz ("aperte o play", "abre
 no meu perfil") e conferir o trace/latência na tela de
 configuração. Um roteiro só; o resto é leitura dos registros.
+
+> Registro do incidente de 31/12/2026 (helper ausente, ADB fechado sem
+> substituta, sucesso falso): `docs/PROJETOR_DOR_DE_CABECA_2026-12-31.md`.
+> Remote só aposenta com Mobile 100% provado — ver regra 5 de lá.
