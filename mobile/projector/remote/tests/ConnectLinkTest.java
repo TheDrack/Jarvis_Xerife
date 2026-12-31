@@ -37,6 +37,18 @@ public class ConnectLinkTest {
         ConnectLink.Target d = ConnectLink.parse(
                 "jarvisremote://connect?ip=10.0.0.5&t=TOKENATUAL1");
         check(d != null && d.port == 18765, "default port");
+        // Modo cliente: deep link com codigo, sem token.
+        ConnectLink.Target c = ConnectLink.parse(
+                "jarvisremote://connect?ip=192.168.0.4&port=18765"
+                        + "&c=123456");
+        check(c != null && "123456".equals(c.pairCode)
+                && c.token.isEmpty(), "client code link parses");
+        check(ConnectLink.parse("jarvisremote://connect"
+                + "?ip=192.168.0.4&c=12345") == null,
+                "short code rejected");
+        check(ConnectLink.parse("jarvisremote://connect"
+                + "?ip=192.168.0.4&c=abcdef") == null,
+                "non numeric code rejected");
         System.out.println("ConnectLinkTest OK");
     }
 }

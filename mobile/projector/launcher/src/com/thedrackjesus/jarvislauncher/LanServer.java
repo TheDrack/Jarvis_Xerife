@@ -349,7 +349,7 @@ final class LanServer {
                 return;
             }
             String presentedUdp = req.optString("token", "");
-            if (!State.tokenMatches(appContext, presentedUdp)) {
+            if (!ownerAuth(presentedUdp)) {
                 // Phone tokens from the QR claim (scope "remote")
                 // drive buttons/mouse/laser over UDP exactly like
                 // the owner token; AI scopes without remote cannot.
@@ -615,6 +615,9 @@ final class LanServer {
                 ok.put("agent", "embedded");
                 ok.put("device_id", AgentAccess.deviceId(appContext));
                 ok.put("pairing", true);
+                ok.put("product_mode", State.productMode(appContext));
+                ok.put("paired_clients",
+                        AgentAccess.livePairedClients(appContext));
                 respond(socket, 200, ok);
                 return keep;
             }
@@ -629,22 +632,65 @@ final class LanServer {
             // credential by itself on first open: no second QR
             // read, nothing typed. The token is never logged.
             if ("GET".equals(method) && "/remote/setup".equals(path)) {
+                // Modo dono: t = chave-mestra atual (como sempre).
+                // Modo cliente: c = codigo de pareamento de uso
+                // unico; a chave-mestra nao vale nem aqui.
                 String t = parseQuery(query).get("t");
-                boolean valid = State.tokenMatches(appContext, t);
+                String c = parseQuery(query).get("c");
+                // Codigo escopado vale nos dois modos (primeiro
+                // uso/recuperacao em modo dono tambem so entrega
+                // escopado); chave-mestra so em modo dono.
+                boolean codeValid =
+                        AgentAccess.pairCodeValid(appContext, c);
+                boolean clientMode = codeValid
+                        || !State.isOwnerMode(appContext);
+                boolean valid = codeValid || ownerAuth(t);
                 if (valid) {
-                    AgentAccess.beginPendingRemote(ip);
+                    AgentAccess.beginPendingRemote(ip, clientMode);
                 } else if (rateLimited(authFails, ip,
                         AUTH_FAIL_LIMIT_PER_MIN)) {
                     respond(socket, 429, error("rate_limited"));
                     return keep;
                 }
-                respondHtml(socket, setupHtml(t, valid));
+                respondHtml(socket, setupHtml(
+                        clientMode ? c : t, valid, clientMode));
+                return keep;
+            }
+            // Recuperacao sem controle fisico (31/12/2026): o app
+            // descobre o projetor e pede pareamento. O codigo
+            // aparece SO na tela do projetor (tela de conexao ou
+            // box do canto); a resposta nao carrega codigo nem
+            // credencial. Quem digita/escaneia prova presenca.
+            // Rate limit global: nao vira popup permanente.
+            if ("POST".equals(method)
+                    && "/pair/show-connect".equals(path)) {
+                long nowMs = System.currentTimeMillis();
+                if (!ProductMode.recoveryRequestAllowed(
+                        State.recoveryRequestTs(appContext), nowMs)) {
+                    respond(socket, 429, error("rate_limited"));
+                    return keep;
+                }
+                State.setRecoveryRequestTs(appContext, nowMs);
+                org.json.JSONObject pr =
+                        AgentAccess.startPhonePairing(appContext);
+                boolean shown = MainActivity.showConnectForRecovery(
+                        appContext, pr.optString("pairing_code", ""));
+                State.log(appContext,
+                        "pair_recovery_requested shown=" + shown);
+                JSONObject ok = new JSONObject();
+                ok.put("ok", true);
+                ok.put("shown_on_projector", shown);
+                ok.put("product_mode", State.productMode(appContext));
+                ok.put("expires_at", pr.optLong("expires_at", 0L));
+                respond(socket, 200, ok);
                 return keep;
             }
             if ("GET".equals(method)
                     && "/remote/setup/apk".equals(path)) {
                 String t = parseQuery(query).get("t");
-                if (!State.tokenMatches(appContext, t)
+                String c = parseQuery(query).get("c");
+                if (!ownerAuth(t)
+                        && !AgentAccess.pairCodeValid(appContext, c)
                         && !AgentAccess.pendingRemoteValidFor(ip)) {
                     if (rateLimited(authFails, ip,
                             AUTH_FAIL_LIMIT_PER_MIN)) {
@@ -678,7 +724,7 @@ final class LanServer {
                 String presented0 = headers.get("x-jarvis-token");
                 java.util.Set<String> sc0 = presented0 == null ? null
                         : AgentAccess.scopesFor(appContext, presented0);
-                if (!State.tokenMatches(appContext, presented0)
+                if (!ownerAuth(presented0)
                         && (sc0 == null || !sc0.contains("remote"))) {
                     respond(socket, 401, error("unauthorized"));
                     return keep;
@@ -689,7 +735,7 @@ final class LanServer {
                 // credencial nem quebrar botao. Falha aqui nao derruba
                 // a conexao (rollback = comportamento antigo).
                 try {
-                    if (State.tokenMatches(appContext, presented0)) {
+                    if (ownerAuth(presented0)) {
                         AgentAccess.registerOwnerDevice(appContext,
                                 "Celular", "remote");
                     }
@@ -733,7 +779,7 @@ final class LanServer {
                         req.optString("device_name", null));
                 respond(socket, r.optBoolean("ok") ? 200 : 401, r); return keep;
             }
-            boolean owner = State.tokenMatches(appContext, presented);
+            boolean owner = ownerAuth(presented);
             java.util.Set<String> scopes = owner ? null : AgentAccess.scopesFor(appContext, presented);
             if (!owner && scopes == null) {
                 if (rateLimited(authFails, ip, AUTH_FAIL_LIMIT_PER_MIN)) {
@@ -1241,6 +1287,9 @@ final class LanServer {
         boolean deviceAdmin = Tools.isDeviceAdmin(appContext);
         o.put("device_owner", Tools.isDeviceOwner(appContext));
         o.put("device_admin", deviceAdmin);
+        o.put("product_mode", State.productMode(appContext));
+        o.put("paired_clients",
+                AgentAccess.livePairedClients(appContext));
         o.put("interactive", Tools.isInteractive(appContext));
         // Standby/wake: v4.21 blank overlay + brightness 0 (no
         // lockNow, which desynchronised the ChipTrip lamp MCU);
@@ -3646,6 +3695,16 @@ final class LanServer {
     }
 
     /**
+     * Chave-mestra pela LAN so vale em modo dono. Em modo
+     * cliente ela esta desligada: cliente escopado e a unica
+     * credencial LAN, e voltar a dono exige presenca fisica.
+     */
+    private boolean ownerAuth(String presented) {
+        return State.isOwnerMode(appContext)
+                && State.tokenMatches(appContext, presented);
+    }
+
+    /**
      * v4.70 single-scan QR landing page, served by the projector
      * itself so the URL already carries the current IP and the
      * current token (dynamic QR, owner decision). With the
@@ -3656,10 +3715,14 @@ final class LanServer {
      * on first open after installing: one scan total. The token
      * only ever goes to the phone that scanned, never to a log.
      */
-    private String setupHtml(String token, boolean valid) {
+    private String setupHtml(String token, boolean valid,
+            boolean clientMode) {
         String ip = localIp();
         String safeToken = valid && token != null ? token : "";
-        String deepLink = ConnectQrPayload.deepLink(ip, PORT, safeToken);
+        String deepLink = clientMode
+                ? ConnectQrPayload.deepLinkClient(ip, PORT, safeToken)
+                : ConnectQrPayload.deepLink(ip, PORT, safeToken);
+        String apkParam = (clientMode ? "c=" : "t=") + safeToken;
         StringBuilder h = new StringBuilder();
         h.append("<!DOCTYPE html><html lang=\"pt-BR\"><head>")
          .append("<meta charset=\"utf-8\">")
@@ -3690,8 +3753,8 @@ final class LanServer {
              .append("<div id=\"dl\" style=\"display:none\">")
              .append("<p>Ainda não tem o controle no celular? ")
              .append("O download já vai começar.</p>")
-             .append("<a class=\"btn\" id=\"dlbtn\" href=\"/remote/setup/apk?t=")
-             .append(safeToken).append("\">Baixar o controle</a>")
+             .append("<a class=\"btn\" id=\"dlbtn\" href=\"/remote/setup/apk?")
+             .append(apkParam).append("\">Baixar o controle</a>")
              .append("<ol><li>Instale o aplicativo (o celular pode ")
              .append("pedir permissão uma vez)</li>")
              .append("<li>Abra o <b>Jarvis Remote</b></li>")

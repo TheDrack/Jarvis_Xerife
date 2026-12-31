@@ -4463,16 +4463,16 @@ public class MainActivity extends Activity implements SensorEventListener {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         connectHelpCard.addView(title);
         TextView body = label(
-                "Sem problema: leva menos de um minuto.\n\n"
+                "Sem problema: leva menos de um minuto, mesmo sem "
+                + "controle físico.\n\n"
                 + "1. Confira se o projetor está ligado (luz azul) e "
                 + "o celular no mesmo Wi-Fi de casa.\n\n"
-                + "2. No projetor, aperte Home e toque em "
-                + "📷 Conectar celular\n"
-                + "(ou Configurações → 📷 Conectar celular (QR Code)).\n\n"
-                + "3. Deixe o QR Code grande na tela do projetor.\n\n"
-                + "4. Toque no botão abaixo e aponte a câmera do "
-                + "celular para o código. Conecta sozinho, sem "
-                + "digitar nada.",
+                + "2. Projetor novo ou sem pareamento mostra o QR "
+                + "Code grande sozinho na tela. Se não mostrar, "
+                + "toque em \"Sem controle? Pedir pareamento\" "
+                + "abaixo: o código aparece na tela do projetor.\n\n"
+                + "3. Leia o QR Code com o botão abaixo, ou digite "
+                + "o código de 6 dígitos da tela. Conecta sozinho.",
                 18, Color.WHITE);
         body.setLineSpacing(0, 1.2f);
         body.setPadding(0, dp(14), 0, dp(10));
@@ -4489,6 +4489,39 @@ public class MainActivity extends Activity implements SensorEventListener {
         scanBtn.setTextSize(22);
         scanBtn.setMinHeight(dp(72));
         connectHelpCard.addView(scanBtn);
+
+        // Sem controle fisico e sem app pareado: o app acha o
+        // projetor na rede e pede pareamento; o codigo aparece
+        // so na tela do projetor (presenca), nunca na resposta.
+        Button recoveryBtn = bigButton(
+                "Sem controle? Pedir pareamento ao projetor",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                requestRecoveryPairing();
+            }
+        });
+        connectHelpCard.addView(recoveryBtn);
+
+        final EditText codeInput = new EditText(this);
+        codeInput.setHint("Código de 6 dígitos da tela do projetor");
+        codeInput.setInputType(
+                android.text.InputType.TYPE_CLASS_NUMBER);
+        codeInput.setTextSize(20);
+        connectHelpCard.addView(codeInput);
+        Button codeBtn = bigButton("Parear com o código da tela",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String code = codeInput.getText().toString()
+                        .replaceAll("[^0-9]", "");
+                if (code.length() != 6) {
+                    setConnectHelpStatus("Digite os 6 dígitos que "
+                            + "estão na tela do projetor.");
+                    return;
+                }
+                pairWithScreenCode(code);
+            }
+        });
+        connectHelpCard.addView(codeBtn);
 
         scannerBox = new FrameLayout(this);
         scannerBox.setVisibility(View.GONE);
@@ -4630,6 +4663,90 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
     }
 
+    private volatile String recoveryIp = "";
+    private volatile int recoveryPort = 18765;
+
+    /** Descobre o projetor e pede o codigo na tela dele. */
+    private void requestRecoveryPairing() {
+        setConnectHelpStatus("Procurando o projetor na rede…");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    String seed = localIpv4();
+                    if (seed == null) seed = wifiIpAddr();
+                    List<Discovery.Candidate> found =
+                            discoverCandidates(seed);
+                    for (Discovery.Candidate c : found) {
+                        WifiChannel.Result r = WifiChannel.request(
+                                c.ip, c.port, "", "POST",
+                                "/pair/show-connect",
+                                new org.json.JSONObject(), 4000, 8000);
+                        if (r.ok()) {
+                            recoveryIp = c.ip;
+                            recoveryPort = c.port;
+                            setConnectHelpStatus("Olhe a tela do "
+                                    + "projetor: leia o QR Code ou "
+                                    + "digite aqui o código de 6 "
+                                    + "dígitos que apareceu lá.");
+                            return;
+                        }
+                        if (r.code == 429) {
+                            recoveryIp = c.ip;
+                            recoveryPort = c.port;
+                            setConnectHelpStatus("O projetor já "
+                                    + "mostrou um código há pouco. "
+                                    + "Use o código da tela ou "
+                                    + "aguarde ele renovar.");
+                            return;
+                        }
+                    }
+                    setConnectHelpStatus("Não achei o projetor na "
+                            + "rede. Confira luz azul e mesmo Wi-Fi.");
+                } catch (Exception e) {
+                    setConnectHelpStatus("Falha ao procurar o "
+                            + "projetor. Tente de novo.");
+                }
+            }
+        }).start();
+    }
+
+    /** Codigo lido na tela do projetor vira cliente escopado. */
+    private void pairWithScreenCode(final String code) {
+        setConnectHelpStatus("Pareando com o código da tela…");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    String ip = recoveryIp;
+                    int port = recoveryPort;
+                    if (ip == null || ip.isEmpty()) {
+                        String seed = localIpv4();
+                        if (seed == null) seed = wifiIpAddr();
+                        List<Discovery.Candidate> found =
+                                discoverCandidates(seed);
+                        if (!found.isEmpty()) {
+                            ip = found.get(0).ip;
+                            port = found.get(0).port;
+                        }
+                    }
+                    if (ip == null || ip.isEmpty()) {
+                        setConnectHelpStatus("Não achei o projetor "
+                                + "na rede. Mesmo Wi-Fi?");
+                        return;
+                    }
+                    ConnectLink.Target target =
+                            new ConnectLink.Target();
+                    target.ip = ip;
+                    target.port = port;
+                    target.pairCode = code;
+                    validateAndSaveTarget(target, false);
+                } catch (Exception e) {
+                    setConnectHelpStatus("Falha ao parear. "
+                            + "Confira o código da tela.");
+                }
+            }
+        }).start();
+    }
+
     private void onScannedQr(String text) {
         ConnectLink.Target target = QrPayload.parse(text);
         if (target == null) {
@@ -4668,6 +4785,41 @@ public class MainActivity extends Activity implements SensorEventListener {
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
+                    // Modo cliente: QR com codigo de uso unico.
+                    // Troca o codigo por cliente escopado remote
+                    // antes de validar; codigo vencido/usado nao
+                    // sobrescreve a configuracao anterior.
+                    if (target.pairCode != null
+                            && !target.pairCode.isEmpty()) {
+                        org.json.JSONObject claim =
+                                new org.json.JSONObject();
+                        try {
+                            claim.put("code", target.pairCode);
+                            claim.put("function", "remote");
+                            claim.put("name", "Jarvis Remote");
+                            claim.put("device_name",
+                                    android.os.Build.MODEL);
+                        } catch (Exception ignored) {
+                        }
+                        WifiChannel.Result cr = WifiChannel.request(
+                                target.ip, target.port, "", "POST",
+                                "/pair/claim", claim, 4000, 8000);
+                        org.json.JSONObject cj = cr.json();
+                        if (!cr.ok() || !cj.optBoolean("ok", false)
+                                || cj.optString("token", "")
+                                        .isEmpty()) {
+                            connectFlowState = ConnectFlow.next(
+                                    connectFlowState,
+                                    ConnectFlow.Event.VALIDATE_FAIL);
+                            setConnectHelpStatus("Li o QR Code, mas o "
+                                    + "codigo venceu ou ja foi usado. "
+                                    + "Ele se renova sozinho na tela "
+                                    + "do projetor: leia o novo.");
+                            return;
+                        }
+                        target.token = cj.optString("token", "");
+                        target.pairCode = "";
+                    }
                     WifiChannel.Result st = WifiChannel.request(
                             target.ip, target.port, target.token, "GET",
                             "/status?lite=1", null, 4000, 8000);

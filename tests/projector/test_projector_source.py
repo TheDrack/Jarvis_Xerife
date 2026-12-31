@@ -367,3 +367,47 @@ def test_lan_body_limit_accepts_remote_diagnostic():
     caps = [int(n) for n in re.findall(
         r"hist\.length\(\) > ([0-9]+)", main)]
     assert caps and max(caps) <= 6000
+
+
+def test_product_mode_owner_client_contract():
+    """Modo dono x cliente (31/12/2026): aparelho existente fica
+    dono com a chave-mestra; entrega nasce cliente escopado, sem
+    terminal/arquivos/instalacao/captura, sem rota LAN de
+    transicao e sem QR automatico quando ja existe pareado."""
+    mode = _read(LAUNCHER_PKG / "ProductMode.java")
+    state = _read(LAUNCHER_PKG / "State.java")
+    server = _read(LAUNCHER_PKG / "LanServer.java")
+    main = _read(LAUNCHER_PKG / "MainActivity.java")
+    access = _read(LAUNCHER_PKG / "AgentAccess.java")
+    # Padrao seguro: existente dono, novo cliente, gravado vence.
+    assert "hasExistingOwnerState ? OWNER : CLIENT" in mode
+    assert "productMode(ctx);" in state  # resolve antes de gerar token
+    # Chave-mestra pela LAN so no modo dono.
+    assert "State.isOwnerMode(appContext)" in server
+    assert "private boolean ownerAuth(" in server
+    # QR de cliente so com codigo de uso unico.
+    qr = _read(LAUNCHER_PKG / "ConnectQrPayload.java")
+    assert "buildClient" in qr and "/remote/setup?c=" in qr
+    assert "buildClient(qrIp" in main
+    # Claim pendente de cliente cunha escopado, nunca permanente.
+    assert "pendingClaimGrantsOwnerToken" in access
+    assert "mintScopedRemoteClient" in access
+    # Primeiro uso sem controle: tela automatica so sem pareado.
+    assert "autoShowConnectScreen(" in main
+    assert "livePairedClients" in access
+    # Recuperacao por presenca: codigo so na tela, rate limit.
+    assert '"/pair/show-connect"' in server
+    assert "recoveryRequestAllowed" in server
+    assert "pairing_code" not in server.split(
+        '"/pair/show-connect"')[1].split("return keep;")[0].replace(
+        'pr.optString("pairing_code", "")', "")
+    # Transicao so fisica: nenhuma rota de modo no servidor.
+    assert "/mode" not in server
+    assert "transitionAllowed" in main
+    assert "setProductMode" in main
+    # Remote espelha: QR com codigo e caminho sem controle.
+    link = _read(REMOTE_PKG / "ConnectLink.java")
+    assert "pairCode" in link
+    remote_main = _read(REMOTE_PKG / "MainActivity.java")
+    assert "/pair/show-connect" in remote_main
+    assert "Sem controle? Pedir pareamento" in remote_main
