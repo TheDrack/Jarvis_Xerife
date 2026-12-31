@@ -938,7 +938,6 @@ private fun JarvisMobileScreen(
         } catch (_: Throwable) {
             dotPairStatus = "A câmera não abriu para a foto. " +
                 "Use a foto da galeria ou o código digitado."
->>>>>>> origin/main
         }
     }
     fun requestRecoveryPairing() {
