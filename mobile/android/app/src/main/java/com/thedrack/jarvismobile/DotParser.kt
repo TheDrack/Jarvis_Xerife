@@ -55,6 +55,20 @@ object DotParser {
         "quem esta assistindo", "troca pro perfil kids",
         "troca para o perfil kids", "coloca no perfil kids",
         "coloca no meu perfil", "troca pro meu perfil",
+        // Casos reais do historico do Remote (26-30/12/2026):
+        // perfil e comando de perfil, nunca tocar isso no YouTube;
+        // play/pause sempre deterministico, nunca fala livre.
+        "abre no meu perfil", "abrir no meu perfil",
+        "abre no meu perfil sai do youtube kids",
+        "sai do youtube kids", "sair do youtube kids",
+        "abre no perfil kids", "vai pro meu perfil",
+        "vai para o meu perfil", "troca de perfil",
+        "muda de perfil", "troca o perfil",
+        "play", "aperte o play", "aperta o play", "aperte play",
+        "aperta play", "da play", "solta o play", "toca o play",
+        "pause", "aperte o pause", "aperta o pause",
+        "pausa", "pausar", "pausa o video", "continua",
+        "continua o video", "retoma",
         "liga o projetor", "liga a tela", "acorda o projetor",
         "acorda", "volta a tela"
     )

@@ -2684,6 +2684,9 @@ final class LanServer {
             case OPEN_APP:
             case PLAY_MEDIA:
             case MUSICAS_BOAS:
+            case PROFILE_ADULT:
+            case PROFILE_KIDS:
+            case PROFILE_PICKER:
                 return "open";
             case STOP_SPEAKING:
                 return "message";
@@ -2977,6 +2980,29 @@ final class LanServer {
             }
             case PLAY_MEDIA: {
                 playMediaOnYoutube(o, parsed.arg);
+                return;
+            }
+            case PROFILE_ADULT:
+            case PROFILE_KIDS:
+            case PROFILE_PICKER: {
+                // Comando de perfil (historico do Remote): abre o
+                // YouTube e executa a receita provada; executed =
+                // despachado, reply curto sem declarar troca feita
+                // antes de conferir (estado em youtube_auto_*).
+                String mode = parsed.kind == VoiceCommand.Kind.PROFILE_ADULT
+                        ? "adult"
+                        : parsed.kind == VoiceCommand.Kind.PROFILE_KIDS
+                                ? "kids" : "picker";
+                boolean dispatched =
+                        YoutubeAutoOpen.switchProfile(appContext, mode);
+                o.put("ok", dispatched);
+                o.put("executed", dispatched);
+                o.put("profile_mode", mode);
+                if (!dispatched) o.put("error", "launch_failed");
+                o.put("reply_text", !dispatched ? ""
+                        : "adult".equals(mode)
+                                ? "Saindo do Kids pro seu perfil."
+                                : "Abrindo quem está assistindo.");
                 return;
             }
             case MUSICAS_BOAS: {

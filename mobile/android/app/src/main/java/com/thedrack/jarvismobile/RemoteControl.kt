@@ -221,6 +221,10 @@ object RemoteControlContract {
                     "esse app não é abrível no projetor"
                 "invalid_playlist_url" ->
                     "link de playlist inválido; cole o link das músicas boas"
+                "invalid_link_url" ->
+                    "link do atalho inválido; confira o endereço salvo"
+                "no_app_for_link" ->
+                    "nenhum app do projetor abre esse link"
                 "launch_failed" -> "o projetor não conseguiu abrir"
                 "confirmation_required" ->
                     "o projetor exigiu confirmação explícita"
@@ -440,7 +444,9 @@ object RemoteRetirement {
         Criterion(
             "dpad-ok-voltar-home-volume",
             "Paridade D-pad/OK/voltar/home/volume (+ play/pause) " +
-                "dentro do Mobile, com pós-condição do projetor",
+                "dentro do Mobile, com velocidade igual ou maior " +
+                "que a do Remote antigo (botão->ACK medido no " +
+                "aparelho, canal rápido UDP migrado em 31/12/2026)",
             CriterionState.IMPLEMENTADO_SEM_PROVA
         ),
         Criterion(

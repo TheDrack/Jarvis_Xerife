@@ -398,7 +398,11 @@ class DotService : Service() {
                 }
             when (outcome) {
                 is DotProjectorContract.Outcome.Executed -> {
-                    val answer = outcome.replyText.ifBlank { "Feito no projetor." }
+                    // Resposta curta: comando executado nao soma
+                    // segundos de TTS (historico do Remote).
+                    val answer = DotOutcome.shortReply(
+                        outcome.replyText.ifBlank { "Feito no projetor." }
+                    )
                     main.post {
                         finishTurn(
                             heard, understood, answer,
