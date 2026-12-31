@@ -36,17 +36,21 @@ class QrPhotoDecoderTest {
         // Cantos do QR no canvas: topo estreito, base larga e
         // inclinado, como projecao keystone fotografada de lado.
         val corners = arrayOf(
-            floatArrayOf(300f, 120f), // topo esquerdo
-            floatArrayOf(640f, 200f), // topo direito
-            floatArrayOf(760f, 760f), // base direita
-            floatArrayOf(140f, 640f)  // base esquerda
+            floatArrayOf(260f, 140f), // topo esquerdo
+            floatArrayOf(660f, 190f), // topo direito
+            floatArrayOf(720f, 740f), // base direita
+            floatArrayOf(180f, 680f)  // base esquerda
         )
         val canvas = IntArray(w * h) { 0xFFC8B8B0.toInt() }
+        // Projecao fisica e perspectiva (homografia), nao bilinear.
+        val inverse = inverseHomography(corners)
         for (y in 0 until h) {
             for (x in 0 until w) {
-                val uv = inverseBilinear(corners, x.toFloat(), y.toFloat())
-                    ?: continue
-                val (u, v) = uv
+                val denom = inverse[6] * x + inverse[7] * y + 1.0
+                val u = ((inverse[0] * x + inverse[1] * y + inverse[2]) /
+                    denom).toFloat()
+                val v = ((inverse[3] * x + inverse[4] * y + inverse[5]) /
+                    denom).toFloat()
                 if (u < 0f || u > 1f || v < 0f || v > 1f) continue
                 val sx = (u * (qrSize - 1)).roundToInt()
                 val sy = (v * (qrSize - 1)).roundToInt()
@@ -62,39 +66,48 @@ class QrPhotoDecoderTest {
         return Triple(canvas, w, h)
     }
 
-    private fun inverseBilinear(
-        corners: Array<FloatArray>, x: Float, y: Float
-    ): Pair<Float, Float>? {
-        // Newton simples sobre o mapeamento bilinear.
-        var u = 0.5f
-        var v = 0.5f
-        repeat(24) {
-            val px = bilinear(corners, u, v, 0)
-            val py = bilinear(corners, u, v, 1)
-            val ex = x - px
-            val ey = y - py
-            if (kotlin.math.abs(ex) < 0.5f && kotlin.math.abs(ey) < 0.5f) {
-                return u to v
-            }
-            val dux = bilinear(corners, u + 0.01f, v, 0) - px
-            val duy = bilinear(corners, u + 0.01f, v, 1) - py
-            val dvx = bilinear(corners, u, v + 0.01f, 0) - px
-            val dvy = bilinear(corners, u, v + 0.01f, 1) - py
-            val det = dux * dvy - duy * dvx
-            if (kotlin.math.abs(det) < 0.0001f) return null
-            u += 0.01f * (ex * dvy - ey * dvx) / det
-            v += 0.01f * (ey * dux - ex * duy) / det
+    /** Homografia inversa: canvas -> quadrado unitario do QR. */
+    private fun inverseHomography(corners: Array<FloatArray>): DoubleArray {
+        val unit = arrayOf(
+            doubleArrayOf(0.0, 0.0), doubleArrayOf(1.0, 0.0),
+            doubleArrayOf(1.0, 1.0), doubleArrayOf(0.0, 1.0)
+        )
+        val a = Array(8) { DoubleArray(8) }
+        val b = DoubleArray(8)
+        for (i in 0 until 4) {
+            val x = corners[i][0].toDouble()
+            val y = corners[i][1].toDouble()
+            val (u, v) = unit[i]
+            a[2 * i] = doubleArrayOf(x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y)
+            b[2 * i] = u
+            a[2 * i + 1] =
+                doubleArrayOf(0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y)
+            b[2 * i + 1] = v
         }
-        return u to v
-    }
-
-    private fun bilinear(
-        corners: Array<FloatArray>, u: Float, v: Float, axis: Int
-    ): Float {
-        val top = corners[0][axis] + (corners[1][axis] - corners[0][axis]) * u
-        val bottom = corners[3][axis] +
-            (corners[2][axis] - corners[3][axis]) * u
-        return top + (bottom - top) * v
+        for (col in 0 until 8) {
+            var pivot = col
+            for (row in col + 1 until 8) {
+                if (kotlin.math.abs(a[row][col]) >
+                    kotlin.math.abs(a[pivot][col])
+                ) pivot = row
+            }
+            if (pivot != col) {
+                val tmpRow = a[col]; a[col] = a[pivot]; a[pivot] = tmpRow
+                val tmpB = b[col]; b[col] = b[pivot]; b[pivot] = tmpB
+            }
+            for (row in col + 1 until 8) {
+                val factor = a[row][col] / a[col][col]
+                for (k in col until 8) a[row][k] -= factor * a[col][k]
+                b[row] -= factor * b[col]
+            }
+        }
+        val result = DoubleArray(8)
+        for (row in 7 downTo 0) {
+            var sum = b[row]
+            for (k in row + 1 until 8) sum -= a[row][k] * result[k]
+            result[row] = sum / a[row][row]
+        }
+        return result
     }
 
     @Test
