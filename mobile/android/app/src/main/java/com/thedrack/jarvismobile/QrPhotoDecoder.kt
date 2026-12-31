@@ -138,26 +138,37 @@ object QrPhotoDecoder {
             floatArrayOf(brx, bry),
             floatArrayOf(bl.x, bl.y)
         )
-        // Margem para fora dos finder patterns (quiet zone + borda).
+        // Margens para fora dos finder patterns (quiet zone +
+        // borda): a estimativa do quarto canto erra conforme a
+        // inclinacao, entao tenta varias margens e tamanhos.
         val cx = corners.map { it[0] }.average().toFloat()
         val cy = corners.map { it[1] }.average().toFloat()
-        for (corner in corners) {
-            corner[0] = cx + (corner[0] - cx) * 1.18f
-            corner[1] = cy + (corner[1] - cy) * 1.18f
-        }
-        val size = 640
-        val warped = ByteArray(size * size)
-        for (y in 0 until size) {
-            val v = y.toFloat() / (size - 1)
-            for (x in 0 until size) {
-                val u = x.toFloat() / (size - 1)
-                val px = bilinear(corners, u, v, 0)
-                val py = bilinear(corners, u, v, 1)
-                warped[y * size + x] = sample(gray, w, h, px, py)
+        for (margin in listOf(1.18f, 1.0f, 1.35f, 1.5f)) {
+            val expanded = Array(4) { i ->
+                floatArrayOf(
+                    cx + (corners[i][0] - cx) * margin,
+                    cy + (corners[i][1] - cy) * margin
+                )
             }
-        }
-        decodeGray(warped, size, size)?.let {
-            return Result.Found(it, "perspectiva")
+            for (size in listOf(640, 480, 900)) {
+                val warped = ByteArray(size * size)
+                for (y in 0 until size) {
+                    val v = y.toFloat() / (size - 1)
+                    for (x in 0 until size) {
+                        val u = x.toFloat() / (size - 1)
+                        val px = bilinear(expanded, u, v, 0)
+                        val py = bilinear(expanded, u, v, 1)
+                        warped[y * size + x] = sample(gray, w, h, px, py)
+                    }
+                }
+                decodeGray(warped, size, size)?.let {
+                    return Result.Found(it, "perspectiva")
+                }
+                val stretchedWarp = contrastStretch(warped)
+                decodeGray(stretchedWarp, size, size)?.let {
+                    return Result.Found(it, "perspectiva+contraste")
+                }
+            }
         }
         return null
     }
