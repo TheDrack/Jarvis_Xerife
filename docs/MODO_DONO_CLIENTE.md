@@ -126,3 +126,28 @@ Só prova com aparelho de cliente (físico, pendente):
    com a chave-mestra antiga morrendo na troca.
 5. Aparelho do Comandante atualizado: continua dono, QR e
    botões exatamente como antes.
+
+## Rota de dono pelo Termux, rota de usuário pelo app (31/12/2026)
+
+Desenho do Comandante: manutenção mora no Termux, uso mora no app.
+
+- **Rota de dono (Termux/Muse):** função `maintenance`, identidade
+  própria, só hash armazenado, revogável por cliente/dispositivo.
+  Primeira concessão exige presença: código de 6 dígitos mostrado na
+  tela do projetor (Conectar celular), digitado no claim a partir do
+  Termux, somente em modo dono. Escopos: `maintenance` + `status` —
+  instalar/atualizar o Launcher (`/upload` + `update_jarvis`/
+  `install_apk`), diagnóstico e status. Shell, arquivos, captura,
+  desinstalar e listar/revogar dispositivos seguem `admin` (só a
+  chave-mestra). Cada ação de manutenção grava trace com resultado e
+  latência, sem argumentos nem token (`maintenance_trace_tail` no
+  status).
+- **Rota de usuário (app):** Mobile escopado `remote`/`dot`, controle
+  e voz, sem terminal/instalação. Cliente de usuário nunca concede
+  `maintenance`, nem para o próprio dispositivo; modo cliente nunca a
+  recebe, nem com o código certo.
+- **Guarda do bootstrap:** nunca fechar a última rota de dono sem
+  substituta provada. Sem cliente `maintenance` vivo, o bootstrap
+  mantém o ADB aberto (persist zerado) e declara
+  `bootstrapped_adb_open_no_owner_route`, em vez de repetir o defeito
+  de 31/12/2026 — projetor visível na rede, nada executando.

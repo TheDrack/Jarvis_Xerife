@@ -436,3 +436,39 @@ def test_button_attempts_leave_trace_and_ack_after_execution():
     assert "ERR " in udp and "no_ack_timeout" in udp
     assert "button_attempt" in main
     assert "noteFallback(act, true, 0, 0)" not in main
+
+
+def test_owner_route_termux_maintenance_contract():
+    """Rota de dono pelo Termux (31/12/2026): maintenance separada
+    da rota de usuario pelo app; bootstrap nunca fecha a ultima
+    rota de dono sem substituta provada."""
+    access = _read(LAUNCHER_PKG / "AgentAccess.java")
+    pairing = _read(LAUNCHER_PKG / "DevicePairing.java")
+    mode = _read(LAUNCHER_PKG / "ProductMode.java")
+    bootstrap = _read(LAUNCHER_PKG / "InputHelperBootstrap.java")
+    guard = _read(LAUNCHER_PKG / "OwnerRouteGuard.java")
+    server = _read(LAUNCHER_PKG / "LanServer.java")
+    # Funcao maintenance com teto proprio, sem admin/capture.
+    assert 'FUNCTION_MAINTENANCE="maintenance"' in pairing
+    assert '"maintenance","status"' in pairing
+    # Usuario pelo app nunca concede maintenance.
+    assert "canAuthorizeFunction(owner,authScopes,fn)" in access
+    assert "FUNCTION_MAINTENANCE.equals(function))return false" in pairing
+    # Primeira concessao: codigo da tela, so em modo dono.
+    assert "maintenance_requires_owner_screen_code" in access
+    assert "State.isOwnerMode(c)" in access
+    # Modo cliente nunca recebe maintenance.
+    assert '"maintenance"' in mode and "clientScopeDenied" in mode
+    # Escopos de manutencao: instalar/atualizar/diagnostico/upload.
+    assert 'a.equals("update_jarvis")' in access
+    assert 'return "maintenance"' in access
+    assert 'path.equals("/upload"))return "maintenance"' in access
+    # Guarda do bootstrap com teste de contrato JVM.
+    assert "mayCloseAdb" in guard
+    assert "OwnerRouteGuard.mayCloseAdb" in bootstrap
+    assert "liveMaintenanceClient" in bootstrap
+    assert "KEPT_OPEN_NO_OWNER_ROUTE" in bootstrap
+    # Trace da rota de dono sem argumentos nem token.
+    assert "recordMaintenanceTrace" in access
+    assert "maintenance_trace_tail" in server
+    assert "maintenance_route_live" in server

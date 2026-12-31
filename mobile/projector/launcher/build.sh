@@ -53,6 +53,7 @@ javac -encoding UTF-8 -d build/test-classes \
   src/com/thedrackjesus/jarvislauncher/VoiceRoute.java \
   src/com/thedrackjesus/jarvislauncher/DevicePairing.java \
   src/com/thedrackjesus/jarvislauncher/ProductMode.java \
+  src/com/thedrackjesus/jarvislauncher/OwnerRouteGuard.java \
   src/com/thedrackjesus/jarvislauncher/VolumeSet.java \
   src/com/thedrackjesus/jarvislauncher/AccessibilityGuard.java \
   tests/QrCodeTest.java tests/PendingPairSessionTest.java \
@@ -62,7 +63,7 @@ javac -encoding UTF-8 -d build/test-classes \
   tests/VoiceGuardTest.java tests/VoiceCommandTest.java \
   tests/AccessibilityGuardTest.java \
   tests/VoiceRouteTest.java tests/DevicePairingTest.java \
-  tests/ProductModeTest.java
+  tests/ProductModeTest.java tests/OwnerRouteGuardTest.java
 java -cp build/test-classes com.thedrackjesus.jarvislauncher.QrCodeTest
 java -cp build/test-classes com.thedrackjesus.jarvislauncher.PendingPairSessionTest
 java -cp build/test-classes com.thedrackjesus.jarvislauncher.ConnectQrPayloadTest
@@ -77,6 +78,7 @@ java -cp build/test-classes com.thedrackjesus.jarvislauncher.VoiceRouteTest
 java -cp build/test-classes com.thedrackjesus.jarvislauncher.DevicePairingTest
 java -cp build/test-classes com.thedrackjesus.jarvislauncher.AccessibilityGuardTest
 java -cp build/test-classes com.thedrackjesus.jarvislauncher.ProductModeTest
+java -cp build/test-classes com.thedrackjesus.jarvislauncher.OwnerRouteGuardTest
 
 echo "== aapt2 compile/link =="
 rm -f build/res/*.flat
@@ -85,7 +87,7 @@ rm -f build/res/*.flat
   -I "$ANDROID_JAR" \
   --manifest AndroidManifest.xml \
   --min-sdk-version 26 --target-sdk-version 30 -A assets \
-  --version-code 93 --version-name 4.88 \
+  --version-code 94 --version-name 4.89 \
   build/res/*.flat
 
 echo "== javac =="
