@@ -40,6 +40,23 @@ final class ConnectQrPayload {
                 + "&c=" + encode(pairCode == null ? "" : pairCode);
     }
 
+    /**
+     * Jarvis Mobile (app oficial): mesmo conteudo do deep link do
+     * Remote, esquema proprio. A pagina de setup oferece os dois;
+     * o Mobile tambem registra jarvisremote, entao o redirect
+     * automatico ja pode cair nele pelo seletor do Android.
+     */
+    static String deepLinkMobile(String ip, int port, String token) {
+        return "jarvismobile://connect?ip=" + ip + "&port=" + port
+                + "&t=" + encode(token == null ? "" : token);
+    }
+
+    static String deepLinkMobileClient(
+            String ip, int port, String pairCode) {
+        return "jarvismobile://connect?ip=" + ip + "&port=" + port
+                + "&c=" + encode(pairCode == null ? "" : pairCode);
+    }
+
     private static String encode(String s) {
         try {
             return URLEncoder.encode(s, "UTF-8");
