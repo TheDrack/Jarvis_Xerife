@@ -79,6 +79,8 @@ final class FallbackRouter {
                 case 0xE9: return "vol_up";    // CONSUMER_VOL_UP
                 case 0xEA: return "vol_down";  // CONSUMER_VOL_DOWN
                 case 0xCD: return "play_pause";// CONSUMER_PLAY_PAUSE
+                case 0xB6: return "prev";      // CONSUMER_MEDIA_PREV
+                case 0xB5: return "next";      // CONSUMER_MEDIA_NEXT
                 case 0x223: return "home";     // CONSUMER_AC_HOME
                 case 0x224: return "back";     // CONSUMER_AC_BACK
                 default: return null;

@@ -9,6 +9,7 @@ import org.junit.Test;
  */
 public final class RemotePortedParityTest {
     @Test public void appShortcutsTest() throws Exception { AppShortcutsTest.main(new String[0]); }
+    @Test public void cornerIconGeometryTest() throws Exception { CornerIconGeometryTest.main(new String[0]); }
     @Test public void connectFlowTest() throws Exception { ConnectFlowTest.main(new String[0]); }
     @Test public void connectLinkTest() throws Exception { ConnectLinkTest.main(new String[0]); }
     @Test public void diagTest() throws Exception { DiagTest.main(new String[0]); }
