@@ -23,6 +23,7 @@ import android.speech.tts.TextToSpeech
 import androidx.core.content.ContextCompat
 import java.util.Locale
 import java.util.concurrent.Executors
+import com.thedrack.jarvismobile.remote.UnifiedVoice
 import kotlin.concurrent.thread
 
 /**
@@ -353,7 +354,19 @@ class DotService : Service() {
                     "mídia no projetor + volume local ($volumeAnswer)"
                 )
             }
-            is DotIntent.Agent -> askAgent(intent.text, heard, "agente")
+            is DotIntent.Agent ->
+                // Voz única: frase que o parser do Controle reconhece
+                // executa pelo mesmo caminho LAN dele, sem Render.
+                // Só fala livre cai no cérebro.
+                if (UnifiedVoice.isPrebuiltCommand(intent.text)) {
+                    mediaOnProjector(
+                        intent.text, heard,
+                        "comando do controle: " +
+                            UnifiedVoice.describe(intent.text)
+                    )
+                } else {
+                    askAgent(intent.text, heard, "agente")
+                }
         }
     }
 
@@ -413,7 +426,9 @@ class DotService : Service() {
                     }
                 }
                 DotProjectorContract.Outcome.NotRecognized ->
-                    if (power) {
+                    if (power || UnifiedVoice.isPrebuiltCommand(text)) {
+                        // Comando do controle não cai no cérebro:
+                        // Render fora não vira 503 em comando local.
                         main.post {
                             finishTurn(
                                 heard, understood,
@@ -425,8 +440,9 @@ class DotService : Service() {
                         askAgent(text, heard, understood, mediaRequested = true)
                     }
                 is DotProjectorContract.Outcome.Failed -> {
-                    if (power) {
-                        // Cérebro não executa Power: motivo exato e fim.
+                    if (power || UnifiedVoice.isPrebuiltCommand(text)) {
+                        // Cérebro não executa comando do controle:
+                        // motivo exato do canal e fim, sem 503.
                         main.post {
                             finishTurn(
                                 heard, understood,
@@ -463,7 +479,11 @@ class DotService : Service() {
                     VoiceReply(false, "", "Falha ao falar com o Jarvis.", "nenhum")
                 }
             val rawAnswer = if (reply.success) reply.text
-                else reply.error ?: "Sem resposta do Jarvis."
+                else if (UnifiedVoice.isBrainUnavailable(reply.error)) {
+                    // Fala livre com Render fora: declara cérebro
+                    // indisponível; comando local segue vivo.
+                    UnifiedVoice.brainUnavailableReply(reply.error)
+                } else reply.error ?: "Sem resposta do Jarvis."
             // Ação proposta de volume executa local com pós-condição.
             // Mídia que chegou aqui não executou no projetor (não
             // reconhecida lá ou canal falhou): DotOutcome declara
@@ -551,6 +571,8 @@ class DotService : Service() {
         }
         speak(answer)
         capturing = false
+        // Transcrição visível na notificação única.
+        UnifiedVoice.noteTranscript(heard, understood, answer)
         notify("Ouvindo \"Hey Jarvis\" — nenhum áudio sai do celular")
         if (!store.consentGiven() || DotContract.isPrivate(heard)) return
         if (heard.isBlank() && understood.isBlank()) return
@@ -657,9 +679,14 @@ class DotService : Service() {
             this, 2, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val transcript = UnifiedVoice.transcriptText()
         return Notification.Builder(this, CHANNEL)
             .setContentTitle("DOT Jarvis")
-            .setContentText(text)
+            .setContentText(if (transcript.isBlank()) text else transcript)
+            .setStyle(
+                Notification.BigTextStyle()
+                    .bigText(if (transcript.isBlank()) text else transcript)
+            )
             .setSmallIcon(R.mipmap.ic_launcher)
             .setOngoing(true)
             .setContentIntent(openIntent)

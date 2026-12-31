@@ -29,4 +29,5 @@ public final class RemotePortedParityTest {
     @Test public void voiceHistoryTest() throws Exception { VoiceHistoryTest.main(new String[0]); }
     @Test public void voiceSpeechTest() throws Exception { VoiceSpeechTest.main(new String[0]); }
     @Test public void voiceStateTest() throws Exception { VoiceStateTest.main(new String[0]); }
+    @Test public void unifiedVoiceTest() throws Exception { UnifiedVoiceTest.main(new String[0]); }
 }
