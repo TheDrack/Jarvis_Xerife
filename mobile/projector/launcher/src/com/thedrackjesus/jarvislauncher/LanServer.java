@@ -1088,7 +1088,24 @@ final class LanServer {
                     && "/voice/audio".equals(path)) {
                 voiceAudio(socket, in, headers, lenHeader);
             } else if ("POST".equals(method) && "/cmd".equals(path)) {
-                respond(socket, 200, command(body, owner, scopes, presented));
+                // Trace da rota de dono: acao de maintenance grava
+                // resultado e latencia, sem argumentos nem token.
+                boolean maint = scopes != null
+                        && scopes.contains("maintenance");
+                long t0 = System.currentTimeMillis();
+                JSONObject r = command(body, owner, scopes, presented);
+                if (maint) {
+                    try {
+                        String act = new JSONObject(
+                                body.isEmpty() ? "{}" : body)
+                                .optString("action", "");
+                        AgentAccess.recordMaintenanceTrace(appContext,
+                                act, r.optBoolean("ok"),
+                                r.optString("error", ""),
+                                System.currentTimeMillis() - t0);
+                    } catch (Exception ignored) { }
+                }
+                respond(socket, 200, r);
             } else {
                 respond(socket, 404, error("not_found"));
             }
@@ -1278,6 +1295,28 @@ final class LanServer {
         o.put("input_helper_auth", true);
         o.put("input_helper_last_error", helperLastError);
         o.put("button_trace_tail", State.buttonTraceTail(appContext, 30));
+        o.put("maintenance_route_live",
+                AgentAccess.liveMaintenanceClient(appContext));
+        o.put("launcher_update_status",
+                LauncherUpdater.status(appContext));
+        o.put("launcher_update_busy", LauncherUpdater.isBusy());
+        LauncherUpdate.Offer updateOffer =
+                LauncherUpdater.offer(appContext);
+        o.put("launcher_update_available", LauncherUpdate.isNewer(
+                updateOffer,
+                LauncherUpdater.currentVersionCode(appContext)));
+        if (updateOffer != null) {
+            o.put("launcher_offer_version_code",
+                    updateOffer.versionCode);
+            o.put("launcher_offer_version_name",
+                    updateOffer.versionName);
+        }
+        o.put("launcher_rollback_offered",
+                LauncherUpdater.rollbackOffered(appContext));
+        o.put("launcher_previous_version_code",
+                LauncherUpdater.previousVersionCode(appContext));
+        o.put("maintenance_trace_tail",
+                AgentAccess.maintenanceTraceTail(appContext, 30));
         try {
             o.put("adb_pubkey", AdbAuth.adbPublicKey(appContext));
         } catch (Exception ignored) {}
@@ -2104,6 +2143,52 @@ final class LanServer {
                 out.put("executed", false);
                 if (!opened) out.put("error", "launcher_not_foreground");
             }
+        } else if ("launcher_update_check".equals(action)
+                || "launcher_update_install".equals(action)
+                || "launcher_update_rollback".equals(action)
+                || "launcher_update_status".equals(action)) {
+            // Atualização automática espelhada no Mobile (31/12/2026):
+            // escopo maintenance (dono/manutenção); cliente escopado
+            // remote é recusado pelo AgentAccess antes de chegar
+            // aqui. O projetor verifica/baixa/confere/instala
+            // sozinho — ninguém baixa APK na mão nem digita URL.
+            if ("launcher_update_check".equals(action)) {
+                LauncherUpdater.checkAsync(appContext, true, null);
+            } else if ("launcher_update_install".equals(action)) {
+                LauncherUpdate.Offer offer =
+                        LauncherUpdater.offer(appContext);
+                if (LauncherUpdate.isNewer(offer,
+                        LauncherUpdater.currentVersionCode(appContext))) {
+                    LauncherUpdater.installAsync(appContext, null);
+                } else {
+                    // Sem oferta conhecida: verifica primeiro; a
+                    // instalação é o próximo toque já informado.
+                    LauncherUpdater.checkAsync(appContext, true, null);
+                }
+            } else if ("launcher_update_rollback".equals(action)) {
+                LauncherUpdater.rollbackAsync(appContext, null);
+            }
+            LauncherUpdate.Offer offer =
+                    LauncherUpdater.offer(appContext);
+            out.put("ok", true);
+            out.put("executed", !"launcher_update_status".equals(action));
+            out.put("update_status", LauncherUpdater.status(appContext));
+            out.put("update_busy", LauncherUpdater.isBusy());
+            out.put("launcher_version_code",
+                    LauncherUpdater.currentVersionCode(appContext));
+            out.put("launcher_version_name",
+                    LauncherUpdater.currentVersionName(appContext));
+            out.put("update_available", LauncherUpdate.isNewer(offer,
+                    LauncherUpdater.currentVersionCode(appContext)));
+            if (offer != null) {
+                out.put("offer_version_code", offer.versionCode);
+                out.put("offer_version_name", offer.versionName);
+            }
+            out.put("rollback_offered",
+                    LauncherUpdater.rollbackOffered(appContext));
+            out.put("previous_version_code",
+                    LauncherUpdater.previousVersionCode(appContext));
+            out.put("device_owner", Tools.isDeviceOwner(appContext));
         } else if ("update_jarvis".equals(action)) {
             File apk = findFile("jarvis-launcher.apk");
             String expectedSha = req.optString("sha256", "");
@@ -2360,7 +2445,10 @@ final class LanServer {
                     "voice_state", "voice_command", "volume_set",
                     "ad_skip_status", "ad_skip_enable", "ad_skip_disable",
                     "uninstall_request", "install_apk", "install_session",
-                    "update_jarvis", "open_settings",
+                    "update_jarvis", "launcher_update_check",
+                    "launcher_update_install",
+                    "launcher_update_rollback",
+                    "launcher_update_status", "open_settings",
                     "app_info", "open_screen", "cleanup_approved", "logs",
                     "restart_service", "capture_request", "projector_pattern",
                     "projector_preset", "bluetooth_status", "bluetooth_enable",
@@ -3803,6 +3891,10 @@ final class LanServer {
         String deepLink = clientMode
                 ? ConnectQrPayload.deepLinkClient(ip, PORT, safeToken)
                 : ConnectQrPayload.deepLink(ip, PORT, safeToken);
+        String mobileLink = clientMode
+                ? ConnectQrPayload.deepLinkMobileClient(
+                        ip, PORT, safeToken)
+                : ConnectQrPayload.deepLinkMobile(ip, PORT, safeToken);
         String apkParam = (clientMode ? "c=" : "t=") + safeToken;
         StringBuilder h = new StringBuilder();
         h.append("<!DOCTYPE html><html lang=\"pt-BR\"><head>")
@@ -3828,9 +3920,11 @@ final class LanServer {
              .append("endereço atual do projetor.</p>");
         } else {
             h.append("<h1>Conectar ao projetor</h1>")
-             .append("<p id=\"msg\">Abrindo o Jarvis Remote…</p>")
+             .append("<p id=\"msg\">Abrindo o aplicativo…</p>")
+             .append("<a class=\"btn\" href=\"").append(mobileLink)
+             .append("\">Abrir no Jarvis Mobile</a>")
              .append("<a class=\"btn ghost\" href=\"").append(deepLink)
-             .append("\">Já tenho o app — conectar</a>")
+             .append("\">Abrir no Jarvis Remote</a>")
              .append("<div id=\"dl\" style=\"display:none\">")
              .append("<p>Ainda não tem o controle no celular? ")
              .append("O download já vai começar.</p>")

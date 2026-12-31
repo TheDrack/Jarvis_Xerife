@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Coletor de QR por foto: foto temporaria no cache privado,
+     apagada apos a leitura. Nada sai do aparelho. -->
+<paths>
+    <cache-path name="qr_photo" path="qr-photo/" />
+</paths>

@@ -50,6 +50,12 @@ class RemoteMigrationTest {
         )!!
         assertEquals(QrConnect.Mode.CLIENT, client.mode)
         assertEquals("654321", client.pairCode)
+        // Esquema proprio do Mobile, mesmo conteudo.
+        val mobile = QrConnect.parse(
+            "jarvismobile://connect?ip=10.0.0.5&port=18765&t=Token_1234"
+        )!!
+        assertEquals(QrConnect.Mode.OWNER, mobile.mode)
+        assertEquals("10.0.0.5", mobile.ip)
     }
 
     @Test

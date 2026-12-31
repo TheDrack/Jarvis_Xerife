@@ -91,6 +91,7 @@ final class ProductMode {
     /** Escopo que nenhum cliente de entrega pode receber. */
     static boolean clientScopeDenied(String scope) {
         return "admin".equals(scope) || "capture".equals(scope)
+                || "maintenance".equals(scope)
                 || scope == null || !clientRemoteScopes().contains(scope)
                 && !DevicePairing.scopeCap(DevicePairing.FUNCTION_DOT)
                         .contains(scope);
@@ -142,6 +143,6 @@ final class ProductMode {
     }
 
     static Set<String> deniedScopes() {
-        return new HashSet<String>(Arrays.asList("admin", "capture"));
+        return new HashSet<String>(Arrays.asList("admin", "capture", "maintenance"));
     }
 }
