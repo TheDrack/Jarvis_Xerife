@@ -943,6 +943,10 @@ final class HidMouseBridge {
     static final int KEY_DOWN = 0x51, KEY_UP = 0x52;
     static final int KEY_ENTER = 0x28, KEY_ESCAPE = 0x29;
     static final int CONSUMER_PLAY_PAUSE = 0xCD;
+    // Cantos inferiores do D-pad (29/12/2026): video anterior/
+    // seguinte, mesmos usages do namedKey do Launcher.
+    static final int CONSUMER_MEDIA_PREV = 0xB6;
+    static final int CONSUMER_MEDIA_NEXT = 0xB5;
     static final int CONSUMER_VOL_UP = 0xE9, CONSUMER_VOL_DOWN = 0xEA;
     static final int CONSUMER_AC_HOME = 0x223, CONSUMER_AC_BACK = 0x224;
 
