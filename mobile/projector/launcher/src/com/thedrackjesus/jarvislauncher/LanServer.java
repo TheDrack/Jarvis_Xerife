@@ -941,6 +941,10 @@ final class LanServer {
                 return false;
             } else if ("GET".equals(method) && "/status".equals(path)) {
                 respond(socket, 200, status(query.contains("lite=1")));
+            } else if ("GET".equals(method) && "/command-pack".equals(path)) {
+                // Pack de comandos servido na LAN, sem Render: leitura
+                // de cliente pareado (escopo status), hash no corpo.
+                respond(socket, 200, CommandPackStore.active(appContext));
             } else if ("GET".equals(method) && "/apps".equals(path)) {
                 respond(socket, 200, apps(query.contains("lite=1")));
             } else if ("GET".equals(method) && "/remote/version".equals(path)) {
@@ -1563,6 +1567,16 @@ final class LanServer {
             out.put("ok", false);
             out.put("error", "agent_paused");
             out.put("agent_paused", true);
+        } else if ("command_pack_update".equals(action)) {
+            // Escrita do pack so maintenance/admin (scopeForAction):
+            // valida esquema+hash e so aceita versao maior.
+            String err = CommandPackStore.update(appContext,
+                req.optInt("version", 0), req.optJSONObject("payload"),
+                req.optString("payload_sha256", ""));
+            out.put("ok", err == null);
+            if (err != null) out.put("error", err);
+            out.put("pack_version",
+                CommandPackStore.active(appContext).optInt("version", 0));
         } else if ("ping".equals(action)) {
             out.put("ok", true);
             out.put("pong", true);
