@@ -145,6 +145,44 @@ class DotParserTest {
     }
 
     @Test
+    fun realHistoryPhrasesAreDeterministicProjectorCommands() {
+        // Historico de voz do Remote (26-30/12/2026): play caiu em
+        // fala livre, perfil virou tocar no YouTube, abrir X no
+        // YouTube procurou aplicativo. Tudo deterministico no LAN.
+        for (cmd in listOf(
+            "aperte o play", "aperta o play", "play",
+            "aperte o pause", "pausa", "continua",
+            "abre no meu perfil sai do YouTube Kids",
+            "sai do YouTube Kids", "troca pro perfil kids",
+            "coloca no meu perfil", "quem esta assistindo",
+            "Abrir Galinha Pintadinha no YouTube",
+            "desligar no power"
+        )) {
+            val intent = DotParser.parse(cmd)
+            assertTrue(
+                cmd + " -> " + intent,
+                intent is DotIntent.Projector ||
+                    intent is DotIntent.Sensitive
+            )
+        }
+        // Power continua sensivel com confirmacao, nunca direto.
+        assertTrue(
+            DotParser.parse("desligar no power") is DotIntent.Sensitive
+        )
+    }
+
+    @Test
+    fun executedReplyIsShortForTts() {
+        assertEquals("Pausado.", DotOutcome.shortReply("Pausado."))
+        val long = "Tocando Galinha Pintadinha no YouTube. " +
+            "Aproveite o desenho com a familia toda reunida na sala " +
+            "e me chama se precisar de qualquer outra coisa depois."
+        val short = DotOutcome.shortReply(long)
+        assertTrue(short.length <= 81)
+        assertTrue(short.startsWith("Tocando Galinha"))
+    }
+
+    @Test
     fun unknownFallsToAgent() {
         assertTrue(DotParser.parse("explica o projeto Jarvis") is DotIntent.Agent)
     }

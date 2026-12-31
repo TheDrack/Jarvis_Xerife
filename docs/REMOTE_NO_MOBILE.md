@@ -209,3 +209,102 @@ duplicação escondida.
 - Código: `RemoteControl.kt` (lógica pura), `ControlScreen.kt` (UI),
   `DotProjectorClient.sendRemoteKey` (canal), testes em
   `RemoteControlTest.kt`.
+
+## Migração do que só existia no Remote (31/12/2026)
+
+Ordem do Comandante: "A gente está aposentando o remote lembra, vc
+tem que pegar o que estava funcionando do Remote e migrar pro
+Mobile". **Regra permanente: função nova nasce no Mobile; o Remote
+separado é só reserva até 9/9 provado, nenhuma função nova nasce
+só nele.** Nada foi desinstalado; o Remote segue instalado como
+reserva.
+
+### Tabela função × Remote × Mobile
+
+| Função | Remote separado | Mobile (módulo interno) |
+|---|---|---|
+| D-pad/OK/voltar/Home/volume/play | HID + fallback Wi-Fi UDP | ✅ Wi-Fi: canal rápido UDP (ACK medido) com credencial do controle; HTTP com pós-condição sem ela |
+| Cantos Power/Sleep/anterior/seguinte | ✅ | ✅ (Power com confirmação, Sleep blank) |
+| Touchpad + cliques + scroll | HID/Wi-Fi | ✅ UDP latest-wins / HTTP |
+| Laser giroscópio escrito | ✅ | ✅ mesma LaserMath |
+| Teclado | ✅ | ✅ remote_text |
+| Atalhos apps + músicas boas | ✅ | ✅ GET /apps + playlist |
+| Atalhos customizados link+nome | ✅ AppShortcuts | ✅ migrado 31/12 (open_link, editável, persiste no aparelho) |
+| Voz pré-pronta + histórico três lados | ✅ | ✅ DOT + voz do controle; padrões corrigidos 31/12 (play/pause determinístico, perfil Kids/meu perfil, abrir X no YouTube = mídia, resposta curta, fallback com erro curto) |
+| Pareamento código 6 dígitos / sem código reaproveitando Remote | ✅ | ✅ |
+| Scanner QR no app (Camera2+ZXing) | ✅ QrScanner | ✅ migrado 31/12 (ZXing core 3.5.3, dono IP+token × cliente código uso único → claim escopado; câmera pedida na hora, negada declara motivo; token nunca em log/UI) |
+| Recuperação "Sem controle? Pedir pareamento" | ✅ POST /pair/show-connect | ✅ migrado 31/12 (descoberta LAN, código só na tela do projetor, resposta sem credencial, rate limit 5 min declarado) |
+| Diagnóstico companion_diagnostic | ✅ Diag/UsageLog | ✅ migrado 31/12 (histórico ≤5.000 chars, corpo <8 KiB antigos e <64 KiB novos, manual + automático em falha de canal, sem texto de tela/digitado) |
+| Tutorial interativo | ✅ Tutorial.java | ✅ migrado 31/12 (destaca botão real, tarefa prática, confirma, mostra uma vez, fica em Configurações do controle › Tutorial) |
+| Descoberta device_id / atualização um toque | ✅ | ✅ |
+| Notificação DOT Falar/Pausar/Retomar/Parar, modo dono×cliente, primeiro uso sem controle | — | ✅ só Mobile |
+| Trace comando+resultado+duração | parcial (histórico de voz sem pós-condição) | ✅ 31/12: cada botão/canto/touchpad/laser/teclado/atalho/voz grava trace sem conteúdo, latência medida, sync redigido pro ledger com o consentimento do registro DOT |
+| Bluetooth HID (HidService) | ✅ | ❌ acelerador restante, ver abaixo |
+
+### Velocidade (observação do Comandante, 31/12/2026)
+
+"O remote antigo é mais rápido em resposta do que o Mobile."
+Causa confirmada no código: o Remote manda botão por HID ou por
+**um datagrama UDP fire-and-forget** (duplicado, dedupe sid+seq,
+ACK sem bloquear, lanes botão×movimento separadas); o Mobile
+mandava **POST HTTP com conexão nova a cada tecla**
+(`disconnect()` matava o keep-alive), esperava a pós-condição
+inteira e enfileirava tecla atrás de touchpad/laser numa fila
+serial única.
+
+Migrado o caminho rápido: mesmo canal UDP do Remote (porta
+18766, allowlist remote_/laser_ do Launcher, escopo `remote`),
+IP cacheado com redescoberta só na falha de ACK (sem ACK no
+mesmo endereço nunca duplica a tecla), lanes separadas,
+keep-alive no HTTP restante. ACK é recebimento autenticado
+medido em ms no chip — nunca declarado como injeção executada.
+Sem credencial do controle (só DOT), HTTP com pós-condição
+continua, declarado.
+
+**Medição:** número no aparelho ainda pendente (passo nomeado
+abaixo). Proxy na VM não mede: UDP é bloqueado na sandbox e
+loopback HTTP não representa LAN/projetor — número inventado
+não entra. O Mobile agora mede botão→ACK (UDP) e
+botão→pós-condição (HTTP) por função, mostra no chip, grava no
+trace e resume no diagnóstico; a comparação Remote × Mobile
+nas mesmas condições sai da prova física dele com esses
+registros. **Critério 1 inclui velocidade igual ou maior que a
+do Remote antigo, medida.**
+
+### Trace de execução (31/12/2026)
+
+Não existia registro provando que o controle interno já
+executou comando no projetor: botões não gravavam trace, o
+registro DOT é privado e nunca sincronizou (zero registros
+dot-mobile), e quem executava era o Remote antigo por Wi-Fi
+fallback com Bluetooth caído. **Sem registro de execução, 9/9
+nunca é provado, só declarado** — por isso o trace acima é
+parte dos critérios: critério só vira PROVADO com trace/
+latência correspondentes no aparelho/ledger, além do olho dele.
+
+### HID Bluetooth: acelerador restante, não bloqueia os 9
+
+Não portado nesta fatia. Botão discreto é Wi-Fi primeiro por
+desenho (critério 2) e o ponteiro/laser já anda por Wi-Fi UDP
+latest-wins (critérios 4/5); HID seria só acelerador de
+ponteiro quando conectado, com o defeito conhecido de 30/12
+(HID preso sem fallback). Nenhum dos 9 critérios exige HID.
+Se a prova física mostrar ponteiro Wi-Fi insuficiente, HID
+volta como fatia nomeada — nascendo no Mobile, não no Remote.
+
+### Estado dos 9 critérios
+
+**0/9 provados** (inalterado): critérios 1–8 implementados sem
+prova física — agora incluindo QR, recuperação, diagnóstico,
+tutorial, atalhos customizados, canal rápido e trace — e o 9
+pendente. Implementado/testado/buildado ≠ provado.
+
+### Passo único do Comandante (prova física)
+
+Com projetor ligado no botão físico e Mobile atualizado pela
+atualização interna: abrir Configurações do controle, ler o QR
+(ou "Sem controle?"), apertar D-pad/OK/voltar/Home/volume com
+Bluetooth desligado comparando a velocidade com o Remote
+antigo, touchpad, laser, cantos, voz ("aperte o play", "abre
+no meu perfil") e conferir o trace/latência na tela de
+configuração. Um roteiro só; o resto é leitura dos registros.

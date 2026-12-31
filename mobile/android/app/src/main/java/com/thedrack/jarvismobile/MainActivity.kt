@@ -754,6 +754,68 @@ private fun JarvisMobileScreen(
         }
     }
     var showAccessibility by remember { mutableStateOf(false) }
+    // Migracao Remote->Mobile (31/12/2026): scanner QR, recuperacao
+    // sem controle e diagnostico, na tela de pareamento.
+    var showQrScanner by remember { mutableStateOf(false) }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            showQrScanner = true
+        } else {
+            dotPairStatus = "Sem permissão de câmera não dá para ler " +
+                "o QR Code aqui dentro. O código digitado e o botão " +
+                "\"Sem controle?\" continuam funcionando."
+        }
+    }
+    fun onScannedQr(text: String) {
+        val target = QrConnect.parse(text)
+        if (target == null) {
+            dotPairStatus = "Esse QR Code não é do projetor Jarvis. " +
+                "Aponte para o código grande na tela do projetor " +
+                "(Home → 📷 Conectar celular)."
+            return // scanner continua aberto para outra leitura
+        }
+        showQrScanner = false
+        dotPairStatus = "QR Code lido ✓ Conectando…"
+        Thread {
+            val result = DotProjectorClient(context).connectFromQr(target)
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                dotPairStatus = when (result) {
+                    is DotProjectorClient.PairResult.Paired ->
+                        if (target.mode == QrConnect.Mode.CLIENT) {
+                            "Controle pareado pelo QR Code (modo " +
+                                "cliente, credencial escopada). Prova: " +
+                                "D-pad na página do controle."
+                        } else {
+                            "Controle conectado pelo QR Code (modo " +
+                                "dono). Prova: D-pad na página do controle."
+                        }
+                    is DotProjectorClient.PairResult.Failed -> result.reason
+                }
+            }
+        }.start()
+    }
+    fun requestRecoveryPairing() {
+        dotPairStatus = "Procurando o projetor na rede…"
+        Thread {
+            val message = DotProjectorClient(context).requestRecoveryPairing()
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                dotPairStatus = message
+            }
+        }.start()
+    }
+    fun sendDiagnosticManual() {
+        dotPairStatus = "Enviando diagnóstico ao projetor…"
+        Thread {
+            val message = DotProjectorClient(context).sendDiagnostic(
+                auto = false, status = dotPairStatus
+            )
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                dotPairStatus = message
+            }
+        }.start()
+    }
 
     fun newId(): Long {
         val id = nextId
@@ -1233,6 +1295,88 @@ private fun JarvisMobileScreen(
                             .isCompletePairingCode(dotPairCode),
                         modifier = Modifier.padding(top = 8.dp)
                     ) { Text("Parear controle + Power/Sleep com código") }
+                    Button(
+                        onClick = {
+                            if (ContextCompat.checkSelfPermission(
+                                    context, Manifest.permission.CAMERA
+                                ) == PackageManager.PERMISSION_GRANTED
+                            ) {
+                                showQrScanner = true
+                            } else {
+                                dotPairStatus = "Vou pedir a câmera: é só " +
+                                    "para ler o QR Code do projetor, " +
+                                    "aqui dentro do app."
+                                cameraPermissionLauncher.launch(
+                                    Manifest.permission.CAMERA
+                                )
+                            }
+                        },
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) { Text("📷 Ler QR Code do projetor") }
+                    if (showQrScanner) {
+                        QrScannerBox(
+                            onQrText = { onScannedQr(it) },
+                            onError = { message ->
+                                showQrScanner = false
+                                dotPairStatus = message +
+                                    " Toque em 📷 Ler QR Code para tentar de novo."
+                            },
+                            onCancel = { showQrScanner = false }
+                        )
+                    }
+                    Button(
+                        onClick = { requestRecoveryPairing() },
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) { Text("Sem controle? Pedir pareamento ao projetor") }
+                    Button(
+                        onClick = { sendDiagnosticManual() },
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) { Text("Enviar diagnóstico ao projetor") }
+                    Button(
+                        onClick = {
+                            context.getSharedPreferences(
+                                "jarvis_session", Context.MODE_PRIVATE
+                            ).edit()
+                                .putBoolean("tutorial_open_requested", true)
+                                .apply()
+                            page = JarvisPages.CONTROLE
+                        },
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) { Text("Tutorial do controle (ajuda)") }
+                    // Trace de execucao + latencia medida: a prova de
+                    // que o controle interno executou (ou nao) e a
+                    // velocidade, sem conteudo de tela/digitado.
+                    Text(
+                        "Trace do controle (comando · canal · resultado · ms):",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                    val recentTrace = ControlTraceStore(context)
+                        .entries().take(5)
+                    Text(
+                        if (recentTrace.isEmpty()) {
+                            "Nenhum comando do controle interno registrado " +
+                                "ainda neste aparelho."
+                        } else {
+                            recentTrace.joinToString("\n") { entry ->
+                                "${entry.command} · ${entry.channel} · " +
+                                    "${entry.result} · ${entry.durationMs} ms"
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        MobileLatency.stats.summary() + ". Sincronização " +
+                            "do trace para a supervisão: " +
+                            if (DotVoiceStore(context).consentGiven()) {
+                                "ligada (mesmo consentimento do registro DOT)."
+                            } else {
+                                "desligada (consentimento do registro DOT " +
+                                    "desligado; trace fica só neste aparelho)."
+                            },
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
                     Button(
                         onClick = { page = JarvisPages.CONTROLE },
                         modifier = Modifier.padding(top = 8.dp)

@@ -134,6 +134,9 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Scanner QR do controle (migracao Remote->Mobile, 31/12/2026):
+    // mesma versao vendorizada no Remote (Apache-2.0), sem ML Kit.
+    implementation("com.google.zxing:core:3.5.3")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
     implementation("com.google.android.gms:play-services-auth:21.3.0")
     implementation("androidx.compose.ui:ui")

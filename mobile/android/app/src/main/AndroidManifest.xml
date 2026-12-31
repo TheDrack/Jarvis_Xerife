@@ -18,6 +18,11 @@
          No Android 10+ a coleção Downloads dispensa permissão. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Scanner QR do controle interno (migracao Remote->Mobile,
+         31/12/2026): pedida na hora de ler o QR do projetor,
+         negada declara motivo e o codigo digitado continua. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
