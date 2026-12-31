@@ -365,6 +365,13 @@ final class LanServer {
                     || "laser_move".equals(action)
                     || "ping".equals(action);
             if (!allowed) return;
+            // Freio global: pausado, botao/laser UDP nao age (ping e
+            // descoberta continuam para o dono religar).
+            if (State.agentPaused(appContext)
+                    && !"ping".equals(action)) {
+                sendUdpAck(ss, pkt, req.optLong("seq", -1L));
+                return;
+            }
             String sid = req.optString("sid", "");
             long seq = req.optLong("seq", -1L);
             boolean move = "remote_move".equals(action)
@@ -779,6 +786,16 @@ final class LanServer {
                         return keep;
                     }
                 }
+            }
+            if (State.agentPaused(appContext)
+                    && (path.startsWith("/capture")
+                    || path.equals("/stream.mjpg")
+                    || path.equals("/viewer")
+                    || path.startsWith("/laser")
+                    || (path.startsWith("/voice/")
+                    && !path.equals("/voice/presence")))) {
+                respond(socket, 409, error("agent_paused"));
+                return keep;
             }
             if ("POST".equals(method) && "/pair/start".equals(path)) {
                 JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
@@ -1278,6 +1295,9 @@ final class LanServer {
         o.put("account_types", accountTypes);
         try { o.put("bluetooth", BluetoothControl.status(appContext)); }
         catch (Exception e) { o.put("bluetooth_error", e.getClass().getSimpleName()); }
+        o.put("agent_paused", State.agentPaused(appContext));
+        o.put("capture_session_expires_ts",
+                CaptureManager.sessionExpiresTs());
         o.put("a11y_connected", JarvisAccessibilityService.isConnected());
         o.put("a11y_paused", State.a11yPaused(appContext));
         o.put("a11y_blocked_packages_count",
@@ -1355,7 +1375,43 @@ final class LanServer {
         JSONObject out = new JSONObject();
         out.put("action", action);
 
-        if ("ping".equals(action)) {
+        if ("agent_pause".equals(action) || "agent_stop".equals(action)) {
+            State.setAgentPaused(appContext, true);
+            CaptureManager.stop();
+            VoiceSpeaker.stop(appContext);
+            JarvisAccessibilityService.stopAutomation(appContext);
+            State.log(appContext, action + " by_command");
+            out.put("ok", true);
+            out.put("agent_paused", true);
+            out.put("capture_active", CaptureManager.isActive());
+        } else if ("agent_resume".equals(action)) {
+            State.setAgentPaused(appContext, false);
+            State.setA11yPaused(appContext, false);
+            State.log(appContext, "agent_resume by_command");
+            out.put("ok", true);
+            out.put("agent_paused", false);
+        } else if ("agent_status".equals(action)) {
+            out.put("ok", true);
+            out.put("agent_paused", State.agentPaused(appContext));
+            out.put("capture_active", CaptureManager.isActive());
+            out.put("capture_session_expires_ts",
+                    CaptureManager.sessionExpiresTs());
+            out.put("a11y_connected",
+                    JarvisAccessibilityService.isConnected());
+            out.put("a11y_paused", State.a11yPaused(appContext));
+        } else if (State.agentPaused(appContext)
+                && !"ping".equals(action)
+                && !"capture_stop".equals(action)
+                && !"voice_stop".equals(action)
+                && !"a11y_stop".equals(action)
+                && !"a11y_pause".equals(action)
+                && !"a11y_status".equals(action)) {
+            // Freio global: nada de input/captura/fala/abrir app ate
+            // agent_resume explicito. Status/ping/paradas continuam.
+            out.put("ok", false);
+            out.put("error", "agent_paused");
+            out.put("agent_paused", true);
+        } else if ("ping".equals(action)) {
             out.put("ok", true);
             out.put("pong", true);
         } else if ("open_app".equals(action)) {
@@ -1874,6 +1930,13 @@ final class LanServer {
                 out.put("package", pkg);
                 out.put("label", app.label);
             }
+        } else if ("install_session".equals(action)
+                && !req.optBoolean("confirm", false)) {
+            // Instalar silencioso como Device Owner exige confirmacao
+            // explicita alem dos hashes obrigatorios por arquivo.
+            out.put("ok", false);
+            out.put("error", "confirmation_required");
+            out.put("executed", false);
         } else if ("install_session".equals(action)) {
             // Restore path (v4.5): base + splits in one PackageInstaller
             // session. Hashes are mandatory per file; as Device Owner the
@@ -2114,6 +2177,14 @@ final class LanServer {
             }
             if (!out.has("ok")) out.put("ok", true);
             out.put("bluetooth_action", bt);
+        } else if ("cleanup_approved".equals(action)
+                && !req.optBoolean("confirm", false)) {
+            // Apagar exige confirmacao explicita com a lista exata:
+            // primeira chamada so declara o que seria removido.
+            out.put("ok", false);
+            out.put("error", "confirmation_required");
+            out.put("executed", false);
+            out.put("names", req.optJSONArray("names"));
         } else if ("cleanup_approved".equals(action)) {
             // Only named installer/temp files in Download/inbox + own cache.
             JSONArray names = req.optJSONArray("names");
@@ -2202,7 +2273,12 @@ final class LanServer {
                     "bluetooth_cancel_discovery", "bluetooth_discoverable", "bluetooth_pair",
                     "bluetooth_connect", "bluetooth_disconnect",
                     "bluetooth_forget", "companion_repair",
-                    "companion_status", "companion_diagnostic"}));
+                    "companion_status", "companion_diagnostic",
+                    "agent_pause", "agent_resume", "agent_stop",
+                    "agent_status", "a11y_status", "a11y_enable",
+                    "a11y_disable", "a11y_pause", "a11y_resume",
+                    "a11y_stop", "a11y_configure", "a11y_snapshot",
+                    "a11y_screenshot", "a11y_action"}));
         }
         return out;
     }

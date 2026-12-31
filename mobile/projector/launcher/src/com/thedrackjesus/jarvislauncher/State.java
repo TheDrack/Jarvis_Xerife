@@ -683,6 +683,18 @@ final class State {
         return sb.toString();
     }
 
+    // Freio global do agente (auditoria MuseDive): estado persistido
+    // consultado antes de input/captura/fala. O servico continua vivo
+    // (watchdog obedece ao estado), mas nenhum comando age ate o dono
+    // religar explicitamente.
+    static boolean agentPaused(Context ctx) {
+        return prefs(ctx).getBoolean("agent_paused", false);
+    }
+
+    static void setAgentPaused(Context ctx, boolean paused) {
+        prefs(ctx).edit().putBoolean("agent_paused", paused).commit();
+    }
+
     private static String safe(String s) {
         return s == null ? "" : s.replace('|', '/');
     }
