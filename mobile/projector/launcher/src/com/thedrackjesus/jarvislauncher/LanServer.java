@@ -1088,7 +1088,24 @@ final class LanServer {
                     && "/voice/audio".equals(path)) {
                 voiceAudio(socket, in, headers, lenHeader);
             } else if ("POST".equals(method) && "/cmd".equals(path)) {
-                respond(socket, 200, command(body, owner, scopes, presented));
+                // Trace da rota de dono: acao de maintenance grava
+                // resultado e latencia, sem argumentos nem token.
+                boolean maint = scopes != null
+                        && scopes.contains("maintenance");
+                long t0 = System.currentTimeMillis();
+                JSONObject r = command(body, owner, scopes, presented);
+                if (maint) {
+                    try {
+                        String act = new JSONObject(
+                                body.isEmpty() ? "{}" : body)
+                                .optString("action", "");
+                        AgentAccess.recordMaintenanceTrace(appContext,
+                                act, r.optBoolean("ok"),
+                                r.optString("error", ""),
+                                System.currentTimeMillis() - t0);
+                    } catch (Exception ignored) { }
+                }
+                respond(socket, 200, r);
             } else {
                 respond(socket, 404, error("not_found"));
             }
@@ -1278,6 +1295,10 @@ final class LanServer {
         o.put("input_helper_auth", true);
         o.put("input_helper_last_error", helperLastError);
         o.put("button_trace_tail", State.buttonTraceTail(appContext, 30));
+        o.put("maintenance_route_live",
+                AgentAccess.liveMaintenanceClient(appContext));
+        o.put("maintenance_trace_tail",
+                AgentAccess.maintenanceTraceTail(appContext, 30));
         try {
             o.put("adb_pubkey", AdbAuth.adbPublicKey(appContext));
         } catch (Exception ignored) {}

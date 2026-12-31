@@ -234,6 +234,14 @@ final class InputHelperBootstrap {
             boolean keyOk = alive && helperKeyTest(ctx);
             if (sent && alive && !keyOk) {
                 record(ctx, "bootstrap_ping_ok_key_failed");
+            } else if (sent && alive
+                    && !OwnerRouteGuard.mayCloseAdb(
+                            AgentAccess.liveMaintenanceClient(ctx))) {
+                // Guarda da rota de dono (31/12/2026): sem
+                // credencial maintenance viva, fechar o ADB
+                // repete o defeito -- projetor visivel, nada
+                // executa. ADB fica aberto, persist zerado.
+                record(ctx, OwnerRouteGuard.KEPT_OPEN_NO_OWNER_ROUTE);
             } else if (sent && alive && State.adbCloseKillsHelper(ctx)) {
                 // Proven: closing ADB kills the helper on this
                 // firmware. Never repeat that test; keep ADB open

@@ -46,11 +46,19 @@ final class AgentAccess{
   if(code==null||System.currentTimeMillis()>exp||!sha(code.trim()).equals(p(c).getString("pair_hash",""))){o.put("ok",false);o.put("error","invalid_or_expired_pairing_code");return o;}
   String token="jv_"+random(24);String id="ai_"+random(6);Set<String> scopes=split(p(c).getString("pair_scopes",""));
   String fn=DevicePairing.sanitizeFunction(function);
-  if(p(c).getBoolean("pair_phone",false)
+  boolean maintenanceClaim=DevicePairing.FUNCTION_MAINTENANCE.equals(fn);
+  if(maintenanceClaim){
+   // Rota de dono pelo Termux: o codigo mostrado na tela do
+   // projetor prova presenca; so em modo dono. Modo cliente
+   // nunca recebe maintenance, nem com o codigo certo.
+   if(!p(c).getBoolean("pair_phone",false)||!State.isOwnerMode(c)){
+    o.put("ok",false);o.put("error","maintenance_requires_owner_screen_code");return o;}
+  }else if(p(c).getBoolean("pair_phone",false)
    &&!DevicePairing.FUNCTION_DOT.equals(fn)
    &&!DevicePairing.FUNCTION_REMOTE.equals(fn)){
    o.put("ok",false);o.put("error","phone_pairing_requires_function");return o;}
-  if(fn!=null)scopes=DevicePairing.scopesForFunction(fn,scopes);
+  if(maintenanceClaim)scopes=DevicePairing.scopeCap(fn);
+  else if(fn!=null)scopes=DevicePairing.scopesForFunction(fn,scopes);
   if(p(c).getBoolean("pair_phone",false)
    &&DevicePairing.FUNCTION_REMOTE.equals(fn))scopes.add("remote");
   JSONArray clients=clients(c);JSONObject cl=new JSONObject();cl.put("id",id);cl.put("name",name==null||name.trim().isEmpty()?"AI client":name.trim().substring(0,Math.min(60,name.trim().length())));
@@ -178,12 +186,19 @@ final class AgentAccess{
   if(a.startsWith("remote_")||a.equals("key")||a.equals("text")||a.startsWith("laser_"))return "navigate";
   if(a.startsWith("open_")||a.equals("home"))return "open";if(a.equals("message")||a.equals("clear_message"))return "message";
   if(a.startsWith("capture_")||a.startsWith("ad_skip_"))return "capture";if(a.equals("standby")||a.equals("wake")||a.equals("power_off")||a.equals("screen_toggle"))return "power";
-  if(a.startsWith("bluetooth_")||a.startsWith("companion_")||a.startsWith("hud_"))return "remote";return "admin";}
+  // Rota de dono pelo Termux: instalar/atualizar o Launcher e
+  // diagnostico sao maintenance, nao admin generico. Shell,
+  // arquivos, captura e desinstalar seguem admin (so dono).
+  if(a.equals("update_jarvis")||a.equals("install_apk")
+   ||a.equals("companion_diagnostic"))return "maintenance";
+  if(a.startsWith("bluetooth_")||a.startsWith("companion_")||a.startsWith("hud_"))return "remote";
+  return "admin";}
  static String scopeForRoute(String method,String path){
   // Pareamento por dispositivo: enroll/register exigem escopo
   // remote (ou dono); listar/revogar dispositivo e admin (dono).
   if(path.equals("/pair/device/enroll")||path.equals("/pair/device/register"))return "remote";
   if(path.equals("/pair/devices")||path.equals("/pair/device/revoke"))return "admin";
+  if(path.equals("/upload"))return "maintenance";
   if(path.equals("/remote/version")||path.equals("/remote/apk"))return "remote";if(path.equals("/status")||path.equals("/apps"))return "status";if(path.startsWith("/capture")||path.equals("/stream.mjpg")||path.equals("/viewer"))return "capture";
   // Voz v4.75: presenca/fila/audio/done do Remote = message (o
   // escopo remote do celular implica message; IA pareada idem).
@@ -262,7 +277,7 @@ final class AgentAccess{
   String fn=DevicePairing.sanitizeFunction(function);
   if(fn==null){o.put("ok",false);o.put("error","invalid_function");return o;}
   Set<String> authScopes=owner?null:scopesFor(c,authorizerToken);
-  if(!DevicePairing.canAuthorizeFunction(owner,authScopes)){
+  if(!DevicePairing.canAuthorizeFunction(owner,authScopes,fn)){
    o.put("ok",false);o.put("error","authorizer_cannot_enroll");return o;}
   // Cliente autorizador precisa ser do mesmo dispositivo, salvo dono.
   String devId=pairedDeviceId;
@@ -315,6 +330,34 @@ final class AgentAccess{
    if(devId.equals(x.optString("device_id")))x.put("revoked",true);}
   p(c).edit().putString("clients",clients.toString()).commit();
   return true;}
+
+ // Cliente maintenance vivo: substituta provada da rota de
+ // dono para a guarda do bootstrap (OwnerRouteGuard).
+ static synchronized boolean liveMaintenanceClient(Context c){
+  try{JSONArray a=clients(c);
+   for(int i=0;i<a.length();i++){JSONObject x=a.getJSONObject(i);
+    if(x.optBoolean("revoked"))continue;
+    if(!DevicePairing.FUNCTION_MAINTENANCE.equals(x.optString("function")))continue;
+    String dev=x.optString("device_id",null);
+    if(dev!=null&&deviceRevoked(c,dev))continue;
+    return true;}}catch(Exception ignored){}
+  return false;}
+ // Trace da rota de dono: acao, resultado e latencia, sem
+ // argumentos, sem token, sem conteudo. Ultimos 50.
+ static synchronized void recordMaintenanceTrace(Context c,String action,boolean ok,String error,long latencyMs){
+  try{JSONArray a=new JSONArray(p(c).getString("maintenance_trace","[]"));
+   JSONObject x=new JSONObject();x.put("at",System.currentTimeMillis());
+   x.put("action",action==null?"":action);x.put("ok",ok);
+   if(error!=null&&!error.isEmpty())x.put("error",error);
+   x.put("latency_ms",latencyMs);a.put(x);
+   while(a.length()>50)a.remove(0);
+   p(c).edit().putString("maintenance_trace",a.toString()).commit();
+  }catch(Exception ignored){}}
+ static synchronized JSONArray maintenanceTraceTail(Context c,int max){
+  try{JSONArray a=new JSONArray(p(c).getString("maintenance_trace","[]"));
+   JSONArray out=new JSONArray();
+   for(int i=Math.max(0,a.length()-max);i<a.length();i++)out.put(a.get(i));
+   return out;}catch(Exception e){return new JSONArray();}}
 
  // --- Digest approvals for sensitive scopes (capture/power) -------
  // The owner issues an approval for one exact call (action +
