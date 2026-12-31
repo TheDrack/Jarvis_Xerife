@@ -32,11 +32,18 @@ final class InputHelperBootstrap {
     private static volatile boolean watching;
     private static volatile long lastAttemptEndTs;
     private static volatile int attempts;
+    private static volatile int consecutiveFailures;
+    private static volatile boolean lastSent;
+    private static volatile boolean lastAlive;
+    private static volatile boolean lastKeyOk;
     private static volatile String lastResult = "not_checked";
 
     private InputHelperBootstrap() {}
 
     static String lastResult() { return lastResult; }
+    static boolean lastSent() { return lastSent; }
+    static boolean lastAlive() { return lastAlive; }
+    static boolean lastKeyOk() { return lastKeyOk; }
 
     private static void record(Context ctx, String result) {
         lastResult = result;
@@ -74,15 +81,26 @@ final class InputHelperBootstrap {
                                     || pingHelper(ctx)
                                     || pingHelper(ctx);
                             if (alive) {
+                                consecutiveFailures = 0;
+                                lastAlive = true;
                                 if (!"helper_alive".equals(lastResult)
                                         && !lastResult.startsWith(
                                                 "bootstrapped")) {
                                     record(ctx, "helper_alive");
                                 }
                             } else if (System.currentTimeMillis()
-                                    - lastAttemptEndTs > 10000L) {
+                                    - lastAttemptEndTs
+                                    > HelperHealth.backoffMs(
+                                            consecutiveFailures)) {
+                                // Backoff: gate fixo martelou
+                                // 2.884 tentativas (31/12/2026).
                                 attempts++;
                                 bootstrap(ctx);
+                                if (lastAlive && lastKeyOk) {
+                                    consecutiveFailures = 0;
+                                } else {
+                                    consecutiveFailures++;
+                                }
                                 lastAttemptEndTs =
                                         System.currentTimeMillis();
                             }
@@ -213,6 +231,7 @@ final class InputHelperBootstrap {
             // persist prop zeroed). listen_addrs must be cleared:
             // the loopback form left adbd with no listener at all.
             boolean sent = adbShell(ctx, cmd);
+            lastSent = sent;
             if (!sent) {
                 sh(ctx, "setprop persist.adb.tcp.port 0; "
                         + "setprop service.adb.listen_addrs \"\"; "
@@ -232,6 +251,9 @@ final class InputHelperBootstrap {
             // Ping proves the process; KEY 0 proves injection.
             // Buttons are only "back" when both pass.
             boolean keyOk = alive && helperKeyTest(ctx);
+            lastSent = sent;
+            lastAlive = alive;
+            lastKeyOk = keyOk;
             if (sent && alive && !keyOk) {
                 record(ctx, "bootstrap_ping_ok_key_failed");
             } else if (sent && alive

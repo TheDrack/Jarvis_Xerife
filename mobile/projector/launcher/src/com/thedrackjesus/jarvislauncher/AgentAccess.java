@@ -190,6 +190,7 @@ final class AgentAccess{
   // diagnostico sao maintenance, nao admin generico. Shell,
   // arquivos, captura e desinstalar seguem admin (so dono).
   if(a.equals("update_jarvis")||a.equals("install_apk")
+   ||a.equals("helper_selftest")
    ||a.equals("companion_diagnostic")
    ||a.equals("launcher_update_check")
    ||a.equals("launcher_update_install")
