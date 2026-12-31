@@ -11,14 +11,18 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -165,54 +169,77 @@ fun JarvisHudScreen(
         if (view != null && view.canGoBack()) view.goBack() else onClose()
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+    Column(modifier = Modifier.fillMaxSize().background(JarvisColors.Void)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(JarvisColors.Bg)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
-            OutlinedTextField(
-                draft,
-                { draft = it },
-                label = { Text("Mundo · núcleo") },
-                singleLine = true,
-                modifier = Modifier.weight(1f)
-            )
-            Button(
-                onClick = {
-                    val normalized = HudTarget.normalize(draft)
-                    if (normalized == null) {
-                        error = "Endereço inválido. Use http://IP:8777."
-                    } else {
-                        error = null
-                        target = normalized
-                        onUrlChange(normalized)
-                    }
-                },
-                modifier = Modifier.padding(start = 8.dp)
-            ) { Text("Abrir") }
-            Button(
-                onClick = {
-                    error = "Procurando o núcleo nesta rede…"
-                    discoverHudCore(
-                        context,
-                        onFound = { found ->
-                            draft = found
-                            target = HudTarget.normalize(found)
-                            onUrlChange(found)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    draft,
+                    { draft = it },
+                    label = { Text("Mundo · núcleo") },
+                    placeholder = { Text("http://IP:8777") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(2.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = JarvisColors.Mint,
+                        unfocusedBorderColor = JarvisColors.Line,
+                        focusedContainerColor = JarvisColors.Panel,
+                        unfocusedContainerColor = JarvisColors.Panel,
+                        cursorColor = JarvisColors.Mint
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        val normalized = HudTarget.normalize(draft)
+                        if (normalized == null) {
+                            error = "Endereço inválido. Use http://IP:8777."
+                        } else {
                             error = null
-                        },
-                        onNotFound = {
-                            error = "Núcleo não descoberto nesta rede. " +
-                                "Informe o endereço manualmente ou abra o Jarvis Desktop."
+                            target = normalized
+                            onUrlChange(normalized)
                         }
-                    )
-                },
-                modifier = Modifier.padding(start = 8.dp)
-            ) { Text("Descobrir") }
-            Button(onClick = onClose, modifier = Modifier.padding(start = 8.dp)) { Text("Voltar") }
+                    },
+                    modifier = Modifier.padding(start = 8.dp)
+                ) { Text("Abrir") }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = {
+                        error = "Procurando o núcleo nesta rede…"
+                        discoverHudCore(
+                            context,
+                            onFound = { found ->
+                                draft = found
+                                target = HudTarget.normalize(found)
+                                onUrlChange(found)
+                                error = null
+                            },
+                            onNotFound = {
+                                error = "Núcleo não descoberto nesta rede. " +
+                                    "Informe o endereço manualmente ou abra o Jarvis Desktop."
+                            }
+                        )
+                    }
+                ) { Text("Descobrir na rede") }
+                Spacer(Modifier.weight(1f))
+                Button(onClick = onClose) { Text("Voltar") }
+            }
         }
         error?.let {
-            Text(it, modifier = Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall)
+            Text(
+                it,
+                color = JarvisColors.Amber,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                style = MaterialTheme.typography.bodySmall
+            )
         }
         val url = target
         if (url == null) {

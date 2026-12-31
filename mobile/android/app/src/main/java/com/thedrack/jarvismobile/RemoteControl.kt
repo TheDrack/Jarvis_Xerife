@@ -412,14 +412,14 @@ object JarvisSettingsBar {
     fun entries(): List<JarvisSettingsEntry> = listOf(
         JarvisSettingsEntry("inicio", "Início", "◈", JarvisPages.HOME),
         JarvisSettingsEntry(
-            "cfg-controle", "Controle", "⚙", JarvisPages.CFG_CONTROLE
+            "cfg-controle", "Controle", "▣", JarvisPages.CFG_CONTROLE
         ),
         JarvisSettingsEntry(
-            "cfg-conexao", "Conexão", "⚙", JarvisPages.CFG_CONEXAO
+            "cfg-conexao", "Conexão", "⌁", JarvisPages.CFG_CONEXAO
         ),
-        JarvisSettingsEntry("cfg-voz", "Voz", "⚙", JarvisPages.CFG_VOZ),
+        JarvisSettingsEntry("cfg-voz", "Voz", "◉", JarvisPages.CFG_VOZ),
         JarvisSettingsEntry(
-            "cfg-sessao", "Sessão", "⚙", JarvisPages.CFG_SESSAO
+            "cfg-sessao", "Sessão", "◌", JarvisPages.CFG_SESSAO
         )
     )
 }
