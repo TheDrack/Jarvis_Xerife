@@ -58,6 +58,10 @@ import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.ApiException
 import org.json.JSONObject
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.core.content.FileProvider
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -796,6 +800,85 @@ private fun JarvisMobileScreen(
             }
         }.start()
     }
+    // Coletor de QR por foto (31/12/2026): QR projetado inclinado
+    // nao leu ao vivo. Foto tirada ou da galeria passa por
+    // correcao automatica de angulo/contraste no aparelho, sem
+    // upload; temporario apagado apos a leitura. O texto lido
+    // segue o mesmo onScannedQr seguro do scanner ao vivo.
+    fun decodeQrPhoto(uri: Uri, tempFile: File?) {
+        dotPairStatus = "Corrigindo ângulo e contraste da foto…"
+        Thread {
+            val result = try {
+                val bitmap = context.contentResolver.openInputStream(uri)
+                    ?.use { BitmapFactory.decodeStream(it) }
+                if (bitmap == null) {
+                    QrPhotoDecoder.Result.Failed(
+                        "Não consegui abrir essa foto. Tire outra " +
+                            "foto do código grande na tela do projetor."
+                    )
+                } else {
+                    val pixels = IntArray(bitmap.width * bitmap.height)
+                    bitmap.getPixels(
+                        pixels, 0, bitmap.width, 0, 0,
+                        bitmap.width, bitmap.height
+                    )
+                    QrPhotoDecoder.decode(pixels, bitmap.width, bitmap.height)
+                }
+            } catch (_: Throwable) {
+                QrPhotoDecoder.Result.Failed(
+                    "Não consegui abrir essa foto. Tire outra " +
+                        "foto do código grande na tela do projetor."
+                )
+            } finally {
+                tempFile?.delete()
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                when (result) {
+                    is QrPhotoDecoder.Result.Found -> onScannedQr(result.text)
+                    is QrPhotoDecoder.Result.Failed ->
+                        dotPairStatus = result.reason
+                }
+            }
+        }.start()
+    }
+    val qrPhotoGallery = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri == null) {
+            dotPairStatus = "Nenhuma foto escolhida; nada foi lido."
+        } else {
+            decodeQrPhoto(uri, null)
+        }
+    }
+    var qrPhotoTemp by remember { mutableStateOf<File?>(null) }
+    val qrPhotoCamera = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { saved ->
+        val temp = qrPhotoTemp
+        qrPhotoTemp = null
+        if (saved && temp != null) {
+            decodeQrPhoto(Uri.fromFile(temp), temp)
+        } else {
+            temp?.delete()
+            dotPairStatus = "Foto não tirada; nada foi lido. " +
+                "O código digitado continua funcionando."
+        }
+    }
+    fun takeQrPhoto() {
+        try {
+            val dir = File(context.cacheDir, "qr-photo")
+            dir.mkdirs()
+            val temp = File(dir, "qr-${System.currentTimeMillis()}.jpg")
+            qrPhotoTemp = temp
+            val uri = FileProvider.getUriForFile(
+                context, "com.thedrack.jarvismobile.qrphoto", temp
+            )
+            qrPhotoCamera.launch(uri)
+        } catch (_: Throwable) {
+            dotPairStatus = "A câmera não abriu para a foto. " +
+                "Use a foto da galeria ou o código digitado."
+        }
+    }
     fun requestRecoveryPairing() {
         dotPairStatus = "Procurando o projetor na rede…"
         Thread {
@@ -1401,6 +1484,21 @@ private fun JarvisMobileScreen(
                             onCancel = { showQrScanner = false }
                         )
                     }
+                    Row(modifier = Modifier.padding(top = 8.dp)) {
+                        Button(onClick = { takeQrPhoto() }) {
+                            Text("🖼️ QR por foto")
+                        }
+                        Button(
+                            onClick = { qrPhotoGallery.launch("image/*") },
+                            modifier = Modifier.padding(start = 8.dp)
+                        ) { Text("Foto da galeria") }
+                    }
+                    Text(
+                        "QR inclinado na parede? Tire uma foto dele: " +
+                            "o app corrige ângulo e contraste sozinho, " +
+                            "aqui no celular, sem enviar a foto.",
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
                     Button(
                         onClick = { requestRecoveryPairing() },
                         modifier = Modifier.padding(top = 8.dp)
