@@ -49,7 +49,7 @@ cd remote   && ./build.sh   # roda os testes JVM e gera jarvis-laser-hid.apk
 
 ## Regras que o código já segue (não regredir)
 
-- Sem acessibilidade: navegação por comandos internos/injeção direta.
+- Comandos internos/injeção direta são o canal principal. Acessibilidade não é proibição (correção do Comandante, 30/12/2026): o Launcher declara serviço próprio como canal adicional com gates do dono (app proibido/sensível nunca lido nem tocado, kill-switch, confirmação sensível por digest, trace sem conteúdo, Stop real), habilitado pelo helper shell com componente fixo e read-back — ver `docs/MUSEDIVE_PARITY.md`. Prova física pendente com o projetor ligado; se a build recusar, comandos internos seguem principais.
 - Botão do Remote é datagrama UDP duplicado com dedupe `sid+seq` no
   Launcher (exactly-once); moves são latest-wins; clique usa a
   posição exibida do ponteiro, não estimativa do celular.
