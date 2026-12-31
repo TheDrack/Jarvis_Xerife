@@ -1046,6 +1046,25 @@ class DotProjectorClient(private val ctx: Context) {
      * antes, só com o controle pareado, dizia "DOT não pareado"
      * mesmo com o canal vivo (30/12/2026).
      */
+    /**
+     * Pack de comandos direto do projetor na LAN (sem Render):
+     * GET /command-pack com a credencial pareada que existir
+     * (controle preferida, DOT de reserva), redescoberta por
+     * device_id se o IP mudou. Null = fora da rede/sem pareamento.
+     */
+    fun fetchCommandPackBody(): String? {
+        val owner = if (remoteStore.pairing() != null) remoteStore else store
+        val pairing = owner.pairing() ?: return null
+        val first = httpGet(pairing.ip, pairing.port, "/command-pack", pairing.token)
+        if (first != null && first.first in 200..299) return first.second
+        if (first != null) return null
+        val found = DotProjectorContract.choose(discover(), pairing.deviceId)
+            ?: return null
+        owner.updateAddress(found.ip, found.port)
+        val retry = httpGet(found.ip, found.port, "/command-pack", pairing.token)
+        return if (retry != null && retry.first in 200..299) retry.second else null
+    }
+
     fun testChannel(): String {
         val dotPairing = store.pairing()
         val owner = if (dotPairing != null) store else remoteStore

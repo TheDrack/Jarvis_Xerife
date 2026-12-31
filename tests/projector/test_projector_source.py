@@ -551,3 +551,25 @@ def test_helper_honest_route_trace_and_backoff():
     # Backoff com teto, sent/alive/key registrados
     assert "backoffMs" in bootstrap and "consecutiveFailures" in bootstrap
     assert "BACKOFF_CAP_MS" in health
+
+
+def test_command_pack_sem_render_via_projetor_lan():
+    """31/12/2026: pack nao precisa do Render. Projetor serve na LAN
+    para cliente pareado; escrita so maintenance/admin; Mobile nao
+    aponta para onrender nem carrega chave."""
+    server = _read(LAUNCHER_PKG / "LanServer.java")
+    access = _read(LAUNCHER_PKG / "AgentAccess.java")
+    store = _read(LAUNCHER_PKG / "CommandPackStore.java")
+    mobile = _read(REPO / "mobile/android/app/src/main/java/"
+                   "com/thedrack/jarvismobile/CommandPack.kt")
+    client = _read(REPO / "mobile/android/app/src/main/java/"
+                   "com/thedrack/jarvismobile/DotProjector.kt")
+    assert '"/command-pack".equals(path)' in server
+    assert "CommandPackStore.active(appContext)" in server
+    assert '"command_pack_update".equals(action)' in server
+    assert 'a.equals("command_pack_update")' in access
+    assert 'path.equals("/command-pack"))return "status"' in access
+    assert "pack_not_newer" in store and "pack_invalid_schema_or_hash" in store
+    assert "onrender" not in mobile
+    assert "fetchCommandPackBody" in client
+    assert '"/command-pack"' in client
