@@ -15,6 +15,7 @@ import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.provider.Settings;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -3714,9 +3715,12 @@ public class MainActivity extends Activity implements SensorEventListener {
         LinearLayout dpad = new LinearLayout(this);
         dpad.setOrientation(LinearLayout.VERTICAL);
         LinearLayout d1 = new LinearLayout(this);
-        d1.addView(spacer(), weight());
+        // Cantos do D-pad (pedido do Comandante, 29/12/2026):
+        // superior esquerdo Power (com confirmacao), superior
+        // direito inativar/ativar tela (blank reversivel).
+        d1.addView(cornerPowerBtn(), weight());
         d1.addView(remoteBtn("\u25B2", "up", HidMouseBridge.KEY_UP, false), weight());
-        d1.addView(spacer(), weight());
+        d1.addView(cornerScreenBtn(), weight());
         dpad.addView(d1);
         LinearLayout d2 = new LinearLayout(this);
         d2.addView(remoteBtn("\u25C0", "left", HidMouseBridge.KEY_LEFT, false), weight());
@@ -3727,9 +3731,17 @@ public class MainActivity extends Activity implements SensorEventListener {
         d2.addView(remoteBtn("\u25B6", "right", HidMouseBridge.KEY_RIGHT, false), weight());
         dpad.addView(d2);
         LinearLayout d3 = new LinearLayout(this);
-        d3.addView(spacer(), weight());
+        // Inferior esquerdo video anterior, inferior direito
+        // video seguinte (forward): midia HID, fallback Wi-Fi.
+        Button prevBtn = remoteBtn("\u23EE", "prev",
+                HidMouseBridge.CONSUMER_MEDIA_PREV, true);
+        prevBtn.setContentDescription("V\u00eddeo anterior");
+        d3.addView(prevBtn, weight());
         d3.addView(remoteBtn("\u25BC", "down", HidMouseBridge.KEY_DOWN, false), weight());
-        d3.addView(spacer(), weight());
+        Button nextBtn = remoteBtn("\u23ED", "next",
+                HidMouseBridge.CONSUMER_MEDIA_NEXT, true);
+        nextBtn.setContentDescription("V\u00eddeo seguinte");
+        d3.addView(nextBtn, weight());
         dpad.addView(d3);
         top.addView(dpad, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 3f));
@@ -4173,6 +4185,110 @@ public class MainActivity extends Activity implements SensorEventListener {
         b.setTextSize(19);
         b.setSingleLine(true);
         b.setMinHeight(dp(50));
+        return b;
+    }
+
+    /**
+     * Botao de canto com simbolo universal desenhado em canvas
+     * (Power ou lua de sleep), sem fonte nem emoji: o glifo
+     * anterior nao renderizava no Redmi 12. Sem texto; o icone
+     * e desenhado centrado sobre o fundo normal do botao.
+     */
+    private Button cornerIconButton(final int iconKind,
+                                    View.OnClickListener listener) {
+        final CornerIconDrawable icon =
+                new CornerIconDrawable(iconKind, dp(30));
+        Button b = new Button(this) {
+            @Override protected void onDraw(Canvas canvas) {
+                super.onDraw(canvas);
+                int size = dp(30);
+                int left = (getWidth() - size) / 2;
+                int top = (getHeight() - size) / 2;
+                icon.setColor(isPressed()
+                        ? Color.rgb(140, 220, 255) : Color.WHITE);
+                icon.setBounds(left, top, left + size, top + size);
+                icon.draw(canvas);
+            }
+        };
+        b.setText("");
+        b.setAllCaps(false);
+        b.setBackground(buttonBg(Color.rgb(18, 38, 68),
+                Color.rgb(0, 110, 160)));
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(0, 0, 0, 0);
+        b.setMinWidth(0);
+        b.setMinHeight(dp(50));
+        if (listener != null) b.setOnClickListener(listener);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    /**
+     * Canto superior esquerdo do D-pad: Power de verdade.
+     * Toque acidental perto das setas nao pode derrubar o
+     * aparelho em suspensao profunda: confirmacao explicita
+     * com o aviso de que religar pode pedir o botao fisico.
+     * Confirmado, vai a acao LAN power_off (escopo power,
+     * confirm=true), a mesma da voz "desliga no power".
+     */
+    private Button cornerPowerBtn() {
+        Button b = cornerIconButton(CornerIconDrawable.POWER,
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Desligar no Power?")
+                        .setMessage("O projetor desliga de verdade. "
+                                + "Para religar, pode precisar do "
+                                + "bot\u00e3o f\u00edsico dele.")
+                        .setNegativeButton("Cancelar", null)
+                        .setPositiveButton("Desligar",
+                                new android.content.DialogInterface
+                                        .OnClickListener() {
+                            @Override public void onClick(
+                                    android.content.DialogInterface d,
+                                    int which) {
+                                HidMouseBridge.noteUsage(
+                                        "key_power_off");
+                                JSONObject o = WifiChannel.action(
+                                        "power_off");
+                                try { o.put("confirm", true); }
+                                catch (Exception ignored) {}
+                                wifiCmd(o);
+                                toast("Desligando no Power\u2026");
+                            }
+                        })
+                        .show();
+            }
+        });
+        b.setContentDescription("Power: desligar o projetor "
+                + "(pede confirma\u00e7\u00e3o)");
+        return b;
+    }
+
+    /**
+     * Canto superior direito do D-pad: sleep (lua crescente),
+     * inativar/ativar tela. E o blank reversivel (overlay preto
+     * + brilho 0), nunca
+     * Power: a acao screen_toggle alterna no Launcher pelo
+     * estado real, entao nao dessincroniza com a voz.
+     */
+    private Button cornerScreenBtn() {
+        Button b = cornerIconButton(CornerIconDrawable.SLEEP,
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                HidMouseBridge.noteUsage("key_screen_toggle");
+                JSONObject o = WifiChannel.action("screen_toggle");
+                try { o.put("confirm", true); }
+                catch (Exception ignored) {}
+                wifiCmd(o);
+            }
+        });
+        b.setContentDescription("Sleep: inativar ou ativar "
+                + "a tela do projetor");
         return b;
     }
 
