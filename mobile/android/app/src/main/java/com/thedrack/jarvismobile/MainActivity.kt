@@ -1665,14 +1665,14 @@ private fun JarvisMobileScreen(
                 Spacer(modifier = Modifier.padding(bottom = 16.dp))
             }
         } else if (page == JarvisPages.CONTROLE) {
-            // Página específica do controle remoto: mesmo padrão,
-            // posição e tamanho de botões do Jarvis Remote atual.
-            Column(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                RemotePage(
-                    projectorStatus = dotPairStatus,
-                    onOpenConfig = { page = JarvisPages.CFG_CONTROLE },
-                    onOpenVoice = { page = JarvisPages.CFG_VOZ }
+            // Página específica do controle: código do Remote colado
+            // dentro do Mobile (31/12/2026), mesmo desenho/posição/
+            // tamanho aprovados, sem reescrever o que já funciona.
+            LaunchedEffect(Unit) {
+                context.startActivity(
+                    Intent(context, com.thedrack.jarvismobile.remote.RemotePageActivity::class.java)
                 )
+                page = JarvisPages.HOME
             }
         } else if (page == JarvisPages.MUNDO) {
             Column(modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp)) {

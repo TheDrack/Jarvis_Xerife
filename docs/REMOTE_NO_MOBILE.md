@@ -325,3 +325,19 @@ Bluetooth desligado comparando a velocidade com o Remote
 antigo (sem toque de Bluetooth), touchpad, laser, cantos, voz ("aperte o play", "abre
 no meu perfil") e conferir o trace/latência na tela de
 configuração. Um roteiro só; o resto é leitura dos registros.
+
+## Página colada do Remote (31/12/2026)
+
+Correção do Comandante após testar o Remote antigo funcionando:
+pegar todo o código do Remote e colar no Mobile dentro de uma
+página específica, para não perder nada. Implementado assim:
+as 29 classes de `mobile/projector/remote/` foram coladas em
+`mobile/android/.../jarvismobile/remote/` (MainActivity vira
+RemotePageActivity), mesmo desenho/posição/tamanho aprovados,
+adaptando só pacote, manifesto, permissões e entrada. Nada
+reescrito do zero onde o Remote já funciona. A única adaptação
+de comportamento: atualizar dentro da página atualiza o Jarvis
+Mobile inteiro (release mobile-build-*), não o Remote separado.
+Os 20 testes do Remote antigo rodam contra as classes coladas
+em `RemotePortedParityTest`. Critérios de aposentadoria seguem
+0/9 até prova física dele; Remote separado continua reserva.
