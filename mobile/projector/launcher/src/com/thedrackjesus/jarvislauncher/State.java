@@ -719,6 +719,51 @@ final class State {
         prefs(ctx).edit().putString("a11y_trace", next).commit();
     }
 
+    // Historico de tentativas de botao (31/12/2026): o D-pad nao
+    // funcionava e nao havia rastro. Cada aperto registra comando,
+    // canal, resultado, erro exato e latencia. Sem token, sem texto
+    // digitado, sem coordenada.
+    static synchronized void buttonTrace(Context ctx, String command,
+                                         String channel, String result,
+                                         String error, long durationMs) {
+        String line = System.currentTimeMillis()
+                + " button=" + safeTrace(command)
+                + " channel=" + safeTrace(channel)
+                + " result=" + safeTrace(result)
+                + " error=" + safeTrace(error)
+                + " ms=" + durationMs;
+        String old = prefs(ctx).getString("button_trace", "");
+        String next = old.isEmpty() ? line : old + "\n" + line;
+        String[] lines = next.split("\n");
+        if (lines.length > 200) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = lines.length - 200; i < lines.length; i++) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(lines[i]);
+            }
+            next = sb.toString();
+        }
+        prefs(ctx).edit().putString("button_trace", next).commit();
+    }
+
+    private static String safeTrace(String s) {
+        if (s == null || s.isEmpty()) return "-";
+        return s.replaceAll("[\\s\\p{Cntrl}]", "_");
+    }
+
+    static String buttonTraceTail(Context ctx, int maxLines) {
+        String all = prefs(ctx).getString("button_trace", "");
+        if (all.isEmpty()) return "";
+        String[] lines = all.split("\n");
+        int from = Math.max(0, lines.length - Math.max(1, Math.min(maxLines, 200)));
+        StringBuilder sb = new StringBuilder();
+        for (int i = from; i < lines.length; i++) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(lines[i]);
+        }
+        return sb.toString();
+    }
+
     static String a11yTraceTail(Context ctx, int maxLines) {
         String all = prefs(ctx).getString("a11y_trace", "");
         if (all.isEmpty()) return "";

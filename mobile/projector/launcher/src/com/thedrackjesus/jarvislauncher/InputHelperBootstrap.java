@@ -137,7 +137,21 @@ final class InputHelperBootstrap {
         File dir = ctx.getExternalFilesDir(null);
         if (dir == null) dir = ctx.getFilesDir();
         File jar = new File(dir, "jarvis-input-helper.jar");
-        InputStream in = ctx.getAssets().open("jarvis-input-helper.jar");
+        InputStream in;
+        try {
+            in = ctx.getAssets().open("jarvis-input-helper.jar");
+        } catch (Exception assetMissing) {
+            // APK sem o jar embutido (4.82, 31/12/2026): o bootstrap
+            // morria aqui e o D-pad ficava morto sem rastro. Reusa o
+            // jar ja presente no aparelho; sem nenhum, o erro nomeia
+            // a causa em vez de bootstrap_error generico.
+            File tmp = new File(
+                    "/data/local/tmp/jarvis-input-helper.jar");
+            if (tmp.exists() && tmp.length() > 0) return tmp;
+            if (jar.exists() && jar.length() > 0) return jar;
+            record(ctx, "bootstrap_error_helper_jar_missing");
+            throw assetMissing;
+        }
         FileOutputStream out = new FileOutputStream(jar);
         byte[] buf = new byte[8192];
         int n;
@@ -172,8 +186,10 @@ final class InputHelperBootstrap {
             // and the helper never started (buttons dead, jar
             // copied in a retry loop). Kill only pidof candidates,
             // never scan all of /proc, never match our own shell.
-            String inner = "cp " + jar.getAbsolutePath()
-                    + " /data/local/tmp/jarvis-input-helper.jar; "
+            String inner = (jar.getAbsolutePath().startsWith(
+                    "/data/local/tmp/") ? "true; "
+                    : "cp " + jar.getAbsolutePath()
+                    + " /data/local/tmp/jarvis-input-helper.jar; ")
                     + "cp " + staged.getAbsolutePath()
                     + " /data/local/tmp/jarvis-input-helper.secret; "
                     + "chmod 600 "

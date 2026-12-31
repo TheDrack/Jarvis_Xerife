@@ -1085,14 +1085,40 @@ public class MainActivity extends Activity implements SensorEventListener {
         if (wifiTokenView != null) return wifiTokenView.getText().toString().trim();
         return getSharedPreferences("wifi", MODE_PRIVATE).getString("token", "");
     }
+    private volatile boolean udpResultListenerArmed;
+
     private void wifiCmd(final JSONObject payload) {
+        if (!udpResultListenerArmed) {
+            udpResultListenerArmed = true;
+            UdpChannel.setResultListener(
+                    new UdpChannel.ResultListener() {
+                @Override public void onResult(long seq, boolean ok,
+                        String error, long ms) {
+                    wifiRouteOk = ok;
+                    HidMouseBridge.noteUsageEvent("button_attempt",
+                            "seq=" + seq + " ok=" + ok
+                            + " error=" + (error == null
+                                    || error.isEmpty() ? "-" : error)
+                            + " ms=" + ms);
+                    if (!ok) {
+                        handler.post(new Runnable() {
+                            @Override public void run() {
+                                updateHidStatus();
+                            }
+                        });
+                    }
+                }
+            });
+        }
         final String ip = wifiIpAddr(), token = wifiTokenValue();
         String act = payload == null ? "" : payload.optString("action", "");
         if (act.startsWith("remote_") || act.startsWith("laser_")) {
             boolean move = act.endsWith("_move");
             UdpChannel.send(ip, token, payload, !move);
-            wifiRouteOk = true;
-            HidMouseBridge.noteFallback(act, true, 0, 0);
+            // Sem sucesso falso: o resultado vem do ACK pos-execucao
+            // do projetor (listener abaixo) ou do timeout. Botao que
+            // falha deixa rastro com o erro exato do projetor.
+            if (move) wifiRouteOk = true;
             return;
         }
         final String action = payload == null ? "?"

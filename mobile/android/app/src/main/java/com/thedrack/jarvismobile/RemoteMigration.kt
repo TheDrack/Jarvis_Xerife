@@ -683,13 +683,34 @@ object FastChannel {
         return root.toString()
     }
 
-    /** "OK <seq>" do Launcher -> seq; qualquer outra coisa, null. */
-    fun parseAck(message: String?): Long? {
+    /** Resultado pos-execucao do Launcher 4.88+: OK/ERR <seq>. */
+    data class AckResult(val seq: Long, val ok: Boolean, val error: String)
+
+    /**
+     * "OK <seq>" = executou; "ERR <seq> <erro>" = nao executou,
+     * com o erro exato (helper morto, freio global...). Antes do
+     * 4.88 o OK era so chegada e o erro de injecao sumia: sucesso
+     * falso. Qualquer outra coisa, null.
+     */
+    fun parseResult(message: String?): AckResult? {
         if (message == null) return null
-        val trimmed = message.trim()
-        if (!trimmed.startsWith("OK ")) return null
-        return trimmed.substring(3).trim().toLongOrNull()
+        val parts = message.trim().split(" ", limit = 3)
+        if (parts.size < 2) return null
+        val seq = parts[1].toLongOrNull() ?: return null
+        return when (parts[0]) {
+            "OK" -> AckResult(seq, true, "")
+            "ERR" -> AckResult(
+                seq, false,
+                parts.getOrNull(2)?.trim().orEmpty()
+                    .ifBlank { "execution_failed" }
+            )
+            else -> null
+        }
     }
+
+    /** Compat: seq de um OK pos-execucao. */
+    fun parseAck(message: String?): Long? =
+        parseResult(message)?.takeIf { it.ok }?.seq
 }
 
 /**
@@ -823,8 +844,8 @@ object ControlTrace {
     }
 
     fun isSuccess(result: String): Boolean =
-        result == "ack_udp" || result == "executado_http" ||
-            result == "executado"
+        result == "ack_udp" || result == "executado_udp" ||
+            result == "executado_http" || result == "executado"
 
     /**
      * Registro de supervisão no mesmo formato do DOT (endpoint e
@@ -836,6 +857,8 @@ object ControlTrace {
         val success = isSuccess(entry.result)
         val answered = when (entry.result) {
             "ack_udp" -> "recebido pelo projetor (ack do canal rapido)"
+            "executado_udp" ->
+                "executado no projetor (ack pos-execucao)"
             "executado_http", "executado" ->
                 "confirmado pelo projetor (pos-condicao)"
             "sem_ack" -> "sem confirmacao de recebimento do projetor"
@@ -868,6 +891,9 @@ object ControlTrace {
             "ack_udp" -> record.put(
                 "postcondition",
                 "ack udp autenticado (recebimento, nao injecao)"
+            )
+            "executado_udp" -> record.put(
+                "postcondition", "ack udp pos-execucao ok=true"
             )
         }
         return record

@@ -239,7 +239,7 @@ reserva.
 | Descoberta device_id / atualização um toque | ✅ | ✅ |
 | Notificação DOT Falar/Pausar/Retomar/Parar, modo dono×cliente, primeiro uso sem controle | — | ✅ só Mobile |
 | Trace comando+resultado+duração | parcial (histórico de voz sem pós-condição) | ✅ 31/12: cada botão/canto/touchpad/laser/teclado/atalho/voz grava trace sem conteúdo, latência medida, sync redigido pro ledger com o consentimento do registro DOT |
-| Bluetooth HID (HidService) | ✅ | ❌ acelerador restante, ver abaixo |
+| Bluetooth HID (HidService) | ✅ | fora de escopo: só quando o Comandante pedir (31/12/2026) |
 
 ### Velocidade (observação do Comandante, 31/12/2026)
 
@@ -256,8 +256,8 @@ Migrado o caminho rápido: mesmo canal UDP do Remote (porta
 18766, allowlist remote_/laser_ do Launcher, escopo `remote`),
 IP cacheado com redescoberta só na falha de ACK (sem ACK no
 mesmo endereço nunca duplica a tecla), lanes separadas,
-keep-alive no HTTP restante. ACK é recebimento autenticado
-medido em ms no chip — nunca declarado como injeção executada.
+keep-alive no HTTP restante. ACK do Launcher 4.88 é pós-execução (OK/ERR com erro), medido
+em ms no chip — sucesso só com OK.
 Sem credencial do controle (só DOT), HTTP com pós-condição
 continua, declarado.
 
@@ -282,15 +282,32 @@ nunca é provado, só declarado** — por isso o trace acima é
 parte dos critérios: critério só vira PROVADO com trace/
 latência correspondentes no aparelho/ledger, além do olho dele.
 
-### HID Bluetooth: acelerador restante, não bloqueia os 9
+### Bluetooth: só quando o Comandante pedir
 
-Não portado nesta fatia. Botão discreto é Wi-Fi primeiro por
-desenho (critério 2) e o ponteiro/laser já anda por Wi-Fi UDP
-latest-wins (critérios 4/5); HID seria só acelerador de
-ponteiro quando conectado, com o defeito conhecido de 30/12
-(HID preso sem fallback). Nenhum dos 9 critérios exige HID.
-Se a prova física mostrar ponteiro Wi-Fi insuficiente, HID
-volta como fatia nomeada — nascendo no Mobile, não no Remote.
+Correção dele em 31/12/2026: "Quando eu quiser usar o bluetooth
+eu aviso, o q vc precisa é exclusivamente arrumar o mobile".
+Bluetooth/HID sai do escopo e das pendências: nada de re-parear
+Bluetooth nem fallback Bluetooth como solução, nenhum toque de
+Bluetooth é pedido a ele. Foco exclusivo: controle interno do
+Mobile funcionando de verdade no projetor, tudo por Wi-Fi
+direto — pareamento, D-pad/OK/voltar/Home/volume executando
+com pós-condição, histórico de tentativas com falhas, latência
+igual ou melhor que o Remote antigo, voz pré-pronta.
+
+### Dependência exata: Launcher 4.88
+
+Causa raiz do D-pad morto provada: Launcher 4.82 sem helper de
+injeção embutido, bootstrap morria calado, ACK UDP era só de
+chegada e o erro de injeção era descartado (sucesso falso). A
+correção (Launcher 4.88: histórico de tentativas de botão no
+projetor, ACK UDP pós-execução OK/ERR com erro exato, falha
+nomeia helper/bootstrap e religa o helper) **não estava na
+main** — só buildada/branch local. Ela entra nesta mesma fatia
+(cherry-pick do commit da correção), e o Mobile já fala o
+protocolo novo: OK = executado, ERR = não executou com o erro
+nomeado no chip e no trace. Sem o Launcher 4.88 instalado no
+projetor, o D-pad pode continuar não executando — e agora isso
+aparece como ERR/sem ACK declarado, nunca como sucesso.
 
 ### Estado dos 9 critérios
 
@@ -301,10 +318,10 @@ pendente. Implementado/testado/buildado ≠ provado.
 
 ### Passo único do Comandante (prova física)
 
-Com projetor ligado no botão físico e Mobile atualizado pela
-atualização interna: abrir Configurações do controle, ler o QR
+Com projetor ligado no botão físico, Launcher 4.88 e Mobile
+atualizados pela atualização interna: abrir Configurações do controle, ler o QR
 (ou "Sem controle?"), apertar D-pad/OK/voltar/Home/volume com
 Bluetooth desligado comparando a velocidade com o Remote
-antigo, touchpad, laser, cantos, voz ("aperte o play", "abre
+antigo (sem toque de Bluetooth), touchpad, laser, cantos, voz ("aperte o play", "abre
 no meu perfil") e conferir o trace/latência na tela de
 configuração. Um roteiro só; o resto é leitura dos registros.

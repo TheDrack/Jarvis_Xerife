@@ -37,7 +37,7 @@ object MobileUdpChannel {
 
     /** seq -> (instante do envio, callback de ACK com ms). */
     private val pendingAcks =
-        ConcurrentHashMap<Long, Pair<Long, (Long) -> Unit>>()
+        ConcurrentHashMap<Long, Pair<Long, (Long, Boolean, String) -> Unit>>()
 
     @Volatile
     var lastAckMs: Long = 0L
@@ -63,11 +63,14 @@ object MobileUdpChannel {
                     val message = String(
                         packet.data, 0, packet.length, Charsets.UTF_8
                     )
-                    val ackSeq = FastChannel.parseAck(message)
-                    if (ackSeq != null) {
+                    val result = FastChannel.parseResult(message)
+                    if (result != null) {
                         lastAckMs = System.currentTimeMillis()
-                        pendingAcks.remove(ackSeq)?.let { (sentAt, cb) ->
-                            cb(System.currentTimeMillis() - sentAt)
+                        pendingAcks.remove(result.seq)?.let { (sentAt, cb) ->
+                            cb(
+                                System.currentTimeMillis() - sentAt,
+                                result.ok, result.error
+                            )
                         }
                     }
                 } catch (_: Exception) {
@@ -91,7 +94,7 @@ object MobileUdpChannel {
         ip: String,
         token: String,
         payloadJson: String,
-        onAck: ((Long) -> Unit)? = null
+        onAck: ((Long, Boolean, String) -> Unit)? = null
     ): Long {
         val mySeq = seq.incrementAndGet()
         val action = runCatching { JSONObject(payloadJson) }
