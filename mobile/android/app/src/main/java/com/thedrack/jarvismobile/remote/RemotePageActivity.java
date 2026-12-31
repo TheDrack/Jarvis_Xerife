@@ -2535,6 +2535,9 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
                                  final int generation,
                                  boolean forcePhone,
                                  final Runnable afterSpeech) {
+        // Transcrição na notificação única da voz.
+        UnifiedVoice.noteTranscript(voiceLastHeard,
+                voiceRecord != null ? voiceRecord.understood : "", text);
         voiceSpeechStartMs = System.currentTimeMillis();
         VoiceService.speak(this, text, forcePhone,
                 new VoiceService.SpeakCallback() {

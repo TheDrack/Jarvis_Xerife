@@ -71,7 +71,11 @@ object JarvisApi {
         // Cérebro de voz desativado: caminho antigo, declarado.
         val fallback = sendMessage(context, trimmed, readTimeoutMs = 6_000)
         return VoiceReply(
-            fallback.success, fallback.text, fallback.error,
+            fallback.success, fallback.text,
+            // Render fora: os dois caminhos dão 503; o marcador
+            // deixa a voz única declarar cérebro indisponível.
+            fallback.error?.takeIf { it.isNotBlank() }
+                ?: "Erro do servidor (HTTP 503).",
             agent = if (fallback.success) "agente (fallback)" else "nenhum"
         )
     }
