@@ -3891,6 +3891,10 @@ final class LanServer {
         String deepLink = clientMode
                 ? ConnectQrPayload.deepLinkClient(ip, PORT, safeToken)
                 : ConnectQrPayload.deepLink(ip, PORT, safeToken);
+        String mobileLink = clientMode
+                ? ConnectQrPayload.deepLinkMobileClient(
+                        ip, PORT, safeToken)
+                : ConnectQrPayload.deepLinkMobile(ip, PORT, safeToken);
         String apkParam = (clientMode ? "c=" : "t=") + safeToken;
         StringBuilder h = new StringBuilder();
         h.append("<!DOCTYPE html><html lang=\"pt-BR\"><head>")
@@ -3916,9 +3920,11 @@ final class LanServer {
              .append("endereço atual do projetor.</p>");
         } else {
             h.append("<h1>Conectar ao projetor</h1>")
-             .append("<p id=\"msg\">Abrindo o Jarvis Remote…</p>")
+             .append("<p id=\"msg\">Abrindo o aplicativo…</p>")
+             .append("<a class=\"btn\" href=\"").append(mobileLink)
+             .append("\">Abrir no Jarvis Mobile</a>")
              .append("<a class=\"btn ghost\" href=\"").append(deepLink)
-             .append("\">Já tenho o app — conectar</a>")
+             .append("\">Abrir no Jarvis Remote</a>")
              .append("<div id=\"dl\" style=\"display:none\">")
              .append("<p>Ainda não tem o controle no celular? ")
              .append("O download já vai começar.</p>")

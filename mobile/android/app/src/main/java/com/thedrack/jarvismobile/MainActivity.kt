@@ -85,6 +85,11 @@ class MainActivity : ComponentActivity() {
     private val mobileUpdateBusy = mutableStateOf(false)
     private val mobileUpdateButton = mutableStateOf("Atualizar Mobile")
     private var mobileUpdateOffer: MobileUpdateOffer? = null
+    // Deep link de conexao (jarvisremote://connect ou
+    // jarvismobile://connect) vindo da pagina de setup do QR:
+    // guardado ate a tela consumir no mesmo fluxo do scanner.
+    // O conteudo carrega credencial: nunca logar nem exibir.
+    private val pendingConnectText = mutableStateOf<String?>(null)
     private var mobileInstallReceiver: BroadcastReceiver? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -150,12 +155,17 @@ class MainActivity : ComponentActivity() {
                         mobileUpdateButton = mobileUpdateButton.value,
                         mobileCurrentBuild = MobileUpdater.currentBuild(this),
                         mobileCurrentVersion = MobileUpdater.currentVersionName(this),
-                        onMobileUpdate = ::onMobileUpdateClicked
+                        onMobileUpdate = ::onMobileUpdateClicked,
+                        pendingConnectText = pendingConnectText.value,
+                        onPendingConnectConsumed = {
+                            pendingConnectText.value = null
+                        }
                     )
                 }
             }
         }
         handleVpnResumeIntent(intent)
+        handleConnectIntent(intent)
         mobileInstallReceiver = MobileUpdater.registerInstallReceiver(this) {
                 status, message, confirmIntent ->
             onMobileInstallResult(status, message, confirmIntent)
@@ -167,6 +177,25 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleVpnResumeIntent(intent)
+        handleConnectIntent(intent)
+    }
+
+    /**
+     * Rota provada pelo leitor de QR do Google (31/12/2026): o QR
+     * abre o link interno de setup, cuja pagina redireciona para
+     * jarvisremote://connect. Registrar esse esquema faz o Mobile
+     * receber dono/cliente no lugar do Remote antigo. O texto vai
+     * para o mesmo onScannedQr do scanner, que valida no projetor
+     * antes de guardar no cofre e declara dono ou cliente.
+     */
+    private fun handleConnectIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme != "jarvisremote" &&
+            data.scheme != "jarvismobile"
+        ) return
+        pendingConnectText.value = data.toString()
+        // Nao repetir a credencial se a activity recriar.
+        intent.data = null
     }
 
     /**
@@ -653,7 +682,9 @@ private fun JarvisMobileScreen(
     mobileUpdateButton: String,
     mobileCurrentBuild: Int,
     mobileCurrentVersion: String,
-    onMobileUpdate: () -> Unit
+    onMobileUpdate: () -> Unit,
+    pendingConnectText: String? = null,
+    onPendingConnectConsumed: () -> Unit = {}
 ) {
     var baseUrl by remember { mutableStateOf(initialBaseUrl) }
     var username by remember { mutableStateOf("") }
@@ -799,6 +830,13 @@ private fun JarvisMobileScreen(
                 }
             }
         }.start()
+    }
+    // Deep link da pagina de setup: mesmo fluxo seguro do scanner.
+    LaunchedEffect(pendingConnectText) {
+        val text = pendingConnectText ?: return@LaunchedEffect
+        onPendingConnectConsumed()
+        page = JarvisPages.DOT
+        onScannedQr(text)
     }
     // Coletor de QR por foto (31/12/2026): QR projetado inclinado
     // nao leu ao vivo. Foto tirada ou da galeria passa por

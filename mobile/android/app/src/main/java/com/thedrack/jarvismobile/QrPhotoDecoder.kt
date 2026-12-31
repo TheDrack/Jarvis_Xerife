@@ -41,20 +41,30 @@ object QrPhotoDecoder {
                     "na tela do projetor."
             )
         }
-        var gray = toGray(pixels, width, height)
-        // Foto gigante so atrasa; 1600px no maior lado basta.
+        val gray = toGray(pixels, width, height)
+        // Falha real de 31/12/2026: foto projetada dele nao leu
+        // mesmo com corretor, enquanto o leitor do Google leu ao
+        // vivo. Uma escala so (1600) perde modulo fino do QR
+        // denso do setup; tenta varias escalas e recorte central
+        // antes do warp, sem guardar a foto.
+        for (maxSide in listOf(2400, 1600, 1100, 750)) {
+            val scaled = downscale(gray, width, height, maxSide)
+            tryAll(scaled.first, scaled.second, scaled.third)
+                ?.let { return it }
+            val stretched = contrastStretch(scaled.first)
+            tryAll(stretched, scaled.second, scaled.third)?.let {
+                return Result.Found(it.text, "contraste+" + it.method)
+            }
+            val crop = centerCrop(scaled.first, scaled.second, scaled.third)
+            tryAll(crop.first, crop.second, crop.third)?.let {
+                return Result.Found(it.text, "recorte+" + it.method)
+            }
+        }
         val scaled = downscale(gray, width, height, 1600)
-        gray = scaled.first
         val w = scaled.second
         val h = scaled.third
-
-        tryAll(gray, w, h)?.let { return it }
-        val stretched = contrastStretch(gray)
-        tryAll(stretched, w, h)?.let {
-            return Result.Found(it.text, "contraste+" + it.method)
-        }
-        warpAndDecode(gray, w, h)?.let { return it }
-        warpAndDecode(stretched, w, h)?.let {
+        warpAndDecode(scaled.first, w, h)?.let { return it }
+        warpAndDecode(contrastStretch(scaled.first), w, h)?.let {
             return Result.Found(it.text, "contraste+" + it.method)
         }
         return Result.Failed(
@@ -92,6 +102,7 @@ object QrPhotoDecoder {
     private fun decodeGray(gray: ByteArray, w: Int, h: Int): String? {
         val hints = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java)
         hints[DecodeHintType.TRY_HARDER] = true
+        hints[DecodeHintType.ALSO_INVERTED] = true
         for (makeBitmap in listOf<(LuminanceSource) -> BinaryBitmap>(
             { BinaryBitmap(HybridBinarizer(it)) },
             { BinaryBitmap(GlobalHistogramBinarizer(it)) }
@@ -245,6 +256,21 @@ object QrPhotoDecoder {
             gray[i] = ((r * 299 + g * 587 + b * 114) / 1000).toByte()
         }
         return gray
+    }
+
+    /** Recorte central de 70%: tira lampada/moldura da projecao. */
+    private fun centerCrop(
+        gray: ByteArray, w: Int, h: Int
+    ): Triple<ByteArray, Int, Int> {
+        val cw = (w * 0.7).toInt().coerceAtLeast(40)
+        val ch = (h * 0.7).toInt().coerceAtLeast(40)
+        val x0 = (w - cw) / 2
+        val y0 = (h - ch) / 2
+        val out = ByteArray(cw * ch)
+        for (y in 0 until ch) {
+            System.arraycopy(gray, (y0 + y) * w + x0, out, y * cw, cw)
+        }
+        return Triple(out, cw, ch)
     }
 
     private fun downscale(
