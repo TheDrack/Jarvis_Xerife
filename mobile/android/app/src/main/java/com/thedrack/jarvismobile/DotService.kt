@@ -30,7 +30,8 @@ import kotlin.concurrent.thread
  *
  * Escuta local da wake word "Hey Jarvis" (openWakeWord no aparelho) em
  * serviço de primeiro plano tipo microfone, com notificação visível e
- * ação de pausar. Nenhum áudio sai do celular antes da wake word: os
+ * ações Falar/Pausar/Retomar/Parar (paridade MuseDive: Talk/Pause/Stop
+ * visíveis; aqui Pausar mantém o serviço sem ouvir, Parar encerra). Nenhum áudio sai do celular antes da wake word: os
  * frames vivem só em RAM e são sobrescritos. Depois da wake word, o
  * comando é transcrito (SpeechRecognizer pt-BR), o parser determinístico
  * executa método local quando casa, mídia executa no projetor pelo canal
@@ -51,6 +52,7 @@ class DotService : Service() {
     // nunca pode bloquear a fila de comandos de voz.
     private val supervisionIo = Executors.newSingleThreadExecutor()
     @Volatile private var running = false
+    @Volatile private var paused = false
     @Volatile private var capturing = false
     private var engine: OpenWakeWordEngine? = null
     private var voice: VoiceInput? = null
@@ -58,13 +60,45 @@ class DotService : Service() {
     @Volatile private var speechReady = false
     private var pendingSensitive: Pair<String, Long>? = null
     @Volatile private var turnStartedAt: Long = 0L
+    @Volatile private var pendingTalk = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                // Stop real: encerra escuta, captura e serviço.
+                paused = false
+                isPaused = false
+                capturing = false
+                pendingSensitive = null
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_PAUSE -> {
+                paused = true
+                isPaused = true
+                notify("DOT pausado — não está ouvindo")
+                return START_STICKY
+            }
+            ACTION_RESUME -> {
+                paused = false
+                isPaused = false
+                notify("Ouvindo \"Hey Jarvis\" — nenhum áudio sai do celular")
+                return START_STICKY
+            }
+            ACTION_TALK -> {
+                if (running && !paused && !capturing) {
+                    onWake()
+                    return START_STICKY
+                }
+                if (paused) {
+                    notify("DOT pausado — toque em Retomar para falar")
+                    return START_STICKY
+                }
+                // Serviço parado: sobe e fala assim que a escuta armar.
+                pendingTalk = true
+            }
         }
         if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
@@ -81,6 +115,10 @@ class DotService : Service() {
         if (!running) {
             running = true
             isRunning = true
+            if (pendingTalk) {
+                pendingTalk = false
+                main.postDelayed({ if (running && !paused && !capturing) onWake() }, 900)
+            }
             setRunningPref(true)
             initSpeech()
             // Retry da supervisão: registro que não subiu numa
@@ -93,7 +131,9 @@ class DotService : Service() {
 
     override fun onDestroy() {
         running = false
+        paused = false
         isRunning = false
+        isPaused = false
         setRunningPref(false)
         voice?.release()
         speech?.shutdown()
@@ -155,6 +195,14 @@ class DotService : Service() {
         var recording = false
         try {
             while (running) {
+                if (paused) {
+                    if (recording) {
+                        runCatching { recorder.stop() }
+                        recording = false
+                    }
+                    Thread.sleep(120)
+                    continue
+                }
                 if (capturing) {
                     // Entrega o microfone ao STT: enquanto o AudioRecord da
                     // wake word segura o mic, o SpeechRecognizer (outro
@@ -595,11 +643,12 @@ class DotService : Service() {
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "DOT Jarvis", NotificationManager.IMPORTANCE_LOW)
         )
-        val stopIntent = PendingIntent.getService(
-            this, 1,
-            Intent(this, DotService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        fun serviceIntent(requestCode: Int, action: String): PendingIntent =
+            PendingIntent.getService(
+                this, requestCode,
+                Intent(this, DotService::class.java).setAction(action),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
         val openIntent = PendingIntent.getActivity(
             this, 2, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -611,7 +660,17 @@ class DotService : Service() {
             .setOngoing(true)
             .setContentIntent(openIntent)
             .addAction(
-                Notification.Action.Builder(null, "Pausar", stopIntent).build()
+                Notification.Action.Builder(null, "Falar", serviceIntent(3, ACTION_TALK)).build()
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    if (paused) "Retomar" else "Pausar",
+                    serviceIntent(4, if (paused) ACTION_RESUME else ACTION_PAUSE)
+                ).build()
+            )
+            .addAction(
+                Notification.Action.Builder(null, "Parar", serviceIntent(1, ACTION_STOP)).build()
             )
             .build()
     }
@@ -623,6 +682,9 @@ class DotService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.thedrack.jarvismobile.DOT_STOP"
+        const val ACTION_PAUSE = "com.thedrack.jarvismobile.DOT_PAUSE"
+        const val ACTION_RESUME = "com.thedrack.jarvismobile.DOT_RESUME"
+        const val ACTION_TALK = "com.thedrack.jarvismobile.DOT_TALK"
         private const val CHANNEL = "dot"
         private const val NOTIF_ID = 18766
         private const val CONFIRM_WINDOW_MS = 30_000L
@@ -630,6 +692,8 @@ class DotService : Service() {
         private const val KEY_RUNNING = "dot_listening"
 
         @Volatile var isRunning: Boolean = false
+            private set
+        @Volatile var isPaused: Boolean = false
             private set
 
         fun isListening(context: Context): Boolean =
@@ -644,6 +708,13 @@ class DotService : Service() {
 
         fun stop(context: Context) {
             context.stopService(Intent(context, DotService::class.java))
+        }
+
+        /** Falar agora (avatar flutuante/notificação), sem wake word. */
+        fun talk(context: Context) {
+            val intent = Intent(context, DotService::class.java).setAction(ACTION_TALK)
+            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
+            else context.startService(intent)
         }
     }
 }

@@ -609,6 +609,80 @@ final class State {
                 .commit();
     }
 
+    // --- Acessibilidade (paridade MuseDive, 30/12/2026) ---
+    // Politica do dono + trace sem conteudo de tela. Nenhum texto de
+    // tela, texto digitado, pacote ou coordenada entra no trace.
+
+    static java.util.Set<String> a11yBlockedPackages(Context ctx) {
+        return AccessibilityGuard.parsePackageList(
+                prefs(ctx).getString("a11y_blocked_packages", ""));
+    }
+
+    static java.util.Set<String> a11yKillSwitchPackages(Context ctx) {
+        return AccessibilityGuard.parsePackageList(
+                prefs(ctx).getString("a11y_kill_switch_packages", ""));
+    }
+
+    static void setA11yBlockedPackages(Context ctx, String raw) {
+        prefs(ctx).edit().putString("a11y_blocked_packages",
+                joinPackages(AccessibilityGuard.parsePackageList(raw))).commit();
+    }
+
+    static void setA11yKillSwitchPackages(Context ctx, String raw) {
+        prefs(ctx).edit().putString("a11y_kill_switch_packages",
+                joinPackages(AccessibilityGuard.parsePackageList(raw))).commit();
+    }
+
+    private static String joinPackages(java.util.Set<String> packages) {
+        java.util.List<String> sorted = new java.util.ArrayList<String>(packages);
+        java.util.Collections.sort(sorted);
+        StringBuilder sb = new StringBuilder();
+        for (String pkg : sorted) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(pkg);
+        }
+        return sb.toString();
+    }
+
+    static boolean a11yPaused(Context ctx) {
+        return prefs(ctx).getBoolean("a11y_paused", false);
+    }
+
+    static void setA11yPaused(Context ctx, boolean paused) {
+        prefs(ctx).edit().putBoolean("a11y_paused", paused).commit();
+    }
+
+    static synchronized void a11yTrace(Context ctx, String command,
+                                       String result, long durationMs) {
+        String line = AccessibilityGuard.traceLine(
+                System.currentTimeMillis(), command, result, durationMs);
+        String old = prefs(ctx).getString("a11y_trace", "");
+        String next = old.isEmpty() ? line : old + "\n" + line;
+        String[] lines = next.split("\n");
+        if (lines.length > 100) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = lines.length - 100; i < lines.length; i++) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(lines[i]);
+            }
+            next = sb.toString();
+        }
+        prefs(ctx).edit().putString("a11y_trace", next).commit();
+    }
+
+    static String a11yTraceTail(Context ctx, int maxLines) {
+        String all = prefs(ctx).getString("a11y_trace", "");
+        if (all.isEmpty()) return "";
+        String[] lines = all.split("\n");
+        int from = Math.max(0, lines.length - Math.max(1, Math.min(maxLines, 100)));
+        StringBuilder sb = new StringBuilder();
+        for (int i = from; i < lines.length; i++) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(lines[i]);
+        }
+        return sb.toString();
+    }
+
     private static String safe(String s) {
         return s == null ? "" : s.replace('|', '/');
     }

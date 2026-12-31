@@ -102,6 +102,14 @@ final class AgentAccess{
   if(a.equals("voice_speak")||a.equals("voice_stop")||a.equals("voice_state"))return "message";
   if(a.equals("voice_command"))return "navigate";
   if(a.equals("volume_set"))return "navigate";
+  // Acessibilidade (paridade MuseDive): ler tela = capture (digest
+  // para IA pareada), agir = navigate com confirmacao de rotulo
+  // sensivel no LanServer, ligar/desligar/pausar/parar = power
+  // (digest; funcao remote nao e isenta nestas acoes), configurar
+  // listas = admin (so dono). a11y_status cai na regra _status.
+  if(a.equals("a11y_snapshot")||a.equals("a11y_screenshot"))return "capture";
+  if(a.equals("a11y_action"))return "navigate";
+  if(a.equals("a11y_enable")||a.equals("a11y_disable")||a.equals("a11y_pause")||a.equals("a11y_resume")||a.equals("a11y_stop"))return "power";
   if(a.equals("ping")||a.endsWith("_status")||a.equals("keyguard_status"))return "status";
   if(a.startsWith("remote_")||a.equals("key")||a.equals("text")||a.startsWith("laser_"))return "navigate";
   if(a.startsWith("open_")||a.equals("home"))return "open";if(a.equals("message")||a.equals("clear_message"))return "message";
