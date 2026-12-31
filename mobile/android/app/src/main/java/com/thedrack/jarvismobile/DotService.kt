@@ -382,7 +382,9 @@ class DotService : Service() {
         val wire = CommandPack.keyForPhrase(pack, text) ?: return false
         val key = RemoteKey.fromWire(wire) ?: return false
         io.execute {
-            CommandPack.refresh(this)
+            CommandPack.refresh(this) {
+                DotProjectorClient(this).fetchCommandPackBody()
+            }
             when (val outcome = DotProjectorClient(this).sendRemoteKey(key)) {
                 is RemoteControlContract.Outcome.Executed ->
                     main.post {
