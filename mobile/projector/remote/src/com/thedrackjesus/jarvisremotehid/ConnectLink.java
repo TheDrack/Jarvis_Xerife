@@ -20,6 +20,10 @@ final class ConnectLink {
         String ip = "";
         int port = 18765;
         String token = "";
+        // Modo cliente (31/12/2026): QR carrega codigo de
+        // pareamento de uso unico em vez da chave-mestra; o app
+        // troca o codigo por cliente escopado remote.
+        String pairCode = "";
     }
 
     private ConnectLink() {}
@@ -35,6 +39,7 @@ final class ConnectLink {
         Target t = new Target();
         t.ip = q.getOrDefault("ip", "").trim();
         t.token = q.getOrDefault("t", "").trim();
+        t.pairCode = q.getOrDefault("c", "").trim();
         try {
             t.port = Integer.parseInt(q.getOrDefault("port", "18765"));
         } catch (NumberFormatException e) {
@@ -42,7 +47,10 @@ final class ConnectLink {
         }
         if (!Discovery.isPrivateIpv4(t.ip)) return null;
         if (t.port < 1024 || t.port > 65535) return null;
-        if (!t.token.matches("[A-Za-z0-9_-]{8,64}")) return null;
+        boolean tokenOk = t.token.matches("[A-Za-z0-9_-]{8,64}");
+        boolean codeOk = t.pairCode.matches("[0-9]{6}");
+        if (!tokenOk && !codeOk) return null;
+        if (!codeOk) t.pairCode = "";
         return t;
     }
 

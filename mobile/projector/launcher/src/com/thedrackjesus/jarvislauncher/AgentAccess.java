@@ -70,18 +70,81 @@ final class AgentAccess{
    if(function.equals(x.optString("function"))&&!x.optBoolean("revoked")
      &&x.optLong("created_at",0)>=sinceMs)return true;}}catch(Exception ignored){}
   return false;}
- static void beginPendingRemote(String phoneIp){pendingRemote.begin(phoneIp,System.currentTimeMillis());}
+ static void beginPendingRemote(String phoneIp){beginPendingRemote(phoneIp,false);}
+ static void beginPendingRemote(String phoneIp,boolean scopedOnly){
+  pendingRemote.begin(phoneIp,System.currentTimeMillis(),scopedOnly);}
  static boolean pendingRemoteValidFor(String phoneIp){return pendingRemote.validFor(phoneIp,System.currentTimeMillis());}
  static boolean pendingRemoteActive(){return pendingRemote.active(System.currentTimeMillis());}
  static long remoteLastConnectedAtMs(){return Math.max(remoteConnectedAtMs,pendingRemote.lastClaimAtMs());}
  static void markRemoteConnected(String phoneIp){remoteConnectedAtMs=System.currentTimeMillis();pendingRemote.clearIf(phoneIp);}
  // First open after installing: the exact address that scanned the
- // QR claims the CURRENT permanent credential, once, within ~10 min.
+ // QR claims the credential once, within ~10 min. Modo dono: a
+ // credencial permanente atual, como sempre. Modo cliente
+ // (31/12/2026): cliente escopado remote recem-cunhado, nunca a
+ // chave-mestra.
  static synchronized JSONObject claimPendingRemote(Context c,String phoneIp)throws Exception{
   JSONObject o=new JSONObject();
+  boolean scopedOnly=pendingRemote.scopedOnly();
   if(!pendingRemote.claim(phoneIp,System.currentTimeMillis())){o.put("ok",false);o.put("error","no_pending_pairing_for_this_address");return o;}
   remoteConnectedAtMs=System.currentTimeMillis();
-  o.put("ok",true);o.put("device_id",deviceId(c));o.put("token",State.token(c));return o;}
+  String mode=State.productMode(c);
+  o.put("ok",true);o.put("device_id",deviceId(c));o.put("product_mode",mode);
+  if(!scopedOnly&&ProductMode.pendingClaimGrantsOwnerToken(mode)){o.put("token",State.token(c));return o;}
+  // Codigo do QR morre aqui: nao cunha segundo cliente via claim.
+  p(c).edit().remove("pair_hash").remove("pair_exp")
+   .remove("pair_scopes").remove("pair_phone").commit();
+  JSONObject minted=mintScopedRemoteClient(c,"Celular");
+  o.put("token",minted.optString("token"));o.put("client_id",minted.optString("client_id"));
+  o.put("paired_device_id",minted.optString("paired_device_id"));
+  o.put("function",DevicePairing.FUNCTION_REMOTE);
+  o.put("scopes",minted.optJSONArray("scopes"));return o;}
+ // Cliente escopado remote novo (modo cliente): escopos do teto
+ // da funcao, sem capture/admin, revogavel por cliente/dispositivo.
+ // Token bruto so na resposta; guardado so o hash.
+ static synchronized JSONObject mintScopedRemoteClient(Context c,String deviceName)throws Exception{
+  Set<String> scopes=ProductMode.clientRemoteScopes();
+  String token="jv_"+random(24);String id="ai_"+random(6);
+  String devId=ensureDevice(c,null,deviceName);
+  JSONArray clients=clients(c);JSONObject cl=new JSONObject();
+  cl.put("id",id);cl.put("name","Jarvis remote");
+  cl.put("token_hash",sha(token));cl.put("scopes",new JSONArray(scopes));
+  cl.put("created_at",System.currentTimeMillis());cl.put("revoked",false);
+  cl.put("device_id",devId);cl.put("function",DevicePairing.FUNCTION_REMOTE);
+  clients.put(cl);
+  p(c).edit().putString("clients",clients.toString()).commit();
+  linkFunction(c,devId,DevicePairing.FUNCTION_REMOTE,id);
+  JSONObject o=new JSONObject();o.put("ok",true);o.put("client_id",id);
+  o.put("token",token);o.put("paired_device_id",devId);
+  o.put("scopes",new JSONArray(scopes));return o;}
+ // Codigo de pareamento vigente confere, sem consumir: a pagina
+ // de setup do QR de cliente valida presenca antes de armar a
+ // sessao pendente; quem consome e o claim.
+ static synchronized boolean pairCodeValid(Context c,String code){
+  if(code==null)return false;
+  long exp=p(c).getLong("pair_exp",0);
+  return System.currentTimeMillis()<=exp
+   &&sha(code.trim()).equals(p(c).getString("pair_hash",""));}
+ // Clientes pareados vivos (nao revogados, dispositivo vivo).
+ // Zero = primeiro uso sem controle: tela de conexao automatica.
+ static synchronized int livePairedClients(Context c){
+  int n=0;try{JSONArray a=clients(c);
+   for(int i=0;i<a.length();i++){JSONObject x=a.getJSONObject(i);
+    if(x.optBoolean("revoked"))continue;
+    // So funcao de celular conta como controle pareado; IA
+    // pareada nao resolve o deadlock de primeiro uso.
+    String fn=x.optString("function","");
+    if(!DevicePairing.FUNCTION_REMOTE.equals(fn)
+     &&!DevicePairing.FUNCTION_DOT.equals(fn))continue;
+    String dev=x.optString("device_id",null);
+    if(dev!=null&&deviceRevoked(c,dev))continue;
+    n++;}
+   // Dono ja registrado como dispositivo conta como pareado:
+   // o Remote do Comandante usa a chave-mestra, sem cliente.
+   if(n==0){JSONArray d=devices(c);
+    for(int i=0;i<d.length();i++)
+     if(!d.getJSONObject(i).optBoolean("revoked")){n=1;break;}}
+  }catch(Exception ignored){}
+  return n;}
  static JSONArray clients(Context c)throws Exception{return new JSONArray(p(c).getString("clients","[]"));}
  static synchronized JSONObject list(Context c)throws Exception{JSONArray a=clients(c),out=new JSONArray();for(int i=0;i<a.length();i++){JSONObject x=a.getJSONObject(i),y=new JSONObject(x.toString());y.remove("token_hash");out.put(y);}JSONObject o=new JSONObject();o.put("ok",true);o.put("device_id",deviceId(c));o.put("clients",out);return o;}
  static synchronized boolean revoke(Context c,String id)throws Exception{JSONArray a=clients(c);boolean f=false;for(int i=0;i<a.length();i++){JSONObject x=a.getJSONObject(i);if(id.equals(x.optString("id"))){x.put("revoked",true);f=true;}}if(f)p(c).edit().putString("clients",a.toString()).commit();return f;}

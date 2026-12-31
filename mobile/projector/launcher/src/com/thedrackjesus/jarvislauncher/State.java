@@ -58,6 +58,9 @@ final class State {
     private static final String KEY_PROJ_OX = "projector_offset_x";
     private static final String KEY_PROJ_OY = "projector_offset_y";
     private static final String KEY_PROJ_BRIGHT = "projector_brightness";
+    private static final String KEY_PRODUCT_MODE = "product_mode";
+    private static final String KEY_RECOVERY_REQUEST_TS =
+            "pair_recovery_request_ts";
     // Unambiguous alphabet (no 0/O, 1/I/L) so the token can be read off the projector screen.
     private static final String ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
     private static final int TOKEN_LENGTH = 12; // ~59 bits, plus per-IP rate limiting
@@ -68,10 +71,56 @@ final class State {
         return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    /** Token generated on first use, stored only on the device, shown on the HUD. */
+    /**
+     * Modo dono x cliente (31/12/2026). Resolvido uma vez e
+     * gravado: aparelho que ja tinha token permanente antes
+     * desta versao (o do Comandante) fica dono, sem mudar nada;
+     * aparelho novo nasce cliente, o padrao de entrega. A
+     * resolucao acontece antes de gerar token novo, para uma
+     * instalacao fresca nunca nascer dona por acidente.
+     */
+    static synchronized String productMode(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        String stored = p.getString(KEY_PRODUCT_MODE, null);
+        if (ProductMode.isValid(stored)) return stored;
+        String existing = p.getString(KEY_TOKEN, null);
+        String mode = ProductMode.resolve(stored,
+                existing != null && existing.length() >= 8);
+        p.edit().putString(KEY_PRODUCT_MODE, mode).commit();
+        return mode;
+    }
+
+    static boolean isOwnerMode(Context ctx) {
+        return ProductMode.isOwner(productMode(ctx));
+    }
+
+    /**
+     * Grava transicao de modo. So a tela fisica do projetor
+     * chama isto, apos o desafio de presenca de ProductMode;
+     * nao existe rota LAN para transicao.
+     */
+    static synchronized void setProductMode(Context ctx, String mode) {
+        if (!ProductMode.isValid(mode)) return;
+        prefs(ctx).edit().putString(KEY_PRODUCT_MODE, mode).commit();
+        log(ctx, "product_mode_changed mode=" + mode
+                + " via=physical_screen");
+    }
+
+    static long recoveryRequestTs(Context ctx) {
+        return prefs(ctx).getLong(KEY_RECOVERY_REQUEST_TS, 0L);
+    }
+
+    static void setRecoveryRequestTs(Context ctx, long ts) {
+        prefs(ctx).edit().putLong(KEY_RECOVERY_REQUEST_TS, ts).commit();
+    }
+
+    /** Token generated on first use, stored only on the device. */
     static synchronized String token(Context ctx) {
         String t = prefs(ctx).getString(KEY_TOKEN, null);
         if (t == null || t.length() < 8) {
+            // Resolve o modo ANTES de gerar: instalacao fresca
+            // nasce cliente; token novo nao vira prova de dono.
+            productMode(ctx);
             t = generate();
             prefs(ctx).edit().putString(KEY_TOKEN, t).apply();
         }

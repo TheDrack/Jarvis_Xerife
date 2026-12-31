@@ -46,13 +46,17 @@ final class QrPayload {
         Map<String, String> query =
                 ConnectLink.parseQuery(pathAndQuery.substring(q + 1));
         String token = query.getOrDefault("t", "").trim();
+        String code = query.getOrDefault("c", "").trim();
         if (!Discovery.isPrivateIpv4(ip)) return null;
         if (port < 1024 || port > 65535) return null;
-        if (!token.matches("[A-Za-z0-9_-]{8,64}")) return null;
+        boolean tokenOk = token.matches("[A-Za-z0-9_-]{8,64}");
+        boolean codeOk = code.matches("[0-9]{6}");
+        if (!tokenOk && !codeOk) return null;
         ConnectLink.Target t = new ConnectLink.Target();
         t.ip = ip;
         t.port = port;
-        t.token = token;
+        t.token = tokenOk ? token : "";
+        t.pairCode = codeOk ? code : "";
         return t;
     }
 }

@@ -23,6 +23,23 @@ final class ConnectQrPayload {
                 + "&t=" + encode(token == null ? "" : token);
     }
 
+    /**
+     * Modo cliente (31/12/2026): o QR nunca carrega a
+     * chave-mestra. Carrega o codigo de pareamento de 6 digitos
+     * de uso unico (5 min), que o app troca por cliente
+     * escopado remote via /pair/claim. Foto do QR depois do uso
+     * ou do vencimento nao vale nada.
+     */
+    static String buildClient(String ip, int port, String pairCode) {
+        return "http://" + ip + ":" + port + "/remote/setup?c="
+                + encode(pairCode == null ? "" : pairCode);
+    }
+
+    static String deepLinkClient(String ip, int port, String pairCode) {
+        return "jarvisremote://connect?ip=" + ip + "&port=" + port
+                + "&c=" + encode(pairCode == null ? "" : pairCode);
+    }
+
     private static String encode(String s) {
         try {
             return URLEncoder.encode(s, "UTF-8");
