@@ -831,6 +831,29 @@ private fun JarvisMobileScreen(
             }
         }.start()
     }
+    val launcherApkPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri == null) {
+            dotPairStatus = "Nenhum APK escolhido; nada foi enviado."
+        } else {
+            dotPairStatus = "Enviando o APK do Launcher ao projetor…"
+            Thread {
+                val bytes = runCatching {
+                    context.contentResolver.openInputStream(uri)
+                        ?.use { it.readBytes() }
+                }.getOrNull()
+                val message = if (bytes == null) {
+                    "Não consegui ler esse arquivo no celular."
+                } else {
+                    DotProjectorClient(context).updateLauncher(bytes)
+                }
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    dotPairStatus = message
+                }
+            }.start()
+        }
+    }
     // Deep link da pagina de setup: mesmo fluxo seguro do scanner.
     LaunchedEffect(pendingConnectText) {
         val text = pendingConnectText ?: return@LaunchedEffect
@@ -1541,6 +1564,19 @@ private fun JarvisMobileScreen(
                         onClick = { requestRecoveryPairing() },
                         modifier = Modifier.padding(top = 8.dp)
                     ) { Text("Sem controle? Pedir pareamento ao projetor") }
+                    Button(
+                        onClick = {
+                            launcherApkPicker.launch(
+                                "application/vnd.android.package-archive"
+                            )
+                        },
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) {
+                        Text(
+                            "Atualizar projetor (dono): escolher " +
+                                "APK do Launcher"
+                        )
+                    }
                     Button(
                         onClick = { sendDiagnosticManual() },
                         modifier = Modifier.padding(top = 8.dp)
