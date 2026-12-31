@@ -358,7 +358,9 @@ class DotService : Service() {
                 // Voz única: frase que o parser do Controle reconhece
                 // executa pelo mesmo caminho LAN dele, sem Render.
                 // Só fala livre cai no cérebro.
-                if (UnifiedVoice.isPrebuiltCommand(intent.text)) {
+                if (packKeyOnProjector(intent.text, heard)) {
+                    // Comando do pack de dados executou/declarou.
+                } else if (UnifiedVoice.isPrebuiltCommand(intent.text)) {
                     mediaOnProjector(
                         intent.text, heard,
                         "comando do controle: " +
@@ -368,6 +370,40 @@ class DotService : Service() {
                     askAgent(intent.text, heard, "agente")
                 }
         }
+    }
+
+    /**
+     * Comando do pack de dados: frase -> tecla da allowlist pelo
+     * mesmo canal LAN do controle. True = era do pack (executou ou
+     * declarou o motivo); false = segue o fluxo normal.
+     */
+    private fun packKeyOnProjector(text: String, heard: String): Boolean {
+        val pack = CommandPack.active(this)
+        val wire = CommandPack.keyForPhrase(pack, text) ?: return false
+        val key = RemoteKey.fromWire(wire) ?: return false
+        io.execute {
+            CommandPack.refresh(this)
+            when (val outcome = DotProjectorClient(this).sendRemoteKey(key)) {
+                is RemoteControlContract.Outcome.Executed ->
+                    main.post {
+                        finishTurn(
+                            heard, "pack v${pack.version}: $wire",
+                            "Feito.", agent = "command-pack",
+                            outcome = "ok",
+                            postcondition = "tecla $wire injetada"
+                        )
+                    }
+                is RemoteControlContract.Outcome.Failed ->
+                    main.post {
+                        finishTurn(
+                            heard, "pack v${pack.version}: $wire",
+                            "Não executou: ${outcome.reason}",
+                            agent = "command-pack", outcome = "falhou"
+                        )
+                    }
+            }
+        }
+        return true
     }
 
     private fun applyVolume(intent: DotIntent.Volume): String {
