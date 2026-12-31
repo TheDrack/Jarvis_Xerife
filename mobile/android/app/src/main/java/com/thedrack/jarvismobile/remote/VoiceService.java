@@ -67,7 +67,8 @@ public class VoiceService extends Service {
     private static final String PREFS = "voice";
     private static final String KEY_ENABLED = "enabled";
     private static final String KEY_LAST_VERSION = "last_version_code";
-    private static final int NOTIFICATION_ID = 43;
+    // Notificação única da voz: mesmo canal/ID do DOT.
+    private static final int NOTIFICATION_ID = UnifiedVoice.NOTIF_ID;
 
     interface SpeakCallback {
         void onDone(VoiceSpeech.Route route, boolean ok,
@@ -411,7 +412,7 @@ public class VoiceService extends Service {
                     getSystemService(NOTIFICATION_SERVICE);
             if (Build.VERSION.SDK_INT >= 26 && nm != null) {
                 NotificationChannel channel = new NotificationChannel(
-                        "voice", "Jarvis Voz",
+                        UnifiedVoice.NOTIF_CHANNEL, "DOT Jarvis",
                         NotificationManager.IMPORTANCE_LOW);
                 channel.setShowBadge(false);
                 nm.createNotificationChannel(channel);
@@ -428,7 +429,7 @@ public class VoiceService extends Service {
 
     private Notification buildNotification(VoiceSpeech.Route route) {
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
-                ? new Notification.Builder(this, "voice")
+                ? new Notification.Builder(this, UnifiedVoice.NOTIF_CHANNEL)
                 : new Notification.Builder(this);
         int piFlags = PendingIntent.FLAG_UPDATE_CURRENT
                 | (Build.VERSION.SDK_INT >= 23
@@ -438,23 +439,38 @@ public class VoiceService extends Service {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                                 | Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 piFlags);
-        PendingIntent stop = PendingIntent.getService(this, 4,
-                new Intent(this, VoiceService.class)
-                        .setAction(ACTION_STOP_SERVICE),
-                piFlags);
-        String text = route == null
+        // Botões do DOT, mantidos: Falar / Pausar / Parar.
+        PendingIntent talk = dotAction(3, "DOT_TALK", piFlags);
+        PendingIntent pause = dotAction(4, "DOT_PAUSE", piFlags);
+        PendingIntent stop = dotAction(1, "DOT_STOP", piFlags);
+        String transcript = UnifiedVoice.transcriptText();
+        String text = !transcript.isEmpty() ? transcript
+                : route == null
                 ? "Voz ativa \u2014 toque para abrir"
                 : "Falando: " + route.label;
-        return b.setContentTitle("Jarvis Remote")
+        return b.setContentTitle("DOT Jarvis")
                 .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setSmallIcon(
                         android.R.drawable.stat_sys_speakerphone)
                 .setContentIntent(openApp)
                 .addAction(new Notification.Action.Builder(
-                        android.R.drawable.ic_menu_close_clear_cancel,
-                        "Parar voz", stop).build())
+                        null, "Falar", talk).build())
+                .addAction(new Notification.Action.Builder(
+                        null, "Pausar", pause).build())
+                .addAction(new Notification.Action.Builder(
+                        null, "Parar", stop).build())
                 .setOngoing(true)
                 .build();
+    }
+
+    private PendingIntent dotAction(int requestCode, String suffix,
+                                    int piFlags) {
+        Intent intent = new Intent(
+                "com.thedrack.jarvismobile." + suffix)
+                .setClassName(getPackageName(),
+                        "com.thedrack.jarvismobile.DotService");
+        return PendingIntent.getService(this, requestCode, intent, piFlags);
     }
 
     private void updateNotification(VoiceSpeech.Route route) {
