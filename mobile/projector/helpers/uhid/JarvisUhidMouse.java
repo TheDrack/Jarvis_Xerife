@@ -16,7 +16,11 @@ import java.nio.charset.StandardCharsets;
  * real clicks in any app. The launcher sends relative reports to the
  * loopback UDP port below; nothing is exposed on the LAN by this helper.
  *
- * Packet: four signed bytes [dx, dy, buttons, wheel]. A packet with
+ * Packet: secret bytes + ':' + four signed bytes [dx, dy, buttons,
+ * wheel]. The secret comes from the shell-owned 0600 file in args[0]
+ * (same contract as JarvisInputHelper); without it the helper refuses
+ * to start -- loopback alone is not authentication, any local app
+ * could otherwise inject mouse or destroy the device. A packet with
  * buttons=0x7f destroys the device and exits (rollback).
  */
 public final class JarvisUhidMouse {
@@ -40,6 +44,20 @@ public final class JarvisUhidMouse {
     private JarvisUhidMouse() {}
 
     public static void main(String[] args) throws Exception {
+        String secret = "";
+        if (args.length > 0) {
+            try {
+                secret = new String(java.nio.file.Files.readAllBytes(
+                        new java.io.File(args[0]).toPath()),
+                        StandardCharsets.UTF_8).trim();
+            } catch (Exception ignored) { secret = ""; }
+        }
+        if (secret.isEmpty()) {
+            System.out.println("jarvis_uhid_refused_no_secret");
+            System.out.flush();
+            return;
+        }
+        final byte[] secretBytes = secret.getBytes(StandardCharsets.UTF_8);
         FileOutputStream out = new FileOutputStream("/dev/uhid");
         FileInputStream in = new FileInputStream("/dev/uhid");
         Thread reader = new Thread(() -> {
@@ -67,13 +85,20 @@ public final class JarvisUhidMouse {
 
         DatagramSocket socket = new DatagramSocket(
                 UDP_PORT, InetAddress.getByName("127.0.0.1"));
-        byte[] packet = new byte[4];
+        byte[] packet = new byte[secretBytes.length + 1 + 4];
         while (true) {
             DatagramPacket p = new DatagramPacket(packet, packet.length);
             socket.receive(p);
-            if (p.getLength() < 4) continue;
-            if (packet[2] == 0x7f) break;
-            out.write(inputEvent(packet));
+            if (p.getLength() != packet.length) continue;
+            int diff = packet[secretBytes.length] ^ ':';
+            for (int i = 0; i < secretBytes.length; i++) {
+                diff |= packet[i] ^ secretBytes[i];
+            }
+            if (diff != 0) continue;
+            byte[] report = new byte[4];
+            System.arraycopy(packet, secretBytes.length + 1, report, 0, 4);
+            if (report[2] == 0x7f) break;
+            out.write(inputEvent(report));
             out.flush();
         }
         ByteBuffer destroy = ByteBuffer.allocate(4)

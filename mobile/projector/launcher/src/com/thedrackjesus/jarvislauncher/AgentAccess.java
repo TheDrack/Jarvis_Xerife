@@ -109,6 +109,7 @@ final class AgentAccess{
   // listas = admin (so dono). a11y_status cai na regra _status.
   if(a.equals("a11y_snapshot")||a.equals("a11y_screenshot"))return "capture";
   if(a.equals("a11y_action"))return "navigate";
+  if(a.equals("agent_pause")||a.equals("agent_resume")||a.equals("agent_stop"))return "power";
   if(a.equals("a11y_enable")||a.equals("a11y_disable")||a.equals("a11y_pause")||a.equals("a11y_resume")||a.equals("a11y_stop"))return "power";
   if(a.equals("ping")||a.endsWith("_status")||a.equals("keyguard_status"))return "status";
   if(a.startsWith("remote_")||a.equals("key")||a.equals("text")||a.startsWith("laser_"))return "navigate";
