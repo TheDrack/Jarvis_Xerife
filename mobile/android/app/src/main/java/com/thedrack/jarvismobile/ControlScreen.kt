@@ -64,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.concurrent.Executors
+import org.json.JSONObject
 
 /**
  * Padrão de launcher multiplataforma (Comandante, 30/12/2026):
@@ -197,29 +198,154 @@ fun RemotePage(
         )
     }
     var busyKey by remember { mutableStateOf<RemoteKey?>(null) }
+    // Lanes separadas botao x movimento (migracao 31/12/2026,
+    // igual ao Remote): flood de touchpad/laser nunca atrasa tecla.
     val executor = remember { Executors.newSingleThreadExecutor() }
-    DisposableEffect(Unit) { onDispose { executor.shutdownNow() } }
+    val moveExecutor = remember { Executors.newSingleThreadExecutor() }
+    DisposableEffect(Unit) {
+        onDispose { executor.shutdownNow(); moveExecutor.shutdownNow() }
+    }
+    // Tutorial do controle (porte do Tutorial.java): mostra uma
+    // vez, fica em Configuracoes do controle > Tutorial (ajuda).
+    val prefs = remember {
+        context.getSharedPreferences("jarvis_session", Context.MODE_PRIVATE)
+    }
+    val tutorial = remember {
+        MobileTutorial.State(
+            index = prefs.getInt("tutorial_index", 0),
+            seen = prefs.getBoolean("tutorial_seen", false),
+            done = prefs.getBoolean("tutorial_done", false)
+        )
+    }
+    var tutorialVisible by remember { mutableStateOf(false) }
+    var tutorialTick by remember { mutableStateOf(0) }
+    fun persistTutorial() {
+        prefs.edit()
+            .putInt("tutorial_index", tutorial.index)
+            .putBoolean("tutorial_seen", tutorial.seen)
+            .putBoolean("tutorial_done", tutorial.done)
+            .apply()
+        tutorialTick++
+    }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val requested = prefs.getBoolean("tutorial_open_requested", false)
+        if (requested) {
+            prefs.edit().putBoolean("tutorial_open_requested", false).apply()
+            if (tutorial.done) tutorial.restart()
+            tutorialVisible = true
+            persistTutorial()
+        } else if (tutorial.shouldAutoShow()) {
+            tutorialVisible = true
+            tutorial.skipTutorial() // marca visto: mostra uma vez so
+            persistTutorial()
+        }
+    }
+    fun tutorialAction(action: MobileTutorial.Action) {
+        if (!tutorialVisible) return
+        if (tutorial.onAction(action)) {
+            chip = "Isso! Passo concluído ✓"
+            if (tutorial.done) tutorialVisible = false
+            persistTutorial()
+        }
+    }
+    // Atalhos customizados de link (porte do AppShortcuts.java).
+    var customShortcuts by remember {
+        mutableStateOf(
+            CustomShortcuts.decode(prefs.getString("custom_shortcuts", ""))
+        )
+    }
+    var shortcutName by remember { mutableStateOf("") }
+    var shortcutUrl by remember { mutableStateOf("") }
+    fun persistShortcuts() {
+        prefs.edit()
+            .putString("custom_shortcuts", CustomShortcuts.encode(customShortcuts))
+            .apply()
+    }
+    // Diagnostico automatico em falha de canal (com freio).
+    var lastAutoDiagMs by remember { mutableStateOf(0L) }
+    fun maybeAutoDiagnostic() {
+        val now = System.currentTimeMillis()
+        if (now - lastAutoDiagMs < 5 * 60_000L) return
+        if (!client.isRemotePaired()) return
+        lastAutoDiagMs = now
+        Thread {
+            val message = client.sendDiagnostic(
+                auto = true, status = "falha de canal no controle"
+            )
+            Handler(Looper.getMainLooper()).post {
+                chip = (chip ?: "") + " " + message
+            }
+        }.start()
+    }
 
     fun press(key: RemoteKey) {
-        // Fila serial: ordem do toque é a ordem no projetor; cada
-        // aperto é um comando direto, sem conexão mantida e sem
-        // depender de Bluetooth (Wi-Fi direto primeiro e sempre).
+        // Caminho rapido primeiro (31/12/2026): datagrama UDP igual
+        // ao do Remote antigo, sem handshake e sem esperar a
+        // pos-condicao; ACK mede o recebimento autenticado em ms.
+        // Sem credencial do controle, HTTP com pos-condicao na lane
+        // de botoes. Botao nunca depende de Bluetooth.
+        when (key) {
+            RemoteKey.VOL_UP, RemoteKey.VOL_DOWN ->
+                tutorialAction(MobileTutorial.Action.VOLUME)
+            RemoteKey.HOME -> tutorialAction(MobileTutorial.Action.HOME)
+            else -> Unit
+        }
         busyKey = key
         chip = "Enviando ${key.label} pelo Wi-Fi…"
+        val fast = client.sendFast(
+            RemoteControlContract.remoteKeyPayload(key),
+            onAck = { ms, ok, error ->
+                Handler(Looper.getMainLooper()).post {
+                    busyKey = null
+                    recordControlTrace(
+                        context, "remote_key." + key.wire, "udp",
+                        if (ok) "executado_udp" else "falhou", ms
+                    )
+                    chip = if (ok) {
+                        "${key.label} executado no projetor " +
+                            "($ms ms, ACK pós-execução)."
+                    } else {
+                        "${key.label} não executou: $error"
+                    }
+                    if (!ok) maybeAutoDiagnostic()
+                }
+            },
+            onNoAck = { reason ->
+                Handler(Looper.getMainLooper()).post {
+                    busyKey = null
+                    recordControlTrace(context, "remote_key." + key.wire, "udp", "sem_ack", FastChannel.ACK_TIMEOUT_MS)
+                    chip = "${key.label} não confirmado: $reason"
+                    maybeAutoDiagnostic()
+                }
+            }
+        )
+        if (fast) return
         executor.execute {
             val started = System.currentTimeMillis()
             val outcome = client.sendRemoteKey(key)
             val elapsed = System.currentTimeMillis() - started
             Handler(Looper.getMainLooper()).post {
                 busyKey = null
+                recordControlTrace(
+                    context, "remote_key." + key.wire, "http",
+                    if (outcome is RemoteControlContract.Outcome.Executed) {
+                        "executado_http"
+                    } else {
+                        "falhou"
+                    },
+                    elapsed
+                )
                 chip = when (outcome) {
                     is RemoteControlContract.Outcome.Executed ->
                         "${key.label} confirmado pelo projetor " +
-                            "(${elapsed} ms ida e volta" +
+                            "(${elapsed} ms ida e volta HTTP" +
                             (outcome.injectMs?.let { ", injeção $it ms" } ?: "") +
                             ")."
                     is RemoteControlContract.Outcome.Failed ->
                         "${key.label} não executou: ${outcome.reason}"
+                }
+                if (outcome is RemoteControlContract.Outcome.Failed) {
+                    maybeAutoDiagnostic()
                 }
             }
         }
@@ -241,28 +367,103 @@ fun RemotePage(
     val moveAcc = remember { floatArrayOf(0f, 0f) }
     var lastMoveMs by remember { mutableStateOf(0L) }
 
-    /** Ação LAN genérica com pós-condição julgada; chip declara. */
+    /**
+     * Ação LAN genérica: canal rápido UDP quando a ação é da
+     * allowlist dele (remote_/laser_), senão HTTP com
+     * pós-condição julgada. Chip declara o caminho e o ms.
+     */
     fun act(label: String, payload: String, timeoutMs: Int = 3_000) {
         chip = "Enviando $label pelo Wi-Fi…"
+        val actionName = runCatching { JSONObject(payload) }
+            .getOrNull()?.optString("action").orEmpty()
+        val fast = client.sendFast(
+            payload,
+            onAck = { ms, ok, error ->
+                Handler(Looper.getMainLooper()).post {
+                    recordControlTrace(
+                        context, actionName, "udp",
+                        if (ok) "executado_udp" else "falhou", ms
+                    )
+                    chip = if (ok) {
+                        "$label executado no projetor " +
+                            "($ms ms, ACK pós-execução)."
+                    } else {
+                        "$label não executou: $error"
+                    }
+                    if (!ok) maybeAutoDiagnostic()
+                }
+            },
+            onNoAck = { reason ->
+                Handler(Looper.getMainLooper()).post {
+                    recordControlTrace(context, actionName, "udp", "sem_ack", FastChannel.ACK_TIMEOUT_MS)
+                    chip = "$label não confirmado: $reason"
+                    maybeAutoDiagnostic()
+                }
+            }
+        )
+        if (fast) return
         executor.execute {
+            val started = System.currentTimeMillis()
             val outcome = client.sendAction(payload, timeoutMs)
+            val elapsed = System.currentTimeMillis() - started
             Handler(Looper.getMainLooper()).post {
+                recordControlTrace(
+                    context, actionName, "http",
+                    if (outcome is RemoteControlContract.ActionOutcome.Executed) {
+                        "executado_http"
+                    } else {
+                        "falhou"
+                    },
+                    elapsed
+                )
                 chip = when (outcome) {
                     is RemoteControlContract.ActionOutcome.Executed ->
                         "$label confirmado pelo projetor."
                     is RemoteControlContract.ActionOutcome.Failed ->
                         "$label não executou: ${outcome.reason}"
                 }
+                if (outcome is RemoteControlContract.ActionOutcome.Failed) {
+                    maybeAutoDiagnostic()
+                }
             }
         }
     }
 
+    /** Movimento contínuo: UDP latest-wins ou HTTP na lane de movimento. */
+    fun move(payload: String): Boolean {
+        if (client.sendFastMove(payload)) return true
+        moveExecutor.execute {
+            client.sendAction(payload, readTimeoutMs = 1_500)
+        }
+        return false
+    }
+    // Movimento continuo agrega no trace (contagem+duracao no fim
+    // do arrasto), sem inundar a supervisao a cada datagrama.
+    var dragMoves by remember { mutableStateOf(0) }
+    var dragStartedMs by remember { mutableStateOf(0L) }
+    var dragFast by remember { mutableStateOf(false) }
+    var laserMoves by remember { mutableStateOf(0) }
+
     /** Power/Sleep pela credencial remote; chip declara motivo. */
     fun actPower(label: String, payload: String) {
         chip = "Enviando $label pelo Wi-Fi…"
+        val actionName = runCatching { JSONObject(payload) }
+            .getOrNull()?.optString("action").orEmpty()
         executor.execute {
+            val started = System.currentTimeMillis()
             val outcome = client.sendPowerAction(payload)
+            val elapsed = System.currentTimeMillis() - started
             Handler(Looper.getMainLooper()).post {
+                recordControlTrace(
+                    context, actionName, "http",
+                    if (outcome is RemoteControlContract.ActionOutcome.Executed) {
+                        "executado_http"
+                    } else {
+                        "falhou"
+                    },
+                    elapsed,
+                    sensitiveConfirmed = actionName == "power_off"
+                )
                 chip = when (outcome) {
                     is RemoteControlContract.ActionOutcome.Executed ->
                         "$label confirmado pelo projetor."
@@ -274,8 +475,16 @@ fun RemotePage(
     }
 
     fun toggleLaser() {
+        if (!laserOn) tutorialAction(MobileTutorial.Action.LASER)
         if (laserOn) {
             laserOn = false
+            if (laserMoves > 0) {
+                recordControlTrace(
+                    context, "laser_move.x" + laserMoves, "udp",
+                    "enviado", 0
+                )
+                laserMoves = 0
+            }
             act("Laser desligado", RemoteControlContract.laserHidePayload())
         } else {
             laserOn = true
@@ -331,14 +540,12 @@ fun RemotePage(
                 lastSentMs = now
                 val yp = LaserMath.yawPitch(base, quat)
                 val target = LaserMath.laserTarget(yp[0], yp[1], 24.0, 1, 1)
-                executor.execute {
-                    client.sendAction(
-                        RemoteControlContract.laserMovePayload(
-                            target[0], target[1]
-                        ),
-                        readTimeoutMs = 1_500
+                laserMoves++
+                move(
+                    RemoteControlContract.laserMovePayload(
+                        target[0], target[1]
                     )
-                }
+                )
             }
         }
         sensorManager.registerListener(
@@ -394,6 +601,18 @@ fun RemotePage(
                             client.voiceCommand(text)
                         }
                         Handler(Looper.getMainLooper()).post {
+                            recordControlTrace(
+                                context, "voice_command", "http",
+                                when (outcome) {
+                                    is DotProjectorContract.Outcome.Executed ->
+                                        "executado_http"
+                                    DotProjectorContract.Outcome.NotRecognized ->
+                                        "nao_reconhecido"
+                                    is DotProjectorContract.Outcome.Failed ->
+                                        "falhou"
+                                },
+                                0
+                            )
                             chip = when (outcome) {
                                 is DotProjectorContract.Outcome.Executed ->
                                     outcome.replyText.ifBlank {
@@ -417,6 +636,7 @@ fun RemotePage(
     }
 
     fun openShortcuts() {
+        tutorialAction(MobileTutorial.Action.SHORTCUTS)
         panel = if (panel == "atalhos") "" else "atalhos"
         if (panel == "atalhos" && shortcutApps.isEmpty()) {
             chip = "Buscando os apps do projetor…"
@@ -451,10 +671,87 @@ fun RemotePage(
         val sideByHeight = (maxHeight.value - chromeDp).toInt()
         val sideDp = maxOf(226, minOf(340, minOf(sideByWidth, sideByHeight)))
 
+        val tutorialTarget = if (tutorialVisible) {
+            @Suppress("UNUSED_EXPRESSION") tutorialTick
+            tutorial.step().target
+        } else {
+            MobileTutorial.Target.NONE
+        }
         Column(
             modifier = Modifier.fillMaxSize()
                 .verticalScroll(rememberScrollState())
         ) {
+            // Cartao do tutorial: passo, pratica no botao destacado
+            // (borda ciano grossa), voltar/pular/sair sempre livres.
+            if (tutorialVisible) {
+                @Suppress("UNUSED_EXPRESSION") tutorialTick
+                val step = tutorial.step()
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                        .background(Color(8, 24, 48), RoundedCornerShape(16.dp))
+                        .border(1.dp, RemoteCyan, RoundedCornerShape(16.dp))
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        step.title,
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        step.body,
+                        color = Color(191, 233, 255),
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                    Text(
+                        "Passo ${tutorial.index + 1} de " +
+                            "${MobileTutorial.stepCount()} · " +
+                            "${tutorial.progressPercent()}%" +
+                            if (step.isPractice) {
+                                " · tente no botão destacado"
+                            } else {
+                                ""
+                            },
+                        color = RemotePadText,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Box(Modifier.weight(1f)) {
+                            RemoteButton(label = "Voltar", onClick = {
+                                tutorial.prev(); persistTutorial()
+                            })
+                        }
+                        Box(Modifier.weight(1f)) {
+                            RemoteButton(
+                                label = if (tutorial.isLast()) {
+                                    "Concluir"
+                                } else {
+                                    "Próximo"
+                                },
+                                onClick = {
+                                    tutorial.next()
+                                    if (tutorial.done) {
+                                        tutorialVisible = false
+                                        chip = "Tutorial concluído ✓ " +
+                                            "Ele fica em Configurações " +
+                                            "do controle › Tutorial."
+                                    }
+                                    persistTutorial()
+                                }
+                            )
+                        }
+                        Box(Modifier.weight(1f)) {
+                            RemoteButton(label = "Sair", onClick = {
+                                tutorial.skipTutorial()
+                                tutorialVisible = false
+                                persistTutorial()
+                            })
+                        }
+                    }
+                }
+            }
             // Cabeçalho: conectar | status | configurações (⋮).
             Row(modifier = Modifier.fillMaxWidth()) {
                 Box(Modifier.weight(1.15f)) {
@@ -462,6 +759,8 @@ fun RemotePage(
                         label = "🔵 Wi-Fi",
                         textSize = 15,
                         heightDp = 56,
+                        highlight = tutorialTarget ==
+                            MobileTutorial.Target.PRIMARY,
                         onClick = onOpenConfig
                     )
                 }
@@ -488,6 +787,8 @@ fun RemotePage(
                         label = "⋮",
                         textSize = 24,
                         heightDp = 56,
+                        highlight = tutorialTarget ==
+                            MobileTutorial.Target.SETTINGS,
                         onClick = onOpenConfig
                     )
                 }
@@ -521,7 +822,9 @@ fun RemotePage(
                             KeyButton(RemoteKey.LEFT, busyKey, ::press)
                         }
                         Box(Modifier.weight(1f)) {
-                            KeyButton(RemoteKey.OK, busyKey, ::press, textSize = 24)
+                            KeyButton(RemoteKey.OK, busyKey, ::press, textSize = 24,
+                                highlight = tutorialTarget ==
+                                    MobileTutorial.Target.OK)
                         }
                         Box(Modifier.weight(1f)) {
                             KeyButton(RemoteKey.RIGHT, busyKey, ::press)
@@ -540,8 +843,16 @@ fun RemotePage(
                     }
                 }
                 Column(Modifier.weight(1f)) {
-                    KeyButton(RemoteKey.VOL_UP, busyKey, ::press)
-                    KeyButton(RemoteKey.VOL_DOWN, busyKey, ::press)
+                    KeyButton(
+                        RemoteKey.VOL_UP, busyKey, ::press,
+                        highlight = tutorialTarget ==
+                            MobileTutorial.Target.VOLUME
+                    )
+                    KeyButton(
+                        RemoteKey.VOL_DOWN, busyKey, ::press,
+                        highlight = tutorialTarget ==
+                            MobileTutorial.Target.VOLUME
+                    )
                     KeyButton(RemoteKey.PLAY_PAUSE, busyKey, ::press)
                 }
             }
@@ -549,12 +860,18 @@ fun RemotePage(
             // Home, Laser escrito e Voltar, pesos iguais.
             Row(modifier = Modifier.fillMaxWidth()) {
                 Box(Modifier.weight(1f)) {
-                    KeyButton(RemoteKey.HOME, busyKey, ::press)
+                    KeyButton(
+                        RemoteKey.HOME, busyKey, ::press,
+                        highlight = tutorialTarget ==
+                            MobileTutorial.Target.HOME
+                    )
                 }
                 Box(Modifier.weight(1f)) {
                     RemoteButton(
                         label = if (laserOn) "Laser ligado" else "Laser",
                         heightDp = 52,
+                        highlight = tutorialTarget ==
+                            MobileTutorial.Target.LASER,
                         onClick = { toggleLaser() }
                     )
                 }
@@ -577,6 +894,8 @@ fun RemotePage(
                 Box(Modifier.weight(1f)) {
                     RemoteButton(
                         label = "⚡ Atalhos",
+                        highlight = tutorialTarget ==
+                            MobileTutorial.Target.SHORTCUTS,
                         onClick = { openShortcuts() }
                     )
                 }
@@ -590,6 +909,19 @@ fun RemotePage(
                         .border(1.dp, RemotePadBorder, RoundedCornerShape(22.dp))
                         .pointerInput(Unit) {
                             detectDragGestures(
+                                onDragEnd = {
+                                    if (dragMoves > 0) {
+                                        recordControlTrace(
+                                            context,
+                                            "remote_move.x" + dragMoves,
+                                            if (dragFast) "udp" else "http",
+                                            "enviado",
+                                            System.currentTimeMillis() -
+                                                dragStartedMs
+                                        )
+                                        dragMoves = 0
+                                    }
+                                },
                                 onDrag = { change, drag ->
                                     change.consume()
                                     moveAcc[0] += drag.x
@@ -601,13 +933,15 @@ fun RemotePage(
                                         val dy = (moveAcc[1] * 1.6f).toInt()
                                         moveAcc[0] = 0f; moveAcc[1] = 0f
                                         if (dx != 0 || dy != 0) {
-                                            executor.execute {
-                                                client.sendAction(
-                                                    RemoteControlContract
-                                                        .remoteMovePayload(dx, dy),
-                                                    readTimeoutMs = 1_500
-                                                )
+                                            if (dragMoves == 0) {
+                                                dragStartedMs =
+                                                    System.currentTimeMillis()
                                             }
+                                            dragFast = move(
+                                                RemoteControlContract
+                                                    .remoteMovePayload(dx, dy)
+                                            )
+                                            dragMoves++
                                         }
                                     }
                                 }
@@ -645,15 +979,12 @@ fun RemotePage(
                                 .pointerInput(Unit) {
                                     detectTapGestures(
                                         onPress = {
-                                            executor.execute {
-                                                client.sendAction(
-                                                    RemoteControlContract
-                                                        .remoteMovePayload(
-                                                            delta.first, delta.second
-                                                        ),
-                                                    readTimeoutMs = 1_500
-                                                )
-                                            }
+                                            move(
+                                                RemoteControlContract
+                                                    .remoteMovePayload(
+                                                        delta.first, delta.second
+                                                    )
+                                            )
                                         }
                                     )
                                 },
@@ -864,6 +1195,87 @@ fun RemotePage(
                             })
                         }
                     }
+                    // Atalhos customizados (migracao do
+                    // AppShortcuts.java): nome + link editaveis,
+                    // abrindo no projetor por open_link.
+                    Text(
+                        "Meus atalhos de link",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(top = 10.dp)
+                    )
+                    customShortcuts.chunked(2).forEach { rowShortcuts ->
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            rowShortcuts.forEach { entry ->
+                                Box(Modifier.weight(1f)) {
+                                    RemoteButton(
+                                        label = "🔗 " + entry.name,
+                                        textSize = 14,
+                                        onClick = {
+                                            act(
+                                                entry.name,
+                                                CustomShortcuts
+                                                    .openLinkPayload(entry),
+                                                timeoutMs = 8_000
+                                            )
+                                        }
+                                    )
+                                }
+                                Box(Modifier.width(52.dp)) {
+                                    RemoteButton(
+                                        label = "✕",
+                                        textSize = 14,
+                                        onClick = {
+                                            customShortcuts =
+                                                CustomShortcuts.remove(
+                                                    customShortcuts, entry.url
+                                                )
+                                            persistShortcuts()
+                                            chip = "Atalho ${entry.name} removido."
+                                        }
+                                    )
+                                }
+                            }
+                            if (rowShortcuts.size == 1) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = shortcutName,
+                        onValueChange = { shortcutName = it },
+                        label = { Text("Nome do atalho") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = shortcutUrl,
+                        onValueChange = { shortcutUrl = it },
+                        label = { Text("Link (https://…)") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    RemoteButton(label = "＋ Adicionar atalho", onClick = {
+                        val updated = CustomShortcuts.add(
+                            customShortcuts, shortcutName, shortcutUrl
+                        )
+                        if (updated == null) {
+                            chip = "Atalho não adicionado: confira nome " +
+                                "e link (https com domínio, sem senha " +
+                                "embutida), se já existe ou se a lista " +
+                                "encheu (${CustomShortcuts.MAX_SHORTCUTS})."
+                        } else {
+                            customShortcuts = updated
+                            persistShortcuts()
+                            shortcutName = ""
+                            shortcutUrl = ""
+                            chip = "Atalho salvo neste aparelho."
+                        }
+                    })
+                    Text(
+                        "Apps do projetor",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(top = 10.dp)
+                    )
                     shortcutApps.chunked(3).forEach { rowApps ->
                         Row(modifier = Modifier.fillMaxWidth()) {
                             rowApps.forEach { (label, pkg) ->
@@ -891,7 +1303,10 @@ fun RemotePage(
             }
 
             Text(
-                projectorStatus + " Remote separado segue como reserva " +
+                projectorStatus + " Botão pelo canal rápido UDP igual " +
+                    "ao do Remote antigo (ACK medido no chip) com o " +
+                    "pareamento do controle; sem ele, HTTP com " +
+                    "pós-condição. Remote separado segue como reserva " +
                     "até 100% (${RemoteRetirement.provenCount()}/" +
                     "${RemoteRetirement.totalCount()} critérios provados).",
                 style = MaterialTheme.typography.bodySmall,
@@ -910,6 +1325,7 @@ private fun RemoteButton(
     heightDp: Int = 52,
     fillHeight: Boolean = false,
     muted: Boolean = false,
+    highlight: Boolean = false,
     onClick: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -922,8 +1338,8 @@ private fun RemoteButton(
                 RoundedCornerShape(16.dp)
             )
             .border(
-                1.dp,
-                if (pressed) RemoteCyan else RemoteBorder,
+                if (highlight) 3.dp else 1.dp,
+                if (pressed || highlight) RemoteCyan else RemoteBorder,
                 RoundedCornerShape(16.dp)
             )
             .clickable(interactionSource = interaction, indication = null) { onClick() }
@@ -947,11 +1363,13 @@ private fun KeyButton(
     key: RemoteKey,
     busyKey: RemoteKey?,
     onPress: (RemoteKey) -> Unit,
-    textSize: Int = 16
+    textSize: Int = 16,
+    highlight: Boolean = false
 ) {
     RemoteButton(
         label = if (busyKey == key) "…" else key.label,
         textSize = textSize,
+        highlight = highlight,
         onClick = { onPress(key) }
     )
 }

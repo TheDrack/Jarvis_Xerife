@@ -179,6 +179,20 @@ public final class VoiceCommandTest {
         kind(VoiceCommand.Kind.SCREEN_WAKE, "liga a tela");
         kind(VoiceCommand.Kind.VOLUME_MUTE, "desliga o som");
 
+        // Historico de voz do Remote (26-30/12/2026).
+        kind(VoiceCommand.Kind.RESUME, "aperte o play");
+        kind(VoiceCommand.Kind.RESUME, "aperta o play");
+        kind(VoiceCommand.Kind.PAUSE, "aperte o pause");
+        kind(VoiceCommand.Kind.PROFILE_ADULT,
+                "abre no meu perfil sai do YouTube Kids");
+        kind(VoiceCommand.Kind.PROFILE_ADULT, "sai do YouTube Kids");
+        kind(VoiceCommand.Kind.PROFILE_ADULT, "coloca no meu perfil");
+        kind(VoiceCommand.Kind.PROFILE_KIDS, "troca pro perfil kids");
+        kind(VoiceCommand.Kind.PROFILE_PICKER, "quem esta assistindo");
+        kind(VoiceCommand.Kind.PLAY_MEDIA,
+                "Abrir Galinha Pintadinha no YouTube");
+        kind(VoiceCommand.Kind.POWER_OFF, "desligar no power");
+
         System.out.println("VoiceCommandTest OK (" + checks + " checks)");
     }
 }

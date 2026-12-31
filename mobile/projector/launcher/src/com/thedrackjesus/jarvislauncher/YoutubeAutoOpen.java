@@ -75,6 +75,91 @@ final class YoutubeAutoOpen {
         t.start();
     }
 
+    /**
+     * Comando de perfil por voz (31/12/2026): abre o YouTube e,
+     * no modo adult, executa a receita provada de sair do Kids
+     * (LEFT LEFT UP UP UP, RIGHT RIGHT OK) so com frame Kids
+     * confirmado ou, sem captura, declarando a degradacao no log
+     * e no estado. kids/picker abrem "Quem esta assistindo?" sem
+     * fingir escolha feita. Assincrono; estado em youtube_auto_*.
+     */
+    static boolean switchProfile(Context ctx, final String mode) {
+        final Context app = ctx.getApplicationContext();
+        Intent launch = app.getPackageManager()
+                .getLeanbackLaunchIntentForPackage(YT);
+        if (launch == null) {
+            launch = app.getPackageManager()
+                    .getLaunchIntentForPackage(YT);
+        }
+        if (launch == null) return false;
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        app.startActivity(launch);
+        setState(app, "trocando_perfil",
+                "adult".equals(mode)
+                        ? "Saindo do Kids pro seu perfil…"
+                        : "Abrindo quem está assistindo…");
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    Thread.sleep(5000L);
+                    if ("adult".equals(mode)
+                            && CaptureManager.isActive()
+                            && !isKidsFrame()) {
+                        setState(app, "tocando",
+                                "Já estava fora do perfil Kids.");
+                        State.log(app, "youtube_auto profile_adult"
+                                + " already_adult=true");
+                        return;
+                    }
+                    if ("adult".equals(mode)
+                            && !CaptureManager.isActive()) {
+                        State.log(app, "youtube_auto"
+                                + " observation_degraded"
+                                + " reason=capture_unavailable"
+                                + " action=profile_adult_recipe");
+                    }
+                    int[] toPicker = {21, 21, 19, 19, 19};
+                    for (int code : toPicker) {
+                        key(app, code);
+                        Thread.sleep(500L);
+                    }
+                    Thread.sleep(1500L);
+                    if ("adult".equals(mode)) {
+                        int[] toAdult = {22, 22, 23};
+                        for (int code : toAdult) {
+                            key(app, code);
+                            Thread.sleep(500L);
+                        }
+                        Thread.sleep(3000L);
+                        boolean stillKids = CaptureManager.isActive()
+                                && isKidsFrame();
+                        setState(app, stillKids ? "erro" : "tocando",
+                                stillKids
+                                        ? "Ainda está no Kids; confere "
+                                                + "na tela."
+                                        : "Perfil trocado.");
+                        State.log(app, "youtube_auto profile_adult"
+                                + " still_kids=" + stillKids);
+                    } else {
+                        setState(app, "tocando",
+                                "Quem está assistindo aberto; "
+                                        + "escolhe o perfil na tela.");
+                        State.log(app, "youtube_auto profile_picker"
+                                + " mode=" + mode);
+                    }
+                } catch (Exception e) {
+                    setState(app, "erro",
+                            "Não consegui trocar de perfil ("
+                                    + e.getClass().getSimpleName()
+                                    + ").");
+                }
+            }
+        }, "jarvis-youtube-profile");
+        t.setDaemon(true);
+        t.start();
+        return true;
+    }
+
     static JSONObject statusJson() throws Exception {
         JSONObject o = new JSONObject();
         o.put("youtube_auto_state", state);

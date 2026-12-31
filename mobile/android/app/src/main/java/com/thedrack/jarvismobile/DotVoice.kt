@@ -90,6 +90,24 @@ object DotOutcome {
         return Verdict("ok", answer)
     }
 
+    /**
+     * Fala de resposta curta para comando executado (historico do
+     * Remote, 26-30/12/2026: TTS de resposta somava 2-16 s depois
+     * de comando ja feito). Primeira frase, teto de 80 chars; o
+     * registro tres lados guarda o texto completo.
+     */
+    fun shortReply(answer: String): String {
+        val clean = answer.trim()
+        if (clean.length <= 80) return clean
+        val firstSentence = clean.substringBefore(". ").trim()
+        val candidate = if (firstSentence.length in 1..80) {
+            firstSentence + "."
+        } else {
+            clean.take(80).substringBeforeLast(" ").trim() + "."
+        }
+        return candidate
+    }
+
     private fun withSuffix(answer: String, suffix: String): String =
         if (answer.contains(suffix.trim())) answer else answer.trimEnd() + suffix
 }
@@ -145,6 +163,7 @@ class DotVoiceStore(private val ctx: Context) {
         // Revogar apaga registro local e fila de supervisão pendente:
         // nada redigido espera no aparelho sem consentimento.
         if (!given) editor.remove(KEY_LOG).remove(KEY_PENDING)
+            .remove(ControlTraceStore.KEY_TRACE)
         editor.apply()
     }
 
