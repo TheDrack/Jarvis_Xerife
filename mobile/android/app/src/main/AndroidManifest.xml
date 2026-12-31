@@ -141,6 +141,18 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Rota provada pelo leitor de QR do Google (31/12/2026):
+                 QR do projetor -> link interno /remote/setup -> a
+                 pagina abre jarvisremote://connect. O Mobile registra
+                 o mesmo esquema (e o proprio jarvismobile) para
+                 receber dono/cliente no lugar do Remote antigo. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="jarvisremote" android:host="connect" />
+                <data android:scheme="jarvismobile" android:host="connect" />
+            </intent-filter>
         </activity>
         <!-- Coletor de QR por foto: arquivo temporario no cache
              privado para a camera gravar a foto; apagado apos a

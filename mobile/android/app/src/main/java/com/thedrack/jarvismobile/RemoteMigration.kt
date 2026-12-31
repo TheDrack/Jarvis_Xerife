@@ -48,13 +48,18 @@ object QrConnect {
             get() = if (pairCode.isNotEmpty()) Mode.CLIENT else Mode.OWNER
     }
 
-    private const val SCHEME = "jarvisremote"
+    // jarvisremote: esquema historico que a pagina de setup do
+    // projetor abre (provado pelo leitor do Google em 31/12/2026:
+    // QR -> link interno -> setup -> deep link). O Mobile registra
+    // o MESMO esquema para receber a configuracao no lugar do
+    // Remote antigo; jarvismobile e o esquema proprio futuro.
+    private val SCHEMES = listOf("jarvisremote", "jarvismobile")
     private const val HOST = "connect"
 
     fun parse(text: String?): Target? {
         if (text == null) return null
         val s = text.trim()
-        if (s.startsWith("$SCHEME://")) return parseDeepLink(s)
+        if (SCHEMES.any { s.startsWith("$it://") }) return parseDeepLink(s)
         // http://<ip-privado>:<porta>/remote/setup?t=.. ou ?c=..
         if (!s.startsWith("http://")) return null
         val rest = s.removePrefix("http://")
@@ -77,8 +82,8 @@ object QrConnect {
     }
 
     private fun parseDeepLink(uri: String): Target? {
-        val prefix = "$SCHEME://$HOST"
-        if (!uri.startsWith(prefix)) return null
+        val prefix = SCHEMES.map { "$it://$HOST" }
+            .firstOrNull { uri.startsWith(it) } ?: return null
         val rest = uri.substring(prefix.length)
         if (!rest.startsWith("?")) return null
         val query = parseQuery(rest.substring(1))
