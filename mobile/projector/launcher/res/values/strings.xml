@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_description">Automação Jarvis do projetor: lê a interface e executa gestos somente com os gates do dono. App proibido ou sensível nunca é lido nem tocado.</string>
+</resources>

@@ -1278,6 +1278,13 @@ final class LanServer {
         o.put("account_types", accountTypes);
         try { o.put("bluetooth", BluetoothControl.status(appContext)); }
         catch (Exception e) { o.put("bluetooth_error", e.getClass().getSimpleName()); }
+        o.put("a11y_connected", JarvisAccessibilityService.isConnected());
+        o.put("a11y_paused", State.a11yPaused(appContext));
+        o.put("a11y_blocked_packages_count",
+                State.a11yBlockedPackages(appContext).size());
+        o.put("a11y_kill_switch_packages_count",
+                State.a11yKillSwitchPackages(appContext).size());
+        o.put("a11y_screenshot_retention", "none_returned_only");
         if (lite) return o;
         o.put("projector", ProjectorTools.statusJson(appContext));
         java.util.List<AppCatalog.AppEntry> catalog =
@@ -1819,6 +1826,13 @@ final class LanServer {
             while (adKeys.hasNext()) {
                 String k = adKeys.next();
                 out.put(k, adSkip.opt(k));
+            }
+        } else if (action.startsWith("a11y_")) {
+            JSONObject a11y = a11yCommand(action, req, callerOwner, presented);
+            java.util.Iterator<String> a11yKeys = a11y.keys();
+            while (a11yKeys.hasNext()) {
+                String k = a11yKeys.next();
+                out.put(k, a11y.opt(k));
             }
         } else if ("capture_status".equals(action)) {
             out.put("ok", true);
@@ -3113,6 +3127,146 @@ final class LanServer {
             helperHoverSocket.send(new java.net.DatagramPacket(b, b.length,
                     java.net.InetAddress.getByName("127.0.0.1"), 18769));
         } catch (Exception ignored) {}
+    }
+
+    /** Pedido ao helper com resposta textual (A11Y_* devolve estado). */
+    private synchronized String helperRequest(String msg, int timeoutMs) {
+        try {
+            if (helperSocket == null || helperSocket.isClosed()) {
+                helperSocket = new java.net.DatagramSocket();
+            }
+            helperSocket.setSoTimeout(timeoutMs);
+            java.net.InetAddress loop =
+                    java.net.InetAddress.getByName("127.0.0.1");
+            byte[] b = (InputHelperBootstrap.authPrefix(appContext)
+                    + msg).getBytes(StandardCharsets.UTF_8);
+            helperSocket.send(new java.net.DatagramPacket(
+                    b, b.length, loop, 18769));
+            byte[] buf = new byte[512];
+            java.net.DatagramPacket reply =
+                    new java.net.DatagramPacket(buf, buf.length);
+            helperSocket.receive(reply);
+            String r = new String(reply.getData(), 0, reply.getLength(),
+                    StandardCharsets.UTF_8).trim();
+            helperAlive = r.startsWith("OK") || r.startsWith("PONG");
+            helperLastAckTs = System.currentTimeMillis();
+            return r;
+        } catch (Exception e) {
+            helperAlive = false;
+            return "";
+        } finally {
+            try {
+                if (helperSocket != null) helperSocket.setSoTimeout(300);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /**
+     * Canal de acessibilidade tipado (paridade MuseDive). Habilitar
+     * passa pelo helper shell com componente fixo, preservando
+     * servicos existentes e com read-back; se a build recusar, o erro
+     * declara o estado real e os comandos internos seguem principais.
+     * Rotulo sensivel: dono ja e a aprovacao; IA pareada precisa de
+     * digest do comando exato, uso unico.
+     */
+    private JSONObject a11yCommand(String action, JSONObject req,
+            boolean callerOwner, String presented) throws Exception {
+        long started = System.currentTimeMillis();
+        JSONObject out = new JSONObject();
+        if ("a11y_status".equals(action)) {
+            out = JarvisAccessibilityService.statusJson(appContext);
+            String helper = helperRequest("A11Y_STATUS", 3000);
+            out.put("a11y_helper_reply", helper.isEmpty()
+                    ? "helper_down" : helper);
+        } else if ("a11y_enable".equals(action)
+                || "a11y_disable".equals(action)) {
+            String helper = helperRequest(
+                    "a11y_enable".equals(action) ? "A11Y_ENABLE" : "A11Y_DISABLE",
+                    5000);
+            out.put("ok", helper.startsWith("OK"));
+            out.put("a11y_helper_reply", helper.isEmpty()
+                    ? "helper_down" : helper);
+            out.put("a11y_connected",
+                    JarvisAccessibilityService.isConnected());
+            out.put("physical_proof", helper.startsWith("OK")
+                    ? "settings_readback_ok_service_may_need_moment"
+                    : "pending_projector_on_or_build_refused");
+            if (!helper.startsWith("OK")) {
+                out.put("error", helper.isEmpty()
+                        ? "helper_down" : "a11y_enable_refused_by_build");
+            }
+        } else if ("a11y_pause".equals(action)) {
+            State.setA11yPaused(appContext, true);
+            out.put("ok", true);
+            out.put("a11y_paused", true);
+        } else if ("a11y_resume".equals(action)) {
+            State.setA11yPaused(appContext, false);
+            out.put("ok", true);
+            out.put("a11y_paused", false);
+        } else if ("a11y_stop".equals(action)) {
+            JarvisAccessibilityService.stopAutomation(appContext);
+            out.put("ok", true);
+            out.put("a11y_paused", true);
+            out.put("a11y_connected",
+                    JarvisAccessibilityService.isConnected());
+        } else if ("a11y_configure".equals(action)) {
+            // Escopo admin no AgentAccess: so o dono chega aqui.
+            if (req.has("blocked_packages")) {
+                State.setA11yBlockedPackages(appContext,
+                        req.optString("blocked_packages", ""));
+            }
+            if (req.has("kill_switch_packages")) {
+                State.setA11yKillSwitchPackages(appContext,
+                        req.optString("kill_switch_packages", ""));
+            }
+            out.put("ok", true);
+            out.put("a11y_blocked_packages_count",
+                    State.a11yBlockedPackages(appContext).size());
+            out.put("a11y_kill_switch_packages_count",
+                    State.a11yKillSwitchPackages(appContext).size());
+        } else if ("a11y_snapshot".equals(action)) {
+            out = JarvisAccessibilityService.snapshot();
+        } else if ("a11y_screenshot".equals(action)) {
+            out = JarvisAccessibilityService.screenshot();
+        } else if ("a11y_action".equals(action)) {
+            JSONObject inner = req.optJSONObject("a11y");
+            if (inner == null) {
+                out.put("ok", false);
+                out.put("error", "a11y_object_required");
+            } else if (callerOwner) {
+                out = JarvisAccessibilityService.action(inner, true);
+            } else {
+                JSONObject probe =
+                        JarvisAccessibilityService.action(inner, false);
+                if (!"confirmation_required".equals(
+                        probe.optString("error"))) {
+                    out = probe;
+                } else {
+                    String reason = AgentAccess.verifyAndConsumeDigestApproval(
+                            appContext,
+                            AgentAccess.clientIdFor(appContext, presented),
+                            action,
+                            AgentAccess.argumentsOf(req, "approval_id"),
+                            req.optString("approval_id", null));
+                    if ("ok".equals(reason)) {
+                        out = JarvisAccessibilityService.action(inner, true);
+                    } else {
+                        out = probe;
+                        out.put("digest_approval", reason);
+                    }
+                }
+            }
+        } else {
+            out.put("ok", false);
+            out.put("error", "unsupported_action");
+        }
+        String result = out.optString("error").isEmpty()
+                ? (out.optBoolean("ok", false) ? "ok" : "refused")
+                : out.optString("error");
+        State.a11yTrace(appContext, action, result,
+                System.currentTimeMillis() - started);
+        return out;
     }
 
     private JSONObject remoteAction(String action, JSONObject req)

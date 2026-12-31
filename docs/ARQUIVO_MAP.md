@@ -301,6 +301,9 @@ graph LR
     mobile_projector_launcher_res["<b>res</b>"]
     class mobile_projector_launcher_res support
     mobile_projector_launcher --> mobile_projector_launcher_res
+    mobile_projector_launcher_res_values["<b>values</b>"]
+    class mobile_projector_launcher_res_values support
+    mobile_projector_launcher_res --> mobile_projector_launcher_res_values
     mobile_projector_launcher_res_xml["<b>xml</b>"]
     class mobile_projector_launcher_res_xml support
     mobile_projector_launcher_res --> mobile_projector_launcher_res_xml
