@@ -29,6 +29,11 @@ public class BootReceiver extends BroadcastReceiver {
             LauncherService.scheduleRelaunch(context, 180 * 1000L, 14,
                     "post-" + action);
             LauncherService.scheduleJobs(context);
+            // Atualização automática: verifica ao ligar (janela de
+            // 6h) e avisa só no banner da Home, sem trazer a Home
+            // pra frente nem tirar vídeo da tela. Instala sozinha
+            // apenas dono/manutenção + Device Owner.
+            LauncherUpdater.onBoot(context);
         }
     }
 }

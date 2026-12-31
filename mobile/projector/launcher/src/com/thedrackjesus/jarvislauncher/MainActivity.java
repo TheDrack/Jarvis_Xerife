@@ -373,6 +373,7 @@ public class MainActivity extends Activity {
     private TextView pendingView;
     private GridView grid;
     private Button transmitButton;
+    private Button updateButton;
     private String connectPhoneReturn = "settings";
     // QR so com codigo escopado (primeiro uso automatico e
     // recuperacao), mesmo em modo dono: chave-mestra no QR so
@@ -555,6 +556,10 @@ public class MainActivity extends Activity {
         instance = this;
         foreground = true;
         LauncherService.start(this);
+        // Health pós-atualização: Home de pé + serviço LAN iniciado
+        // provam a versão nova; sem isso dentro da janela, a volta
+        // ao APK anterior é oferecida (nunca silenciosa).
+        LauncherUpdater.markHealthOk(this);
         reloadApps();
         if ("approved_official_open".equals(State.approvalStatus(this))
                 && "uninstall".equals(State.approvalKind(this))) {
@@ -987,6 +992,29 @@ public class MainActivity extends Activity {
         qrLp.leftMargin = dp(10);
         header.addView(qrButton, qrLp);
 
+        // Atualização automática (31/12/2026): botão visível na
+        // Home, alcançável com o controle físico (D-pad + OK).
+        // Um OK verifica; havendo versão nova, baixa, confere
+        // assinatura/SHA-256 e instala. Sem digitar URL, sem
+        // baixar APK na mão.
+        updateButton = footerButton(
+                LauncherUpdate.buttonLabel(LauncherUpdater.offer(this),
+                        LauncherUpdater.currentVersionCode(this),
+                        LauncherUpdater.isBusy()),
+                new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                onUpdateButtonClicked();
+            }
+        });
+        updateButton.setTextSize(18);
+        LinearLayout.LayoutParams updateLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        updateLp.leftMargin = dp(10);
+        header.addView(updateButton, updateLp);
+
         LinearLayout clockBox = new LinearLayout(this);
         clockBox.setOrientation(LinearLayout.VERTICAL);
         clockBox.setGravity(Gravity.END);
@@ -1247,6 +1275,12 @@ public class MainActivity extends Activity {
         statusView.setText(cachedFullStatus + "   Transmissão: "
                 + (CaptureManager.isActive() ? "ATIVA" : "desligada"));
         if (transmitButton != null) transmitButton.setText(transmitLabel());
+        if (updateButton != null) {
+            updateButton.setText(LauncherUpdate.buttonLabel(
+                    LauncherUpdater.offer(this),
+                    LauncherUpdater.currentVersionCode(this),
+                    LauncherUpdater.isBusy()));
+        }
 
         String message = State.message(this);
         if (message == null || message.isEmpty()) {
@@ -1264,6 +1298,50 @@ public class MainActivity extends Activity {
                     + "  •  OK aqui abre o cartão Aprovar/Recusar");
             pendingView.setVisibility(View.VISIBLE);
         }
+    }
+
+    /**
+     * Um OK no botão Atualização automática: se já há versão nova
+     * conhecida, baixa/confere/instala; senão verifica a release e
+     * declara o estado no banner da Home. Cliente confirma com
+     * este OK; dono/manutenção + Device Owner instala sozinho na
+     * verificação ao ligar (LauncherUpdater).
+     */
+    private void onUpdateButtonClicked() {
+        LauncherUpdate.Offer offer = LauncherUpdater.offer(this);
+        int current = LauncherUpdater.currentVersionCode(this);
+        LauncherUpdater.Listener listener =
+                new LauncherUpdater.Listener() {
+            @Override public void onUpdateState(final String status) {
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        State.setMessage(MainActivity.this, status);
+                        refreshHeader();
+                    }
+                });
+            }
+        };
+        if (LauncherUpdate.isNewer(offer, current)) {
+            LauncherUpdater.installAsync(this, listener);
+        } else {
+            LauncherUpdater.checkAsync(this, true, listener);
+        }
+        refreshHeader();
+    }
+
+    private void onRollbackClicked() {
+        LauncherUpdater.rollbackAsync(this,
+                new LauncherUpdater.Listener() {
+            @Override public void onUpdateState(final String status) {
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        State.setMessage(MainActivity.this, status);
+                        detail(status);
+                        refreshHeader();
+                    }
+                });
+            }
+        });
     }
 
     /**
@@ -4013,6 +4091,29 @@ public class MainActivity extends Activity {
     }
 
     private void fillTools(LinearLayout list) {
+        addItem(list, LauncherUpdate.buttonLabel(
+                        LauncherUpdater.offer(this),
+                        LauncherUpdater.currentVersionCode(this),
+                        LauncherUpdater.isBusy()),
+                LauncherUpdater.status(this),
+                new ItemAction() {
+                    public void run() { onUpdateButtonClicked(); }
+                });
+        if (LauncherUpdater.previousVersionCode(this) > 0) {
+            addItem(list, "Voltar ao Launcher anterior (build "
+                            + LauncherUpdater.previousVersionCode(this)
+                            + ")",
+                    LauncherUpdater.rollbackOffered(this)
+                            ? "A versão nova não provou health: um OK "
+                                    + "volta ao APK anterior guardado"
+                            : "APK anterior guardado no aparelho; um "
+                                    + "OK tenta voltar (downgrade sem "
+                                    + "Device Owner pode ser recusado "
+                                    + "pelo Android, com o erro exato)",
+                    new ItemAction() {
+                        public void run() { onRollbackClicked(); }
+                    });
+        }
         addItem(list, "Atalhos / box do canto: "
                         + (OverlayHud.isShowing() ? "aberta"
                         : OverlayHud.isHandleShowing() ? "alça \u2261 J visível" : "desligada"),
