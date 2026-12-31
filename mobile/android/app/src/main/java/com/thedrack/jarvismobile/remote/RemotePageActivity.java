@@ -3253,6 +3253,21 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         // meio, 3 pontos (configuracoes) canto superior direito.
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
+        // Fechar a pagina de controle e voltar a Home do Mobile
+        // (pedido do Comandante, 31/12/2026): a esquerda do
+        // Reconectar, mesma altura das outras celulas.
+        Button closeButton = button("\u2715", new View.OnClickListener() {
+            @Override public void onClick(View v) { finish(); }
+        });
+        closeButton.setTextSize(20);
+        closeButton.setSingleLine(true);
+        closeButton.setPadding(0, 0, 0, 0);
+        closeButton.setContentDescription(
+                "Fechar controle e voltar ao Jarvis Mobile");
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(
+                0, dp(56), 0.55f);
+        closeLp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        header.addView(closeButton, closeLp);
         primaryButton = button("\uD83D\uDD35 Bluetooth", new View.OnClickListener() {
             @Override public void onClick(View v) { primaryAction(); }
         });
