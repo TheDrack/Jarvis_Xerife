@@ -411,3 +411,28 @@ def test_product_mode_owner_client_contract():
     remote_main = _read(REMOTE_PKG / "MainActivity.java")
     assert "/pair/show-connect" in remote_main
     assert "Sem controle? Pedir pareamento" in remote_main
+
+
+def test_button_attempts_leave_trace_and_ack_after_execution():
+    """31/12/2026: D-pad morto sem rastro. ACK do UDP era de
+    chegada, resultado da injecao descartado, Remote marcava
+    sucesso falso e o bootstrap sem jar embutido morria calado."""
+    server = _read(LAUNCHER_PKG / "LanServer.java")
+    state = _read(LAUNCHER_PKG / "State.java")
+    bootstrap = _read(LAUNCHER_PKG / "InputHelperBootstrap.java")
+    assert "buttonTrace" in state and "button_trace" in state
+    assert "button_trace_tail" in server
+    # ACK com resultado real, nao so recebimento
+    assert "sendUdpResult" in server and '"ERR "' in server
+    assert "agent_paused" in server
+    # Falha de tecla nomeia helper/bootstrap e religa o helper
+    assert "helper_error" in server and "InputHelperBootstrap.kick" in server
+    # APK sem jar: reusa o do aparelho ou nomeia a causa
+    assert "bootstrap_error_helper_jar_missing" in bootstrap
+    assert "/data/local/tmp/jarvis-input-helper.jar" in bootstrap
+    # Remote: sem sucesso falso, falha registrada com erro exato
+    udp = _read(REMOTE_PKG / "UdpChannel.java")
+    main = _read(REMOTE_PKG / "MainActivity.java")
+    assert "ERR " in udp and "no_ack_timeout" in udp
+    assert "button_attempt" in main
+    assert "noteFallback(act, true, 0, 0)" not in main

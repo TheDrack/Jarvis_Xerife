@@ -37,34 +37,39 @@ object JarvisApi {
      * Envia texto ao núcleo Jarvis (POST /v1/message).
      * Lança IllegalArgumentException para texto vazio ou longo demais.
      */
-    fun sendMessage(context: Context, text: String): ChatReply {
+    fun sendMessage(
+        context: Context, text: String, readTimeoutMs: Int = 8_000
+    ): ChatReply {
         val trimmed = text.trim()
         require(trimmed.isNotEmpty()) { "Digite uma mensagem." }
         require(trimmed.length <= MAX_MESSAGE_CHARS) { "Mensagem longa demais (máximo $MAX_MESSAGE_CHARS caracteres)." }
         val body = JSONObject().put("text", trimmed).toString()
-        val result = MobilePushClient.authenticatedRequest(context, "/v1/message", "POST", body)
+        val result = MobilePushClient.authenticatedRequest(
+            context, "/v1/message", "POST", body, readTimeoutMs
+        )
             ?: return ChatReply(false, "", "Sem conexão com o Jarvis.")
         return JarvisParsing.parseChatReply(result.code, result.body)
     }
 
     /**
-     * Cérebro de voz do DOT: POST /v1/voice/chat primeiro (teto falável
-     * de 12s no servidor, 20s de leitura aqui), fallback honesto para
-     * /v1/message só quando o cérebro de voz está desativado (503).
-     * Erros distintos: timeout do agente não é falta de conexão --
-     * era essa confusão que fazia o DOT responder "sem conexão".
+     * Cérebro de voz do DOT: POST /v1/voice/chat com teto curto
+     * declarado (12s, historico do Remote: fallback silencioso de
+     * 14s+ era o gargalo). Timeout/sessao/rede viram erro curto
+     * falado na hora, sem segunda espera longa; fallback para
+     * /v1/message so quando o cerebro de voz esta desativado
+     * (503), tambem com teto curto.
      */
     fun sendVoiceMessage(context: Context, text: String): VoiceReply {
         val trimmed = text.trim().take(500)
         if (trimmed.isEmpty()) return VoiceReply(false, "", "Não ouvi o comando.", "nenhum")
         val body = JarvisParsing.voicePayload(trimmed)
         val result = MobilePushClient.authenticatedRequestDetailed(
-            context, "/v1/voice/chat", "POST", body, readTimeoutMs = 20_000
+            context, "/v1/voice/chat", "POST", body, readTimeoutMs = 12_000
         )
         val reply = JarvisParsing.parseVoiceReply(result.code, result.body, result.failure)
         if (reply.success || result.code != 503) return reply
         // Cérebro de voz desativado: caminho antigo, declarado.
-        val fallback = sendMessage(context, trimmed)
+        val fallback = sendMessage(context, trimmed, readTimeoutMs = 6_000)
         return VoiceReply(
             fallback.success, fallback.text, fallback.error,
             agent = if (fallback.success) "agente (fallback)" else "nenhum"

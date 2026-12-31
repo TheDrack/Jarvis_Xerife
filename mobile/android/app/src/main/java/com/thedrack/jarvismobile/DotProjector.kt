@@ -437,6 +437,169 @@ class DotProjectorClient(private val ctx: Context) {
     }
 
     /**
+     * Conecta pelo QR lido na tela do projetor (migração do
+     * Remote, 31/12/2026). Valida ANTES de salvar: QR velho ou de
+     * outro aparelho não sobrescreve a configuração anterior.
+     * - Cliente: código de uso único vira cliente escopado
+     *   `remote` via /pair/claim (a chave-mestra nunca viaja).
+     * - Dono: IP+token do QR; token só é guardado (cifrado, como
+     *   os outros) depois de o projetor aceitar o status lite.
+     * Token nunca aparece em mensagem, log ou UI.
+     */
+    fun connectFromQr(target: QrConnect.Target): PairResult {
+        if (target.mode == QrConnect.Mode.CLIENT) {
+            val reply = httpPost(
+                target.ip, target.port, "/pair/claim", null,
+                DotProjectorContract.pairClaimPayload(target.pairCode, "remote")
+            ) ?: return PairResult.Failed(
+                "Li o QR Code, mas o projetor não respondeu nesse " +
+                    "endereço. Mesmo Wi-Fi? Ele pode ter mudado de IP: " +
+                    "gere um QR novo na tela dele."
+            )
+            val root = runCatching { JSONObject(reply.second) }.getOrNull()
+            if (reply.first !in 200..299 || root == null ||
+                !root.optBoolean("ok", false) ||
+                root.optString("token").isBlank()
+            ) {
+                return PairResult.Failed(
+                    "Li o QR Code, mas o código venceu ou já foi usado. " +
+                        "Ele se renova sozinho na tela do projetor: leia o novo."
+                )
+            }
+            val deviceId = root.optString("device_id")
+            if (deviceId.isBlank()) {
+                return PairResult.Failed(
+                    "O projetor aceitou o código, mas não declarou a " +
+                        "identidade dele; não salvei nada. Tenta de novo."
+                )
+            }
+            remoteStore.save(
+                DotProjectorStore.Pairing(
+                    ip = target.ip,
+                    port = target.port,
+                    deviceId = deviceId,
+                    clientId = root.optString("client_id"),
+                    token = root.optString("token"),
+                    pairedDeviceId = root.optString("paired_device_id")
+                )
+            )
+            return PairResult.Paired(deviceId)
+        }
+        // Modo dono: valida o token no projetor antes de guardar.
+        val status = httpGet(
+            target.ip, target.port, "/status?lite=1", target.token
+        )
+        if (status == null || status.first !in 200..299) {
+            return PairResult.Failed(
+                "Li o QR Code, mas o projetor não aceitou: ele pode " +
+                    "estar antigo. No projetor, abra Home → 📷 Conectar " +
+                    "celular para gerar um novo e leia de novo. A " +
+                    "configuração anterior ficou intacta."
+            )
+        }
+        val health = httpGet(target.ip, target.port, "/health", null)
+        val deviceId = health?.let {
+            runCatching { JSONObject(it.second) }.getOrNull()
+                ?.optString("device_id")
+        }.orEmpty()
+        if (deviceId.isBlank()) {
+            return PairResult.Failed(
+                "O projetor aceitou, mas não declarou a identidade " +
+                    "dele; não salvei nada. Tenta de novo."
+            )
+        }
+        remoteStore.save(
+            DotProjectorStore.Pairing(
+                ip = target.ip,
+                port = target.port,
+                deviceId = deviceId,
+                clientId = "",
+                token = target.token,
+                pairedDeviceId = ""
+            )
+        )
+        return PairResult.Paired(deviceId)
+    }
+
+    /**
+     * Recuperação sem controle físico (migração do Remote,
+     * 31/12/2026): descobre o projetor na LAN e pede que ele
+     * mostre o código/QR na tela dele (POST /pair/show-connect).
+     * O código só aparece lá; a resposta não carrega credencial.
+     * Devolve a mensagem falável já julgada, com a espera do rate
+     * limit declarada quando for o caso.
+     */
+    fun requestRecoveryPairing(): String {
+        val candidates = discover()
+        if (candidates.isEmpty()) {
+            return "Não achei o projetor na rede. Confira se ele está " +
+                "ligado (luz azul) e no mesmo Wi-Fi do celular."
+        }
+        var lastFailure: String? = null
+        for (candidate in candidates) {
+            val reply = httpPost(
+                candidate.ip, candidate.port, "/pair/show-connect",
+                null, ShowConnect.payload(), readTimeoutMs = 8_000
+            ) ?: continue
+            val outcome = ShowConnect.judge(reply.first, reply.second)
+            if (outcome is ShowConnect.Outcome.Failed) {
+                lastFailure = ShowConnect.message(outcome)
+                continue
+            }
+            return ShowConnect.message(outcome)
+        }
+        return lastFailure
+            ?: "Não achei o projetor na rede. Confira luz azul e mesmo Wi-Fi."
+    }
+
+    /**
+     * Diagnóstico do Mobile para o projetor (companion_diagnostic,
+     * migração do Remote): manual ou automático em falha de canal.
+     * Escopo `remote` no Launcher — vai pela credencial do
+     * controle, nunca pela do DOT. Corpo enxugado por contrato
+     * (histórico ≤ 5.000 chars, cabe nos 8 KiB antigos), sem texto
+     * de tela nem digitado. Devolve a mensagem falável.
+     */
+    fun sendDiagnostic(auto: Boolean, status: String): String {
+        val pairing = remoteStore.pairing()
+            ?: return "Diagnóstico não enviado: o controle ainda não " +
+                "está pareado (o diagnóstico exige a credencial do " +
+                "controle). Pareie pelo QR, pelo código da tela ou " +
+                "pelo botão de recuperação."
+        val payload = MobileDiagnostic.build(
+            appVersion = appVersionName(),
+            status = status,
+            usage = MobileUsage.log.snapshot(System.currentTimeMillis()) +
+                " " + MobileLatency.stats.summary(),
+            history = MobileUsage.log.historyText(),
+            auto = auto
+        )
+        return when (val result = postCmd(
+            pairing, payload, readTimeoutMs = 8_000, owner = remoteStore
+        )) {
+            is CmdResult.Reply -> {
+                val root = runCatching { JSONObject(result.body) }.getOrNull()
+                if (result.code in 200..299 &&
+                    root?.optBoolean("ok", false) == true
+                ) {
+                    "Diagnóstico recebido pelo projetor."
+                } else {
+                    val error = root?.optString("error").orEmpty()
+                    "Diagnóstico recusado pelo projetor" +
+                        if (error.isNotBlank()) ": $error." else "."
+                }
+            }
+            is CmdResult.TransportFailed ->
+                "Diagnóstico não chegou: ${result.reason}."
+        }
+    }
+
+    private fun appVersionName(): String = runCatching {
+        @Suppress("DEPRECATION")
+        ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+    }.getOrNull().orEmpty().ifBlank { "desconhecida" }
+
+    /**
      * Executa o comando de mídia no projetor. Falha de transporte no
      * endereço guardado redescobre pelo device_id e tenta uma vez no
      * endereço novo; timeout depois de enviar NÃO reexecuta (o
@@ -473,7 +636,8 @@ class DotProjectorClient(private val ctx: Context) {
                 RemoteControlContract.NOT_PAIRED_REASON
             )
         val payload = RemoteControlContract.remoteKeyPayload(key)
-        return when (val result = postCmd(
+        val startedMs = System.currentTimeMillis()
+        val outcome = when (val result = postCmd(
             pairing, payload, readTimeoutMs = 3_000,
             owner = if (remoteStore.isPaired()) remoteStore else store
         )) {
@@ -482,6 +646,94 @@ class DotProjectorClient(private val ctx: Context) {
             is CmdResult.TransportFailed ->
                 RemoteControlContract.Outcome.Failed(result.reason)
         }
+        if (outcome is RemoteControlContract.Outcome.Executed) {
+            MobileLatency.record(
+                LatencyStats.HTTP_KEY,
+                System.currentTimeMillis() - startedMs
+            )
+        }
+        return outcome
+    }
+
+    /**
+     * Caminho rápido do botão (migração 31/12/2026, observação do
+     * Comandante: o Remote antigo responde mais rápido): datagrama
+     * UDP igual ao do Remote, IP cacheado, sem handshake e sem
+     * esperar pós-condição. Só com a credencial do controle
+     * (escopo remote, exigido pelo Launcher no UDP); sem ela
+     * devolve false e quem chama usa o HTTP com pós-condição,
+     * declarado. ACK = recebimento autenticado medido em ms,
+     * nunca "executado". Sem ACK: redescobre pelo device_id e só
+     * reenvia se o IP mudou (mesmo endereço nunca duplica a
+     * tecla); persistindo, [onNoAck] declara o motivo.
+     */
+    fun sendFast(
+        payloadJson: String,
+        onAck: (Long, Boolean, String) -> Unit,
+        onNoAck: (String) -> Unit
+    ): Boolean {
+        val pairing = remoteStore.pairing() ?: return false
+        val action = runCatching { JSONObject(payloadJson) }
+            .getOrNull()?.optString("action").orEmpty()
+        if (!FastChannel.isUdpAction(action) ||
+            FastChannel.isMoveAction(action)
+        ) return false
+        sendFastAttempt(pairing, payloadJson, onAck, onNoAck, rediscover = true)
+        return true
+    }
+
+    private fun sendFastAttempt(
+        pairing: DotProjectorStore.Pairing,
+        payloadJson: String,
+        onAck: (Long, Boolean, String) -> Unit,
+        onNoAck: (String) -> Unit,
+        rediscover: Boolean
+    ) {
+        val seq = MobileUdpChannel.send(
+            pairing.ip, pairing.token, payloadJson
+        ) { ms, ok, error ->
+            if (ok) MobileLatency.record(LatencyStats.UDP_ACK, ms)
+            onAck(ms, ok, error)
+        }
+        Thread {
+            Thread.sleep(FastChannel.ACK_TIMEOUT_MS)
+            if (!MobileUdpChannel.ackPending(seq)) return@Thread
+            MobileUdpChannel.forgetAck(seq)
+            if (rediscover) {
+                val found = DotProjectorContract.choose(
+                    discover(), pairing.deviceId
+                )
+                if (found != null &&
+                    (found.ip != pairing.ip || found.port != pairing.port)
+                ) {
+                    remoteStore.updateAddress(found.ip, found.port)
+                    sendFastAttempt(
+                        pairing.copy(ip = found.ip, port = found.port),
+                        payloadJson, onAck, onNoAck, rediscover = false
+                    )
+                    return@Thread
+                }
+            }
+            onNoAck(
+                "o projetor não confirmou o recebimento (sem ACK do " +
+                    "canal rápido); ele pode estar desligado, em outra " +
+                    "rede, ou o pareamento do controle foi revogado"
+            )
+        }.start()
+    }
+
+    /**
+     * Movimento contínuo (touchpad/laser) pelo canal rápido,
+     * latest-wins e sem esperar ACK, igual ao Remote. False sem
+     * credencial do controle: quem chama cai para o HTTP.
+     */
+    fun sendFastMove(payloadJson: String): Boolean {
+        val pairing = remoteStore.pairing() ?: return false
+        val action = runCatching { JSONObject(payloadJson) }
+            .getOrNull()?.optString("action").orEmpty()
+        if (!FastChannel.isMoveAction(action)) return false
+        MobileUdpChannel.send(pairing.ip, pairing.token, payloadJson)
+        return true
     }
 
     fun playlistUrl(): String = store.playlistUrl()
@@ -501,7 +753,8 @@ class DotProjectorClient(private val ctx: Context) {
             ?: return RemoteControlContract.ActionOutcome.Failed(
                 RemoteControlContract.NOT_PAIRED_REASON
             )
-        return when (val result = postCmd(
+        val startedMs = System.currentTimeMillis()
+        val outcome = when (val result = postCmd(
             pairing, payload, readTimeoutMs,
             owner = if (remoteStore.isPaired()) remoteStore else store
         )) {
@@ -510,6 +763,13 @@ class DotProjectorClient(private val ctx: Context) {
             is CmdResult.TransportFailed ->
                 RemoteControlContract.ActionOutcome.Failed(result.reason)
         }
+        if (outcome is RemoteControlContract.ActionOutcome.Executed) {
+            MobileLatency.record(
+                LatencyStats.HTTP_ACTION,
+                System.currentTimeMillis() - startedMs
+            )
+        }
+        return outcome
     }
 
     /**
@@ -711,6 +971,7 @@ class DotProjectorClient(private val ctx: Context) {
                 if (json != null) {
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Connection", "keep-alive")
                     val bytes = json.toByteArray(Charsets.UTF_8)
                     setFixedLengthStreamingMode(bytes.size)
                     outputStream.use { it.write(bytes) }
@@ -719,11 +980,13 @@ class DotProjectorClient(private val ctx: Context) {
             val code = conn.responseCode
             val stream = if (code >= 400) conn.errorStream else conn.inputStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            // Keep-alive (31/12/2026): corpo lido inteiro devolve a
+            // conexao ao pool; disconnect() a cada tecla forcava
+            // handshake TCP novo e era parte da lentidao vs Remote.
             code to body
         } catch (_: Exception) {
-            null
-        } finally {
             conn?.disconnect()
+            null
         }
     }
 }

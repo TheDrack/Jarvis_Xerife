@@ -40,6 +40,22 @@ final class UdpChannel {
     private static volatile long lastAckMs;
     private static volatile long lastAckSeq = -1;
     private static volatile long sent;
+    // Resultado real da execucao no projetor (ACK pos-execucao):
+    // OK <seq> ou ERR <seq> <erro>. Antes qualquer ACK era lido
+    // como sucesso e botao morto nao deixava rastro.
+    interface ResultListener {
+        void onResult(long seq, boolean ok, String error, long ms);
+    }
+    private static volatile ResultListener resultListener;
+    private static final java.util.concurrent.ConcurrentHashMap<Long, Long>
+            PENDING = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ScheduledExecutorService
+            TIMEOUTS = java.util.concurrent.Executors
+                    .newSingleThreadScheduledExecutor();
+
+    static void setResultListener(ResultListener l) {
+        resultListener = l;
+    }
 
     private UdpChannel() {}
 
@@ -61,11 +77,24 @@ final class UdpChannel {
                             s.receive(p);
                             String m = new String(p.getData(), 0,
                                     p.getLength(), StandardCharsets.UTF_8);
-                            if (m.startsWith("OK ")) {
+                            boolean okAck = m.startsWith("OK ");
+                            boolean errAck = m.startsWith("ERR ");
+                            if (okAck || errAck) {
                                 lastAckMs = System.currentTimeMillis();
+                                String rest = m.substring(
+                                        okAck ? 3 : 4).trim();
+                                String[] parts = rest.split(" ", 2);
                                 try {
-                                    lastAckSeq = Long.parseLong(
-                                            m.substring(3).trim());
+                                    long ackSeq = Long.parseLong(parts[0]);
+                                    lastAckSeq = ackSeq;
+                                    Long t0 = PENDING.remove(ackSeq);
+                                    ResultListener l = resultListener;
+                                    if (l != null && t0 != null) {
+                                        l.onResult(ackSeq, okAck,
+                                                errAck && parts.length > 1
+                                                        ? parts[1] : "",
+                                                lastAckMs - t0);
+                                    }
                                 } catch (Exception ignored) {}
                             }
                         } catch (Exception e) {
@@ -86,6 +115,19 @@ final class UdpChannel {
         final long seq = SEQ.incrementAndGet();
         String act = payload.optString("action", "");
         boolean move = act.endsWith("_move");
+        if (!move) {
+            PENDING.put(seq, System.currentTimeMillis());
+            TIMEOUTS.schedule(new Runnable() {
+                @Override public void run() {
+                    Long t0 = PENDING.remove(seq);
+                    ResultListener l = resultListener;
+                    if (t0 != null && l != null) {
+                        l.onResult(seq, false, "no_ack_timeout",
+                                System.currentTimeMillis() - t0);
+                    }
+                }
+            }, 1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+        }
         (move ? TX_MOVE : TX_BUTTON).execute(new Runnable() {
             @Override public void run() {
                 try {

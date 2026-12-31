@@ -40,6 +40,9 @@ final class VoiceCommand {
         OPEN_APP("open_app"), PLAY_MEDIA("play_media"),
         MUSICAS_BOAS("musicas_boas"),
         STOP_SPEAKING("stop_speaking"),
+        PROFILE_ADULT("profile_adult"),
+        PROFILE_KIDS("profile_kids"),
+        PROFILE_PICKER("profile_picker"),
         SCREEN_BLANK("screen_blank"), SCREEN_WAKE("screen_wake"),
         POWER_OFF("power_off");
 
@@ -152,6 +155,24 @@ final class VoiceCommand {
             return new Parsed(Kind.SCREEN_WAKE, "", 1, n);
         }
 
+        // Perfil do YouTube (historico do Remote, 26-30/12/2026):
+        // "abre no meu perfil sai do YouTube Kids" virou tocar isso
+        // no YouTube e "troca pro perfil kids" nao existia aqui.
+        // Perfil e comando de perfil, antes de midia/abrir app.
+        if (n.contains("sai do youtube kids")
+                || n.contains("sair do youtube kids")
+                || n.contains("meu perfil")) {
+            return new Parsed(Kind.PROFILE_ADULT, "", 1, n);
+        }
+        if (n.contains("perfil kids")) {
+            return new Parsed(Kind.PROFILE_KIDS, "", 1, n);
+        }
+        if (oneOf(n, "quem esta assistindo", "troca de perfil",
+                "muda de perfil", "troca o perfil",
+                "mudar de perfil", "trocar de perfil")) {
+            return new Parsed(Kind.PROFILE_PICKER, "", 1, n);
+        }
+
         // Parar de falar antes de pause: "para de falar" nao pausa video.
         if (oneOf(n, "para de falar", "pare de falar", "cala a boca",
                 "cale a boca", "fica quieto", "fique quieto",
@@ -224,7 +245,9 @@ final class VoiceCommand {
 
         if (oneOf(n, "pausa", "pausar", "pausa o video",
                 "pausar o video", "para o video", "parar o video",
-                "pausa ai", "espera ai")) {
+                "pausa ai", "espera ai", "pause",
+                "aperte o pause", "aperta o pause",
+                "aperte pause", "aperta pause")) {
             return new Parsed(Kind.PAUSE, "", 1, n);
         }
         if (oneOf(n, "proximo", "proximo video", "seguinte",
@@ -236,9 +259,14 @@ final class VoiceCommand {
                 "video de antes")) {
             return new Parsed(Kind.PREV, "", 1, n);
         }
+        // "aperte o play" caiu em fala livre no historico do
+        // Remote: play/pause e sempre comando deterministico.
         if (oneOf(n, "continua", "continuar", "retoma", "retomar",
                 "play", "toca", "tocar", "reproduz", "reproduzir",
-                "continua o video", "volta o video", "despausa")) {
+                "continua o video", "volta o video", "despausa",
+                "aperte o play", "aperta o play", "aperte play",
+                "aperta play", "da play", "solta o play",
+                "toca o play", "aperte o botao play")) {
             return new Parsed(Kind.RESUME, "", 1, n);
         }
 
