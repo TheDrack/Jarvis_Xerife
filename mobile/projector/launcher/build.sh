@@ -85,7 +85,7 @@ rm -f build/res/*.flat
   -I "$ANDROID_JAR" \
   --manifest AndroidManifest.xml \
   --min-sdk-version 26 --target-sdk-version 30 -A assets \
-  --version-code 92 --version-name 4.87 \
+  --version-code 93 --version-name 4.88 \
   build/res/*.flat
 
 echo "== javac =="

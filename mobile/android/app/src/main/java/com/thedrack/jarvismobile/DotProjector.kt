@@ -669,7 +669,7 @@ class DotProjectorClient(private val ctx: Context) {
      */
     fun sendFast(
         payloadJson: String,
-        onAck: (Long) -> Unit,
+        onAck: (Long, Boolean, String) -> Unit,
         onNoAck: (String) -> Unit
     ): Boolean {
         val pairing = remoteStore.pairing() ?: return false
@@ -685,15 +685,15 @@ class DotProjectorClient(private val ctx: Context) {
     private fun sendFastAttempt(
         pairing: DotProjectorStore.Pairing,
         payloadJson: String,
-        onAck: (Long) -> Unit,
+        onAck: (Long, Boolean, String) -> Unit,
         onNoAck: (String) -> Unit,
         rediscover: Boolean
     ) {
         val seq = MobileUdpChannel.send(
             pairing.ip, pairing.token, payloadJson
-        ) { ms ->
-            MobileLatency.record(LatencyStats.UDP_ACK, ms)
-            onAck(ms)
+        ) { ms, ok, error ->
+            if (ok) MobileLatency.record(LatencyStats.UDP_ACK, ms)
+            onAck(ms, ok, error)
         }
         Thread {
             Thread.sleep(FastChannel.ACK_TIMEOUT_MS)

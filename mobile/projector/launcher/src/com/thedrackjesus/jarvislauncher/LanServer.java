@@ -111,6 +111,7 @@ final class LanServer {
     // (segundo POWER religaria/desligaria de novo sem ele pedir).
     private volatile long lastPowerOffMs;
     private volatile boolean helperAlive;
+    private volatile String helperLastError = "";
     private java.net.DatagramSocket helperSocket;
     private java.net.DatagramSocket helperHoverSocket;
     private final java.util.LinkedHashSet<String> udpSeen =
@@ -369,7 +370,10 @@ final class LanServer {
             // descoberta continuam para o dono religar).
             if (State.agentPaused(appContext)
                     && !"ping".equals(action)) {
-                sendUdpAck(ss, pkt, req.optLong("seq", -1L));
+                State.buttonTrace(appContext, action, "udp",
+                        "failed", "agent_paused", 0);
+                sendUdpResult(ss, pkt, req.optLong("seq", -1L),
+                        false, "agent_paused");
                 return;
             }
             String sid = req.optString("sid", "");
@@ -407,17 +411,31 @@ final class LanServer {
                     lastLaserSession = sid; lastLaserSeq = seq;
                 }
             }
-            sendUdpAck(ss, pkt, seq);
-            if ("ping".equals(action)) return;
+            if ("ping".equals(action)) {
+                sendUdpAck(ss, pkt, seq);
+                return;
+            }
+            // ACK so depois de executar, com o resultado real:
+            // antes o OK saia na chegada e o erro de injecao
+            // (helper morto) era descartado em silencio -- o
+            // projetor "recebia mas nao executava" sem rastro.
+            final long udpSeq = seq;
             final Runnable task = new Runnable() {
                 @Override public void run() {
+                    long started = System.currentTimeMillis();
+                    boolean ok = false;
+                    String error = "";
                     try {
                         if (action.startsWith("remote_")) {
-                            remoteAction(action, req);
+                            JSONObject r = remoteAction(action, req);
+                            ok = r.optBoolean("ok", false);
+                            error = r.optString("error", "");
                         } else if ("laser_show".equals(action)) {
                             LaserCursor.show(appContext);
+                            ok = true;
                         } else if ("laser_hide".equals(action)) {
                             LaserCursor.hide(appContext);
+                            ok = true;
                         } else if ("laser_move".equals(action)) {
                             LaserCursor.move(appContext,
                                     req.optDouble("x", 0.5),
@@ -425,9 +443,23 @@ final class LanServer {
                                     req.optDouble("smooth", 20.0));
                             helperHover(LaserCursor.pixelX(),
                                     LaserCursor.pixelY());
+                            ok = true;
                         }
-                        udpExecuted++;
-                    } catch (Exception ignored) {}
+                    } catch (Exception e) {
+                        error = "exception_" + e.getClass().getSimpleName();
+                    }
+                    if (ok) udpExecuted++;
+                    if (!action.endsWith("_move")) {
+                        State.buttonTrace(appContext,
+                                action + ":" + req.optString("key", ""),
+                                "udp", ok ? "ok" : "failed",
+                                ok ? "" : (error.isEmpty()
+                                        ? "execution_failed" : error),
+                                System.currentTimeMillis() - started);
+                    }
+                    sendUdpResult(ss, pkt, udpSeq, ok,
+                            ok ? "" : (error.isEmpty()
+                                    ? "execution_failed" : error));
                 }
             };
             if (move) {
@@ -451,6 +483,18 @@ final class LanServer {
                     }
                 });
             }
+        } catch (Exception ignored) {}
+    }
+
+    private void sendUdpResult(java.net.DatagramSocket ss,
+            java.net.DatagramPacket pkt, long seq,
+            boolean ok, String error) {
+        try {
+            String msg = ok ? ("OK " + seq)
+                    : ("ERR " + seq + " " + error);
+            byte[] ack = msg.getBytes(StandardCharsets.UTF_8);
+            ss.send(new java.net.DatagramPacket(ack, ack.length,
+                    pkt.getAddress(), pkt.getPort()));
         } catch (Exception ignored) {}
     }
 
@@ -1232,6 +1276,8 @@ final class LanServer {
         o.put("input_helper_bootstrap_attempts",
                 State.helperBootstrapAttempts(appContext));
         o.put("input_helper_auth", true);
+        o.put("input_helper_last_error", helperLastError);
+        o.put("button_trace_tail", State.buttonTraceTail(appContext, 30));
         try {
             o.put("adb_pubkey", AdbAuth.adbPublicKey(appContext));
         } catch (Exception ignored) {}
@@ -3250,6 +3296,7 @@ final class LanServer {
             String r = new String(reply.getData(), 0, reply.getLength(),
                     StandardCharsets.UTF_8).trim();
             helperAlive = r.startsWith("OK") || r.startsWith("PONG");
+            helperLastError = helperAlive ? "" : "helper_reply_" + r;
             helperLastAckTs = System.currentTimeMillis();
             String[] parts = r.split(" ");
             if (parts.length > 1) {
@@ -3259,6 +3306,7 @@ final class LanServer {
             return r.startsWith("OK");
         } catch (Exception e) {
             helperAlive = false;
+            helperLastError = "helper_" + e.getClass().getSimpleName();
             return false;
         }
     }
@@ -3517,7 +3565,14 @@ final class LanServer {
         }
         o.put("ok", ok); o.put("key", key); o.put("keycode", code);
         o.put("inject_ms", helperLastInjectMs);
-        if (!ok) o.put("error", "key_injection_failed");
+        if (!ok) {
+            o.put("error", "key_injection_failed");
+            o.put("helper_error", helperLastError);
+            o.put("helper_bootstrap",
+                    InputHelperBootstrap.lastResult());
+            // Botao falhou: religa o helper ja, sem esperar o gate.
+            InputHelperBootstrap.kick(appContext);
+        }
         return o;
     }
 

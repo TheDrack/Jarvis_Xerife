@@ -294,12 +294,20 @@ fun RemotePage(
         chip = "Enviando ${key.label} pelo Wi-Fi…"
         val fast = client.sendFast(
             RemoteControlContract.remoteKeyPayload(key),
-            onAck = { ms ->
+            onAck = { ms, ok, error ->
                 Handler(Looper.getMainLooper()).post {
                     busyKey = null
-                    recordControlTrace(context, "remote_key." + key.wire, "udp", "ack_udp", ms)
-                    chip = "${key.label} recebido pelo projetor " +
-                        "($ms ms, canal rápido UDP)."
+                    recordControlTrace(
+                        context, "remote_key." + key.wire, "udp",
+                        if (ok) "executado_udp" else "falhou", ms
+                    )
+                    chip = if (ok) {
+                        "${key.label} executado no projetor " +
+                            "($ms ms, ACK pós-execução)."
+                    } else {
+                        "${key.label} não executou: $error"
+                    }
+                    if (!ok) maybeAutoDiagnostic()
                 }
             },
             onNoAck = { reason ->
@@ -370,11 +378,19 @@ fun RemotePage(
             .getOrNull()?.optString("action").orEmpty()
         val fast = client.sendFast(
             payload,
-            onAck = { ms ->
+            onAck = { ms, ok, error ->
                 Handler(Looper.getMainLooper()).post {
-                    recordControlTrace(context, actionName, "udp", "ack_udp", ms)
-                    chip = "$label recebido pelo projetor " +
-                        "($ms ms, canal rápido UDP)."
+                    recordControlTrace(
+                        context, actionName, "udp",
+                        if (ok) "executado_udp" else "falhou", ms
+                    )
+                    chip = if (ok) {
+                        "$label executado no projetor " +
+                            "($ms ms, ACK pós-execução)."
+                    } else {
+                        "$label não executou: $error"
+                    }
+                    if (!ok) maybeAutoDiagnostic()
                 }
             },
             onNoAck = { reason ->
@@ -465,7 +481,7 @@ fun RemotePage(
             if (laserMoves > 0) {
                 recordControlTrace(
                     context, "laser_move.x" + laserMoves, "udp",
-                    "ack_udp", 0
+                    "enviado", 0
                 )
                 laserMoves = 0
             }
@@ -899,11 +915,7 @@ fun RemotePage(
                                             context,
                                             "remote_move.x" + dragMoves,
                                             if (dragFast) "udp" else "http",
-                                            if (dragFast) {
-                                                "ack_udp"
-                                            } else {
-                                                "executado_http"
-                                            },
+                                            "enviado",
                                             System.currentTimeMillis() -
                                                 dragStartedMs
                                         )

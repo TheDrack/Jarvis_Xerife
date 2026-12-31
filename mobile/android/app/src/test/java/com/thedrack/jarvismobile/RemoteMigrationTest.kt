@@ -237,6 +237,12 @@ class RemoteMigrationTest {
         assertEquals(42L, FastChannel.parseAck("OK 42"))
         assertNull(FastChannel.parseAck("OK"))
         assertNull(FastChannel.parseAck("qualquer"))
+        // ACK pos-execucao do Launcher 4.88: ERR nomeia a falha.
+        val err = FastChannel.parseResult("ERR 42 key_injection_failed")!!
+        assertFalse(err.ok)
+        assertEquals("key_injection_failed", err.error)
+        assertTrue(FastChannel.parseResult("OK 42")!!.ok)
+        assertNull(FastChannel.parseAck("ERR 42 agent_paused"))
     }
 
     @Test
