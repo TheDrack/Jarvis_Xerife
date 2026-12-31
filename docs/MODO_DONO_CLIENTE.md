@@ -151,3 +151,7 @@ Desenho do Comandante: manutenção mora no Termux, uso mora no app.
   mantém o ADB aberto (persist zerado) e declara
   `bootstrapped_adb_open_no_owner_route`, em vez de repetir o defeito
   de 31/12/2026 — projetor visível na rede, nada executando.
+
+> Registro do incidente: causa, solução e o que não mexer de novo em
+> `docs/PROJETOR_DOR_DE_CABECA_2026-12-31.md` (ordem do Comandante em
+> 31/12/2026). Ler antes de mexer em pareamento, bootstrap ou atualização.
