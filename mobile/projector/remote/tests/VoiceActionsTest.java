@@ -50,8 +50,8 @@ public final class VoiceActionsTest {
                 null, null).contains("\"key\":\"vol_up\""),
                 "volume up -> vol_up");
         check(VoiceActions.existingActionPayload(p("pausa"),
-                null, null).contains("\"key\":\"ok\""),
-                "pause -> DPAD_CENTER (proven HY320 route)");
+                null, null).contains("\"key\":\"play_pause\""),
+                "pause -> media key play_pause");
         check(VoiceActions.existingActionPayload(
                 p("transmitir tela"), null, null).equals(
                 "{\"action\":\"capture_request\"}"),
