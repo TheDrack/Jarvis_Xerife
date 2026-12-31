@@ -18,19 +18,35 @@ final class PendingPairSession {
     private String phoneIp;
     private long expiresAtMs;
     private boolean consumed;
+    private boolean scopedOnly;
     private long lastClaimAtMs;
 
     /** A fresh scan replaces any previous pending session. */
     synchronized void begin(String ip, long nowMs) {
+        begin(ip, nowMs, false);
+    }
+
+    /**
+     * scopedOnly: sessao armada por QR de codigo (primeiro uso
+     * automatico/recuperacao/modo cliente) so entrega cliente
+     * escopado no claim, mesmo em modo dono.
+     */
+    synchronized void begin(String ip, long nowMs, boolean scoped) {
         phoneIp = ip == null ? null : ip.trim();
         expiresAtMs = nowMs + TTL_MS;
         consumed = false;
+        scopedOnly = scoped;
+    }
+
+    synchronized boolean scopedOnly() {
+        return scopedOnly;
     }
 
     synchronized void clear() {
         phoneIp = null;
         expiresAtMs = 0L;
         consumed = false;
+        scopedOnly = false;
     }
 
     /** Clears only if the pending session belongs to this address. */
