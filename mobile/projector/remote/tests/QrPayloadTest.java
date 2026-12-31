@@ -35,6 +35,13 @@ public class QrPayloadTest {
                 == null, "privileged port rejected");
         check(QrPayload.parse("jarvis://pair?device=x&code=123456")
                 == null, "AI pairing QR rejected");
+        ConnectLink.Target c = QrPayload.parse(
+                "http://192.168.0.4:18765/remote/setup?c=123456");
+        check(c != null && "123456".equals(c.pairCode)
+                && c.token.isEmpty(), "client setup QR parsed");
+        check(QrPayload.parse(
+                "http://192.168.0.4:18765/remote/setup?c=123")
+                == null, "short client code rejected");
         System.out.println("QrPayloadTest OK");
     }
 }
