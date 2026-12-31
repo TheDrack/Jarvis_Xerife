@@ -105,10 +105,10 @@ final class VoiceActions {
                         + parsed.percent + "}";
             case PAUSE:
             case PLAY:
-                // DPAD_CENTER is the proven pause/resume route in
-                // the HY320 apps (YouCine/Cinegato ignore media
-                // keys); mirrors the projector voice_command.
-                return remoteKeyPayload("ok");
+                // Real media key (KEYCODE_MEDIA_PLAY_PAUSE=85 on
+                // the projector), never a screen click/OK: owner
+                // correction 31/12/2026.
+                return remoteKeyPayload("play_pause");
             case UP: return remoteKeyPayload("up");
             case DOWN: return remoteKeyPayload("down");
             case LEFT: return remoteKeyPayload("left");
