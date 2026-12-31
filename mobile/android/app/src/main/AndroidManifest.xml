@@ -6,6 +6,19 @@
          confirmação final e a autorização por app. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Pagina de controle colada do Remote (31/12/2026): mesmas
+         permissoes do app Remote antigo, nada alem. Bluetooth so
+         quando ele pedir; botao e Wi-Fi direto primeiro. -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+    <uses-feature android:name="android.hardware.sensor.gyroscope" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- Usage Access remains a user-granted special app-op; this declaration does not grant it. -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
     <!-- Enables UID-to-package and app-label resolution across installed applications. -->
@@ -154,6 +167,34 @@
                 <data android:scheme="jarvismobile" android:host="connect" />
             </intent-filter>
         </activity>
+        <!-- Pagina especifica do controle: codigo do Remote colado
+             (RemotePageActivity), mesmo desenho/posicao/tamanho. -->
+        <activity
+            android:name=".remote.RemotePageActivity"
+            android:exported="false"
+            android:label="Controle remoto"
+            android:launchMode="singleTop"
+            android:screenOrientation="portrait"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity
+            android:name=".remote.DeviceAuthorizeActivity"
+            android:exported="true"
+            android:label="Autorizar neste celular"
+            android:theme="@android:style/Theme.Material.Dialog.NoActionBar">
+            <intent-filter>
+                <action android:name="com.thedrackjesus.jarvisremotehid.AUTHORIZE_DEVICE_FUNCTION" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <service
+            android:name=".remote.HidService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+        <service
+            android:name=".remote.VoiceService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
         <!-- Coletor de QR por foto: arquivo temporario no cache
              privado para a camera gravar a foto; apagado apos a
              leitura, sem upload. -->
