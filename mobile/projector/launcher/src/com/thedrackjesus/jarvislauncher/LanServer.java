@@ -427,7 +427,7 @@ final class LanServer {
                     String error = "";
                     try {
                         if (action.startsWith("remote_")) {
-                            JSONObject r = remoteAction(action, req);
+                            JSONObject r = remoteAction(action, req, "udp");
                             ok = r.optBoolean("ok", false);
                             error = r.optString("error", "");
                         } else if ("laser_show".equals(action)) {
@@ -1284,6 +1284,18 @@ final class LanServer {
         o.put("udp_remote_port", UDP_PORT);
         o.put("udp_remote_packets", udpPackets);
         o.put("udp_remote_executed", udpExecuted);
+        // Status nao mente por flag velha (31/12/2026): helper
+        // vivo pelo watchdog constava morto porque a flag so
+        // mudava num helperSend. Sem ACK recente, ping vivo.
+        if (!helperAlive || System.currentTimeMillis()
+                - helperLastAckTs > 15000L) {
+            boolean pong = InputHelperBootstrap.pingHelper(appContext);
+            helperAlive = pong;
+            if (pong) {
+                helperLastAckTs = System.currentTimeMillis();
+                helperLastError = "";
+            }
+        }
         o.put("input_helper_alive", helperAlive);
         o.put("input_helper_last_ack_ts", helperLastAckTs);
         o.put("input_helper_last_inject_ms", helperLastInjectMs);
@@ -1292,6 +1304,12 @@ final class LanServer {
                 State.helperBootstrapTs(appContext));
         o.put("input_helper_bootstrap_attempts",
                 State.helperBootstrapAttempts(appContext));
+        o.put("input_helper_bootstrap_sent",
+                InputHelperBootstrap.lastSent());
+        o.put("input_helper_bootstrap_alive",
+                InputHelperBootstrap.lastAlive());
+        o.put("input_helper_bootstrap_key_ok",
+                InputHelperBootstrap.lastKeyOk());
         o.put("input_helper_auth", true);
         o.put("input_helper_last_error", helperLastError);
         o.put("button_trace_tail", State.buttonTraceTail(appContext, 30));
@@ -2302,6 +2320,31 @@ final class LanServer {
             out.put("system_brightness_written", wrote);
             out.put("jarvis_brought_front", shown);
             out.put("hardware_controls", "manufacturer_app_only_no_public_android_api");
+        } else if ("helper_selftest".equals(action)) {
+            // Prova de injecao no escopo maintenance, sem mover
+            // foco e sem alargar escopo: ping + KEY 0 pelo helper,
+            // inject_ms real do ACK e trace da tentativa.
+            long t0 = System.currentTimeMillis();
+            boolean pong = InputHelperBootstrap.pingHelper(appContext);
+            boolean keyOk = pong && helperSend("KEY 0");
+            out.put("ok", pong && keyOk);
+            out.put("ping_ok", pong);
+            out.put("key_ok", keyOk);
+            out.put("execution_route",
+                    HelperHealth.routeName(keyOk, false, ""));
+            out.put("inject_ms",
+                    HelperHealth.honestInjectMs(keyOk,
+                            helperLastInjectMs));
+            out.put("input_helper_alive", helperAlive);
+            if (!(pong && keyOk)) {
+                out.put("error", "helper_selftest_failed");
+                out.put("helper_error", helperLastError);
+                InputHelperBootstrap.kick(appContext);
+            }
+            State.buttonTrace(appContext, "helper_selftest",
+                    "maintenance", (pong && keyOk) ? "ok" : "failed",
+                    (pong && keyOk) ? "" : "helper_selftest_failed",
+                    System.currentTimeMillis() - t0);
         } else if (action.startsWith("companion_")) {
             // v4.27 dual channel: phone companion coordinates over
             // Wi-Fi (re-pair at the right moment, diagnostics) while
@@ -2456,7 +2499,7 @@ final class LanServer {
                     "bluetooth_cancel_discovery", "bluetooth_discoverable", "bluetooth_pair",
                     "bluetooth_connect", "bluetooth_disconnect",
                     "bluetooth_forget", "companion_repair",
-                    "companion_status", "companion_diagnostic",
+                    "companion_status", "companion_diagnostic", "helper_selftest",
                     "agent_pause", "agent_resume", "agent_stop",
                     "agent_status", "a11y_status", "a11y_enable",
                     "a11y_disable", "a11y_pause", "a11y_resume",
@@ -3366,6 +3409,7 @@ final class LanServer {
     // post-injection ACK (milliseconds). Timeout = helper down,
     // reported honestly; volume/home/IME keep legitimate reserves.
     private synchronized boolean helperSend(String msg) {
+        helperLastInjectMs = -1L;
         try {
             if (helperSocket == null || helperSocket.isClosed()) {
                 helperSocket = new java.net.DatagramSocket();
@@ -3556,8 +3600,27 @@ final class LanServer {
         return out;
     }
 
+    /** Trace de tentativa HTTP/voz: o UDP ja grava no outer.
+     *  Sem texto digitado nem coordenada, so comando/rota/erro. */
+    private void traceRemote(String channel, String action,
+            String key, boolean ok, String error, long started) {
+        if ("udp".equals(channel)) return;
+        State.buttonTrace(appContext,
+                action + (key == null || key.isEmpty()
+                        ? "" : ":" + key),
+                channel, ok ? "ok" : "failed",
+                ok ? "" : error,
+                System.currentTimeMillis() - started);
+    }
+
     private JSONObject remoteAction(String action, JSONObject req)
             throws Exception {
+        return remoteAction(action, req, "http");
+    }
+
+    private JSONObject remoteAction(String action, JSONObject req,
+            String channel) throws Exception {
+        long started = System.currentTimeMillis();
         JSONObject o = new JSONObject();
         o.put("route", "wifi");
         if ("remote_move".equals(action)) {
@@ -3577,10 +3640,17 @@ final class LanServer {
             int px = LaserCursor.pixelX(), py = LaserCursor.pixelY();
             int button = req.optInt("button", 1);
             LaserCursor.flash(appContext);
-            boolean ok = helperSend("TAP " + px + " " + py + " " + button);
+            boolean helperOk = helperSend(
+                    "TAP " + px + " " + py + " " + button);
+            boolean ok = helperOk;
             if (!ok) ok = InputHelperBootstrap.adbReserve(appContext,
                     "input tap " + px + " " + py);
-            o.put("inject_ms", helperLastInjectMs);
+            o.put("execution_route", HelperHealth.routeName(
+                    helperOk, ok, "adb_reserve"));
+            o.put("inject_ms", HelperHealth.honestInjectMs(
+                    helperOk, helperLastInjectMs));
+            traceRemote(channel, action, "", ok,
+                    ok ? "" : "tap_injection_failed", started);
             o.put("ok", ok); o.put("executed", true);
             o.put("button", button);
             o.put("pixel_x", px); o.put("pixel_y", py);
@@ -3594,21 +3664,40 @@ final class LanServer {
             LaserCursor.touch(appContext);
             int ticks = req.optInt("ticks", 0);
             int px = LaserCursor.pixelX(), py = LaserCursor.pixelY();
-            boolean ok = helperSend("SCROLL " + px + " " + py + " " + ticks);
+            boolean helperOk = helperSend(
+                    "SCROLL " + px + " " + py + " " + ticks);
+            boolean ok = helperOk;
             if (!ok) ok = InputHelperBootstrap.adbReserve(appContext,
                     "input swipe " + px + " " + py + " " + px + " "
                     + (py - ticks * 120) + " 200");
-            o.put("inject_ms", helperLastInjectMs);
+            o.put("execution_route", HelperHealth.routeName(
+                    helperOk, ok, "adb_reserve"));
+            o.put("inject_ms", HelperHealth.honestInjectMs(
+                    helperOk, helperLastInjectMs));
+            traceRemote(channel, action, "", ok,
+                    ok ? "" : "scroll_injection_failed", started);
             o.put("ok", ok);
             if (!ok) o.put("error", "scroll_injection_failed");
             return o;
         }
         if ("remote_text".equals(action)) {
             String text = sanitize(req.optString("text", ""));
-            boolean ok = JarvisIme.sendText(text);
-            if (!ok) ok = helperSend("TEXT " + android.util.Base64.encodeToString(
-                    text.getBytes(StandardCharsets.UTF_8),
-                    android.util.Base64.NO_WRAP));
+            boolean imeOk = JarvisIme.sendText(text);
+            boolean helperOk = false;
+            boolean ok = imeOk;
+            if (!ok) {
+                helperOk = helperSend("TEXT "
+                        + android.util.Base64.encodeToString(
+                        text.getBytes(StandardCharsets.UTF_8),
+                        android.util.Base64.NO_WRAP));
+                ok = helperOk;
+            }
+            o.put("execution_route", HelperHealth.routeName(
+                    helperOk, imeOk, "ime"));
+            o.put("inject_ms", HelperHealth.honestInjectMs(
+                    helperOk, helperLastInjectMs));
+            traceRemote(channel, action, "", ok,
+                    ok ? "" : "ime_not_active_or_helper_down", started);
             o.put("ok", ok);
             if (!ok) o.put("error", "ime_not_active_or_helper_down");
             return o;
@@ -3630,8 +3719,16 @@ final class LanServer {
         else if ("prev".equals(key)) code = 88;
         else if ("backspace".equals(key)) code = 67;
         else code = 0;
-        if (code == 0) { o.put("ok", false); o.put("error", "unknown_key"); return o; }
-        boolean ok = helperSend("KEY " + code);
+        if (code == 0) {
+            o.put("ok", false); o.put("error", "unknown_key");
+            o.put("execution_route", "none");
+            traceRemote(channel, action, key, false,
+                    "unknown_key", started);
+            return o;
+        }
+        boolean helperOk = helperSend("KEY " + code);
+        boolean ok = helperOk;
+        String reserveName = "adb_reserve";
         if (!ok) ok = InputHelperBootstrap.adbReserve(appContext,
                 "input keyevent " + code);
         if (!ok && (code == 24 || code == 25)) {
@@ -3642,17 +3739,25 @@ final class LanServer {
                         code == 24 ? android.media.AudioManager.ADJUST_RAISE
                                    : android.media.AudioManager.ADJUST_LOWER, 0);
                 ok = true;
+                reserveName = "audio_manager";
             }
         }
         if (!ok && code == 3) {
             Intent home = new Intent(Intent.ACTION_MAIN);
             home.addCategory(Intent.CATEGORY_HOME);
             home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            try { appContext.startActivity(home); ok = true; }
-            catch (Exception ignored) {}
+            try {
+                appContext.startActivity(home); ok = true;
+                reserveName = "home_intent";
+            } catch (Exception ignored) {}
         }
         o.put("ok", ok); o.put("key", key); o.put("keycode", code);
-        o.put("inject_ms", helperLastInjectMs);
+        o.put("execution_route", HelperHealth.routeName(
+                helperOk, ok, reserveName));
+        o.put("inject_ms", HelperHealth.honestInjectMs(
+                helperOk, helperLastInjectMs));
+        traceRemote(channel, action, key, ok,
+                ok ? "" : "key_injection_failed", started);
         if (!ok) {
             o.put("error", "key_injection_failed");
             o.put("helper_error", helperLastError);
