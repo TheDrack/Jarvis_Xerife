@@ -553,6 +553,80 @@ class DotProjectorClient(private val ctx: Context) {
     }
 
     /**
+     * Atualiza o Launcher do projetor com o APK escolhido no
+     * celular, só em modo dono (token do QR de dono guardado).
+     * Upload com SHA-256 conferido dos dois lados e
+     * update_jarvis; escopado recebe recusa declarada.
+     */
+    fun updateLauncher(apk: ByteArray): String {
+        if (apk.isEmpty() || apk.size > OwnerLauncherUpdate.MAX_APK_BYTES) {
+            return "Arquivo inválido para atualizar o projetor."
+        }
+        val pairing = remoteStore.pairing()
+            ?: return "Controle ainda não pareado. Leia o QR Code " +
+                "de dono na tela do projetor primeiro."
+        if (!OwnerLauncherUpdate.isOwner(pairing.clientId)) {
+            return "Este pareamento é de cliente escopado e não " +
+                "instala. Para virar dono: no projetor, Home → " +
+                "📷 Conectar celular, e leia o QR Code aqui no " +
+                "Mobile (📷 Ler QR Code do projetor)."
+        }
+        val sha = OwnerLauncherUpdate.sha256Hex(apk)
+        val upload = httpBinary(
+            pairing.ip, pairing.port,
+            OwnerLauncherUpdate.uploadPath(sha), pairing.token, apk
+        ) ?: return "O APK não chegou ao projetor. Mesmo Wi-Fi? " +
+            "Ele pode ter mudado de IP: teste o canal e tente de novo."
+        val upRoot = runCatching { JSONObject(upload.second) }.getOrNull()
+        if (upload.first !in 200..299 ||
+            upRoot?.optBoolean("ok", false) != true
+        ) {
+            return OwnerLauncherUpdate.judge(upload.first, upload.second)
+        }
+        return when (val result = postCmd(
+            pairing, OwnerLauncherUpdate.updatePayload(sha),
+            readTimeoutMs = 30_000, owner = remoteStore
+        )) {
+            is CmdResult.Reply ->
+                OwnerLauncherUpdate.judge(result.code, result.body)
+            is CmdResult.TransportFailed ->
+                "APK entregue, mas o comando de instalar não " +
+                    "confirmou: ${result.reason}."
+        }
+    }
+
+    private fun httpBinary(
+        ip: String, port: Int, path: String, token: String,
+        bytes: ByteArray
+    ): Pair<Int, String>? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("http://$ip:$port$path").openConnection()
+                as HttpURLConnection).apply {
+                connectTimeout = 2_500
+                readTimeout = 30_000
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("X-Jarvis-Token", token)
+                setRequestProperty(
+                    "Content-Type", "application/octet-stream"
+                )
+                setFixedLengthStreamingMode(bytes.size)
+                outputStream.use { it.write(bytes) }
+            }
+            val code = conn.responseCode
+            val stream = if (code >= 400) conn.errorStream
+                else conn.inputStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)
+                ?.use { it.readText() } ?: ""
+            code to body
+        } catch (_: Exception) {
+            conn?.disconnect()
+            null
+        }
+    }
+
+    /**
      * Diagnóstico do Mobile para o projetor (companion_diagnostic,
      * migração do Remote): manual ou automático em falha de canal.
      * Escopo `remote` no Launcher — vai pela credencial do
