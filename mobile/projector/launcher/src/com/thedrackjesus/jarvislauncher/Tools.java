@@ -305,6 +305,20 @@ final class Tools {
     }
 
     /**
+     * Rollback do Launcher (31/12/2026): sessao com flag de
+     * downgrade (INSTALL_ALLOW_DOWNGRADE, sem API publica — campo
+     * oculto via reflexao, melhor esforco). Como Device Owner o
+     * Android aceita voltar de versionCode; sem isso ele recusa e
+     * o resultado declara o erro exato (a volta entao e pela rota
+     * de dono, pm install -d). Nunca finge que voltou.
+     */
+    static int sessionInstallDowngrade(Context ctx, File apk) {
+        java.util.List<File> one = new java.util.ArrayList<File>();
+        one.add(apk);
+        return sessionInstallFiles(ctx, one, ctx.getPackageName(), true);
+    }
+
+    /**
      * Multi-APK (base + splits) PackageInstaller session, used to restore
      * backed-up apps over the LAN. As Device Owner the commit is silent;
      * as a common app Android asks the official confirmation. The caller
@@ -312,6 +326,11 @@ final class Tools {
      */
     static int sessionInstallFiles(Context ctx, java.util.List<File> apks,
             String packageName) {
+        return sessionInstallFiles(ctx, apks, packageName, false);
+    }
+
+    static int sessionInstallFiles(Context ctx, java.util.List<File> apks,
+            String packageName, boolean allowDowngrade) {
         PackageInstaller installer =
                 ctx.getPackageManager().getPackageInstaller();
         PackageInstaller.Session session = null;
@@ -325,6 +344,18 @@ final class Tools {
                 params.setAppPackageName(packageName);
             }
             params.setSize(total);
+            if (allowDowngrade) {
+                // INSTALL_ALLOW_DOWNGRADE = 0x00000080 (oculto).
+                try {
+                    java.lang.reflect.Field flags = params.getClass()
+                            .getDeclaredField("mInstallFlags");
+                    flags.setAccessible(true);
+                    flags.setInt(params, flags.getInt(params) | 0x80);
+                } catch (Exception e) {
+                    State.log(ctx, "downgrade flag indisponivel "
+                            + e.getClass().getSimpleName());
+                }
+            }
             int sessionId = installer.createSession(params);
             session = installer.openSession(sessionId);
             int index = 0;
