@@ -130,6 +130,7 @@ def prove_dpad(base, owner_token):
     st, r, dt = call(base, "POST", "/cmd",
                      {"action": "remote_key", "key": "down"}, owner_token)
     print("remote_key down HTTP", st, "ok=", r.get("ok"),
+          "rota=", r.get("execution_route"),
           "inject_ms=", r.get("inject_ms"), "em %.0f ms" % (dt * 1000))
     if not r.get("ok"):
         print("erro:", r.get("error"), r.get("helper_error"))
@@ -137,11 +138,15 @@ def prove_dpad(base, owner_token):
     st, r, dt = call(base, "POST", "/cmd",
                      {"action": "remote_key", "key": "up"}, owner_token)
     print("remote_key up HTTP", st, "ok=", r.get("ok"),
+          "rota=", r.get("execution_route"),
           "inject_ms=", r.get("inject_ms"), "em %.0f ms" % (dt * 1000))
     st, s, dt = call(base, "GET", "/status", token=owner_token)
-    bt = s.get("button_trace_tail") or []
-    print("button_trace_tail:", len(bt), "itens; ultimo:",
-          bt[-1] if bt else None)
+    # button_trace_tail e string de linhas, nao lista: len()
+    # contava caracteres e bt[-1] era o ultimo caractere.
+    bt = s.get("button_trace_tail") or ""
+    lines = bt.splitlines() if isinstance(bt, str) else list(bt)
+    print("button_trace_tail:", len(lines), "linhas; ultima:",
+          lines[-1] if lines else None)
     return bool(r.get("ok"))
 
 
