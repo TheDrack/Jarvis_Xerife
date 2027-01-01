@@ -80,3 +80,37 @@ não vale o risco agora.
   de agente sumido (300s) do `queue_health`.
 - Sem cartão, sem mudança de env var em produção, sem deploy manual:
   o código entra pela `main` e vale na volta do reset de janeiro.
+
+## Adendo 2027-01-01 — desligado quando ocioso
+
+O Render voltou do reset de janeiro saudável, mas medindo ~180 MB/dia
+em regime acordado 24h (projeção ~5,58 GB/mês, acima dos 5 GB
+gratuitos). A causa restante não era o polling em si — já espaçado e
+com conexão reusada — e sim o serviço nunca dormir: o polling externo
+do `vm-muse-1` (rodando de checkout antigo, ciclo de poucos segundos)
+era tráfego regular que impedia o spin-down, e a supervisão a cada
+15 min o religava.
+
+Decisão do Comandante em 2027-01-01: **"Deixa desligado quando
+ocioso"**. Concretamente:
+
+1. **Worker externo não faz polling em ocioso.** O `vm-muse-1` fica
+   parado; é acordado sob demanda real, quando uma tarefa precisar
+   especificamente dele, e parado ao fim do trabalho. As tarefas
+   `ready` atuais exigem ferramentas que nenhum worker anuncia, então
+   nenhum trabalho real fica esperando esse polling.
+2. **Supervisão não acorda o Render.** A vigília do worker passa a
+   verificar só localmente (processo rodando sem demanda = parar e
+   registrar), sem requisição ao serviço e sem religar o daemon.
+3. **Demanda real acorda.** Requisição à API (voz/DOT, enqueue,
+   consulta) acorda o serviço com cold start aceito; mini-agentes
+   internos e o worker de inteligência retomam ao acordar. Coleta do
+   World Model pausa enquanto dorme — consequência aceita da decisão.
+4. **Sem cartão, sem keepalive.** Keepalive segue só manual
+   (`workflow_dispatch`), como ferramenta de acordar e checar uma vez.
+
+Banda esperada: sem tráfego regular, o consumo passa a ser o das
+janelas acordadas por demanda real, em vez do regime contínuo de
+~180 MB/dia medido em 2027-01-01. A prova é o spin-down observado nos
+eventos do Render após ~15 min sem requisição e o cold start na
+primeira requisição seguinte.

@@ -1,7 +1,7 @@
 # Estado do projeto — leitura do código versionado
 
-**Data da revisão documental:** 2026-12-27 (refatoração documental; revisão anterior 2026-12-24, checkpoint C1-STATUS-RECONCILIATION-01)
-**Base de código auditada:** main @ 79181401 (merge da PR #977)
+**Data da revisão documental:** 2027-01-01 (reconciliação C1/ADR-007 e Render ocioso; revisão anterior 2026-12-27, checkpoint C1-STATUS-RECONCILIATION-01)
+**Base de código auditada:** main @ 9f420703 (merge da PR #1039) — reconciliação documental pontual, não reauditoria integral dos subsistemas abaixo
 **Escopo:** árvore de código e documentação versionada. Não foi realizada nesta página uma inspeção autenticada do deploy, banco, dispositivos ou serviços externos.
 
 ## Como interpretar este documento
@@ -17,6 +17,38 @@
 | Planejado | Existe como objetivo/documento, mas não deve ser apresentado como comportamento entregue. |
 
 A presença de arquivo, migration, manifest, skill ou variável de ambiente não é prova de integração ativa. Um teste existente não é prova de que ele passou no commit atual.
+
+
+## Checkpoint 2027-01-01 — C1/ADR-007 reconciliados, Render dorme ocioso
+
+Seções datadas abaixo são histórico; onde divergirem deste checkpoint,
+vale este. Esta reconciliação **não reabre gate nenhum**: apenas alinha
+afirmações históricas contraditórias com o estado já decidido.
+
+- **C1-WORLD-MODEL: `verified`, mantido** (fechamento em 2026-12-26,
+  PRs #958–#963, merge de fechamento `c89cc4da`; ADR-007 §13). As
+  menções abaixo a C1 `pending`/bloqueado são registro datado anterior
+  ao fechamento e estão superseded por este checkpoint e pelo de
+  2026-12-27. Assertions/change events/estado atual por entidade seguem
+  fora do C1 como próximo critério; HMAC de identificadores sensíveis
+  segue pendência conhecida (ADR-007 §13).
+- **ADR-007: Accepted, mantido** (aprovação arquitetural em 2026-12-06;
+  fechamento do C1 registrado na §13 do próprio ADR). A aceitação
+  autoriza implementação incremental; não autoriza por si DDL, grants,
+  segredos ou dados de produção.
+- **Render dorme quando ocioso** (decisão do Comandante em 2027-01-01,
+  adendo à ADR-020): sem keepalive e sem polling externo acordando o
+  serviço à toa; requisição real acorda (cold start aceito). O worker
+  externo `vm-muse-1` não faz polling em ocioso — é acordado sob
+  demanda quando uma tarefa precisar dele. Coleta interna (World Model)
+  e mini-agentes internos pausam com o serviço dormindo e retomam ao
+  acordar.
+- **Gap de capacidade da fila, sem gate reaberto**: nenhum worker Jarvis
+  anuncia `repository_read` + `github_read` + `production_read`; as
+  tarefas `ready` que exigem essas ferramentas seguem inelegíveis para
+  os workers atuais (só `text_reasoning`, exceto `mini-freellmapi-1`
+  com `intelligence.world_model.read`). Isso é bloqueio de capacidade
+  dos workers, não pendência do C1 nem do ADR-007.
 
 
 ## Checkpoint 2026-12-27 — estado atual consolidado
@@ -161,10 +193,10 @@ Esta página substitui snapshots antigos como descrição geral de estado. Resul
 - Implementação local adicionada nesta branch: provider-neutral UI runtime para ChatGPT/Claude/Gemini/Grok/Qwen; launch/index actions protegidas por allowlist no bridge Android; seleção de provider e modo de inferência por agente no Termux; provider do scheduler derivado de binding server-side por identidade autenticada. A suíte Python cobre o contrato, mas o APK ainda precisa passar no workflow Android e o smoke test real depende da ativação manual da acessibilidade.
 - O worker ativo continua com `JARVIS_AGENT_REMOTE_INFERENCE=true`; nenhuma configuração de produção foi trocada para UI inference. O caminho de API permanece intacto até a validação local.
 - A execução integrada de evolução [45151249242](https://github.com/TheDrack/Jarvis_Xerife/actions/runs/45151249242) concluiu o gate, mas `EVOLUTION_ENABLED` estava vazio; geração/validação e publicação foram `skipped`. `data/roadmap_missions.json` continuava com `missions: []`.
-- PR #880 foi mesclada em `9ad37374465c25a40f9bf3ceb51fa9889622aae9`. Os três critérios C0 foram marcados `verified` com commit, três checks verdes, implementação, consumidores e testes no ledger. `C1-WORLD-MODEL` permanece `pending`, mas sua geração autônoma está bloqueada até a revisão dos contratos de identidade canônica, confiança e persistência durável do grafo em PostgreSQL/Supabase.
+- PR #880 foi mesclada em `9ad37374465c25a40f9bf3ceb51fa9889622aae9`. Os três critérios C0 foram marcados `verified` com commit, três checks verdes, implementação, consumidores e testes no ledger. `C1-WORLD-MODEL` permanecia `pending` naquela data (histórico superseded: verified em 2026-12-26), com geração autônoma bloqueada até a revisão dos contratos de identidade canônica, confiança e persistência durável do grafo em PostgreSQL/Supabase.
 - PR [#879](https://github.com/TheDrack/Jarvis_Xerife/pull/879) foi mesclada em `b1782c61b983b552fee9a205d291ae35adf0a6bd`: autenticação por token dedicado, providers/APIs por agente, configurações independentes por slot e diagnóstico read-only do ambiente.
 - PR #880 adicionou runtimes locais para apps Android e seleção por agente `android_app:*`; PR Validation, Task Queue Tests e Android Mobile Build passaram. A credencial existente não foi alterada; o serviço de acessibilidade permanece desabilitado, e o worker continua no caminho remoto Groq até o smoke test real.
-- O manifesto `data/roadmap_missions.json` contém `C1-WORLD-MODEL`, mapeada inicialmente para `intelligence_recurring_worker.py` e testes existentes, com dependência explícita dos três critérios C0. C1 é o próximo critério pendente, mas a missão de autoevolução permanece `blocked/high`: o contrato atual não define identidade canônica nem confiança, e o grafo existente usa SQLite local em vez da persistência PostgreSQL/Supabase exigida pelo roadmap.
+- O manifesto `data/roadmap_missions.json` contém `C1-WORLD-MODEL`, mapeada inicialmente para `intelligence_recurring_worker.py` e testes existentes, com dependência explícita dos três critérios C0. C1 era o próximo critério pendente naquela data (histórico superseded: verified em 2026-12-26); a missão de autoevolução permanecia `blocked/high`: o contrato atual não define identidade canônica nem confiança, e o grafo existente usa SQLite local em vez da persistência PostgreSQL/Supabase exigida pelo roadmap.
 - O caminho `CognitiveRouter`/`jarvis_chat.yml` foi classificado como isolado; o caminho de produção de conversação é `AssistantService → IntentProcessor → llm_service/ai_gateway`. A decisão evita adicionar um segundo classificador sem contrato funcional de `llm_engine`.
 
 ## Ledger verificável dos critérios cognitivos
@@ -321,7 +353,7 @@ Este bloco é consumido por `RoadmapMissionSelector`. Um critério só pode ser 
 - PR #876 continua aberta, com head `eacb1685b71a1439b695a5acb173b321665de865`, `mergeable=false`, divergência e bloqueios ADR-006 descritos na própria PR. Não é PR de implementação C1; não foi mesclada.
 - Branch `main` reportada pelo GitHub como `protected=false`; endpoint de proteção indica `enabled=false`, sem required status checks. Nenhuma configuração de proteção foi alterada.
 - Runtime Supabase verificado em leitura-only em 2026-12-04 22:03 UTC: `jarvis-termux-mini-1` está `offline`, último heartbeat `2026-11-23 16:09:29 UTC`, com apenas `text_reasoning`; não atribuir tarefas de repositório. `mini-freellmapi-1/2/3` estão `available` via Groq, mas também anunciam somente `text_reasoning` e `active_tasks=0`. Fila `jarvis_agent_tasks`: 3 `cancelled`, 8 `completed`, 2 `ready`; as duas prontas exigem `repository_read`, `github_read` e `production_read`, não têm agente atribuído e não são elegíveis para esses workers. Lease do `IntelligenceRecurringWorker`: `worker_id=null`, `lease_expires_at=null`, última atualização `2026-11-07 03:22:23 UTC`; `jarvis_intelligence_worker_runs` não tem execução registrada. Nenhuma tarefa foi reivindicada nem configuração alterada.
-- Estado C1: **BLOCKED_APPROVAL** para decisões dependentes do ADR-007. O critério `C1-WORLD-MODEL` permanece `pending`; PR #887 não altera seu estado.
+- Estado C1: **BLOCKED_APPROVAL** para decisões dependentes do ADR-007. O critério `C1-WORLD-MODEL` permanecia `pending` naquela data (histórico superseded: verified em 2026-12-26); PR #887 não alterou seu estado.
 - Próxima unidade segura após aceitação formal: teste de integração do adapter PostgreSQL em banco descartável, começando por replay idempotente e reconstrução a partir dos snapshots ADR-004; nenhuma migration ou DDL de produção.
 
 
@@ -434,7 +466,7 @@ Esses findings não foram corrigidos nesta execução; devem receber testes de r
 - Findings #897 estão resolvidos no código atual da main: produce_from_routine usa o mesmo formato de idempotency key de trigger_routine, e _deterministic_idempotency_key serializa o par [source, observation] em JSON antes de SHA-256; testes de regressão existem em tests/multiagent/test_text_reasoning_producer.py.
 - Finding #891 está resolvido no código atual da main: read_android_chatgpt_app_activity compara instantes UTC parseados em vez de comparar strings, com teste de timestamps de precisão mista em tests/adapters/edge/test_jarvis_android_accessibility_mcp.py.
 - Workers e fila continuam UNVERIFIED nesta execução; nenhuma consulta Supabase atual foi feita e nenhum worker recebeu tarefa.
-- C1-WORLD-MODEL continua pending. O próximo trabalho de implementação C1 só começa depois do saneamento dos findings ativos e da reconciliação das PRs antigas. ADR-007 permanece Accepted.
+- C1-WORLD-MODEL continuava pending naquela data (histórico superseded: verified em 2026-12-26). O próximo trabalho de implementação C1 só começaria depois do saneamento dos findings ativos e da reconciliação das PRs antigas. ADR-007 permanece Accepted.
 
 ### Consulta operacional Supabase — 2026-12-08T23:38:14Z (somente leitura)
 - Projeto confirmado: saibtpdehhprttqlgqdt, status ACTIVE_HEALTHY, PostgreSQL 17.6.1.
@@ -614,7 +646,7 @@ ADR-007 ainda sem evidência integrada completa:
 - comportamento fail-closed com grants insuficientes;
 - proveniência/confiança ponta a ponta.
 
-O ledger de critérios cognitivos acima permanece com `C1-WORLD-MODEL` em `pending`.
+O ledger de critérios cognitivos acima permanecia com `C1-WORLD-MODEL` em `pending` naquela data (histórico superseded: verified em 2026-12-26).
 
 ### Conversa de voz com o agente — endpoint pronto, desligado (2026-12-26, histórico superseded: flag ligada e modelo atualizado, ver checkpoint 2026-12-27)
 
