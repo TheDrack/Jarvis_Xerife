@@ -16,12 +16,14 @@ import android.os.HandlerThread
 import android.util.Size
 import android.view.Surface
 import android.view.TextureView
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -349,22 +351,37 @@ fun QrScannerBox(
             scanner.stop()
         }
     }
-    Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
         Text(
             "Aponte a câmera para o QR Code na tela do projetor " +
-                "(Home → 📷 Conectar celular)…"
+                "(Home → 📷 Conectar celular). A leitura começa sozinha.",
+            style = MaterialTheme.typography.bodySmall,
+            color = JarvisColors.Muted
         )
         Box(
-            modifier = Modifier.fillMaxWidth().height(300.dp)
-                .padding(top = 8.dp)
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                .border(
+                    1.dp,
+                    JarvisColors.Mint.copy(alpha = 0.55f),
+                    RoundedCornerShape(2.dp)
+                )
+                .padding(1.dp)
         ) {
             AndroidView(
                 factory = { preview },
-                modifier = Modifier.fillMaxWidth().height(300.dp)
+                modifier = Modifier.fillMaxWidth().height(280.dp)
             )
         }
-        Button(onClick = onCancel, modifier = Modifier.padding(top = 8.dp)) {
-            Text("Cancelar leitura")
-        }
+        Text(
+            "Se o QR não aparecer, limpe a lente e aproxime a tela do projetor.",
+            style = MaterialTheme.typography.bodySmall,
+            color = JarvisColors.Dim,
+            modifier = Modifier.padding(top = 6.dp)
+        )
+        HudButton(
+            label = "Cancelar leitura",
+            onClick = onCancel,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+        )
     }
 }

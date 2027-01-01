@@ -1447,33 +1447,54 @@ private fun JarvisMobileScreen(
                 Spacer(modifier = Modifier.padding(bottom = 16.dp))
             }
         } else if (page == JarvisPages.CFG_CONTROLE) {
+            val projectorClientForStatus = remember { DotProjectorClient(context) }
+            val anyPaired = projectorClientForStatus.isAnyPaired()
             Column(
                 modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 HudLabel("Configuração · controle remoto", tag = "CONFIG")
-                HudPanel("Projetor · HY320", tag = "CASA") {
+                HudPanel("Controle remoto interno", tag = "ABRIR") {
                     Text(
-                        "Controle remoto agora mora dentro do Mobile, na página " +
-                            "específica dele, no mesmo app da wake word. O Remote " +
-                            "separado segue como reserva até o módulo interno " +
-                            "estar 100% funcional e provado.",
-                        style = MaterialTheme.typography.bodySmall
+                        "O controle mora neste app, na página do controle. " +
+                            "O Remote separado segue como reserva até o módulo " +
+                            "interno estar 100% provado.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JarvisColors.Muted
                     )
+                    HudButton(
+                        label = "Abrir página do controle",
+                        onClick = { page = JarvisPages.CONTROLE },
+                        primary = true,
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
+                    )
+                }
+                HudPanel(
+                    "Projetor · HY320",
+                    tag = "CASA",
+                    trailing = {
+                        HudPill(
+                            label = if (anyPaired) "pareado" else "sem pareamento",
+                            color = if (anyPaired) JarvisColors.Mint else JarvisColors.Amber
+                        )
+                    }
+                ) {
                     Text(
                         dotPairStatus,
                         style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(top = 8.dp)
+                        color = JarvisColors.Ink
                     )
                     Text(
-                        "Pareamento é por dispositivo: este celular já pareado " +
-                            "pelo Remote autoriza o DOT com um toque, sem código. " +
-                            "O código da tela do projetor fica só como alternativa.",
+                        "Pareamento por dispositivo: um celular já pareado autoriza " +
+                            "o DOT com um toque, sem código. O código da tela do " +
+                            "projetor fica como alternativa.",
                         style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(top = 4.dp)
+                        color = JarvisColors.Muted,
+                        modifier = Modifier.padding(top = 6.dp)
                     )
-                    Button(
+                    HudButton(
+                        label = "Parear DOT pelo celular (sem código)",
                         onClick = {
                             val intent = Intent(DotProjectorContract.AUTHORIZE_ACTION)
                                 .setPackage(DotProjectorContract.REMOTE_PACKAGE)
@@ -1486,9 +1507,11 @@ private fun JarvisMobileScreen(
                                         "neste aparelho. Atualize o Remote ou use o código abaixo."
                             }
                         },
-                        modifier = Modifier.padding(top = 8.dp)
-                    ) { Text("Parear pelo celular (sem código)") }
-                    Button(
+                        primary = true,
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
+                    )
+                    HudButton(
+                        label = "Autorizar Power/Sleep no celular",
                         onClick = {
                             val intent = Intent(DotProjectorContract.AUTHORIZE_ACTION)
                                 .setPackage(DotProjectorContract.REMOTE_PACKAGE)
@@ -1501,39 +1524,41 @@ private fun JarvisMobileScreen(
                                         "neste aparelho. Atualize o Remote ou use o código abaixo."
                             }
                         },
-                        modifier = Modifier.padding(top = 8.dp)
-                    ) { Text("Autorizar Power/Sleep (um toque)") }
+                        tone = JarvisColors.Amber,
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                    )
                     Text(
                         if (DotProjectorClient(context).isRemotePaired()) {
                             "Power/Sleep: autorizados neste celular."
                         } else {
-                            "Power/Sleep: ainda não autorizados. Um toque " +
-                                "no Remote confirma; DOT continua sem power."
+                            "Power/Sleep: ainda não autorizados. DOT continua sem power."
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(top = 4.dp)
+                        color = if (DotProjectorClient(context).isRemotePaired()) {
+                            JarvisColors.Mint
+                        } else {
+                            JarvisColors.Muted
+                        },
+                        modifier = Modifier.padding(top = 6.dp)
                     )
-                    OutlinedTextField(
+                    Text(
+                        "Alternativa: código de 6 dígitos da tela do projetor",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = JarvisColors.Ink,
+                        modifier = Modifier.padding(top = 12.dp)
+                    )
+                    HudTextField(
                         value = dotPairCode,
                         onValueChange = {
-                            dotPairCode =
-                                DotProjectorContract.sanitizePairingCode(it)
+                            dotPairCode = DotProjectorContract.sanitizePairingCode(it)
                         },
-                        label = { Text("Código do projetor") },
-                        placeholder = { Text("000000") },
-                        supportingText = {
-                            Text(
-                                if (DotProjectorContract
-                                        .isCompletePairingCode(dotPairCode)
-                                ) {
-                                    "Código completo: toca em Parear."
-                                } else {
-                                    "6 dígitos da tela do projetor " +
-                                        "(${dotPairCode.length}/6)."
-                                }
-                            )
+                        label = "Código do projetor",
+                        placeholder = "000000",
+                        supportingText = if (DotProjectorContract.isCompletePairingCode(dotPairCode)) {
+                            "Código completo: toque em Parear."
+                        } else {
+                            "6 dígitos da tela do projetor (${dotPairCode.length}/6)."
                         },
-                        singleLine = true,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Number,
                             imeAction = ImeAction.Done
@@ -1543,13 +1568,114 @@ private fun JarvisMobileScreen(
                         ),
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                     )
-                    Row(modifier = Modifier.padding(top = 8.dp)) {
-                        Button(
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        HudButton(
+                            label = "Parear DOT",
                             onClick = { pairWithCode("dot") },
-                            enabled = DotProjectorContract
-                                .isCompletePairingCode(dotPairCode)
-                        ) { Text("Parear com código") }
-                        Button(
+                            enabled = DotProjectorContract.isCompletePairingCode(dotPairCode),
+                            modifier = Modifier.weight(1f)
+                        )
+                        HudButton(
+                            label = "Parear controle",
+                            onClick = { pairWithCode("remote") },
+                            enabled = DotProjectorContract.isCompletePairingCode(dotPairCode),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Text(
+                        "Parear controle também libera Power/Sleep no projetor.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JarvisColors.Muted,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                    Text(
+                        "Ou leia o QR Code da tela do projetor",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = JarvisColors.Ink,
+                        modifier = Modifier.padding(top = 12.dp)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        HudButton(
+                            label = "📷 Ler QR ao vivo",
+                            onClick = {
+                                if (ContextCompat.checkSelfPermission(
+                                        context, Manifest.permission.CAMERA
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    showQrScanner = true
+                                } else {
+                                    dotPairStatus = "Vou pedir a câmera: é só " +
+                                        "para ler o QR Code do projetor, " +
+                                        "aqui dentro do app."
+                                    cameraPermissionLauncher.launch(
+                                        Manifest.permission.CAMERA
+                                    )
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        HudButton(
+                            label = "📷 QR por foto (câmera)",
+                            onClick = { takeQrPhoto() },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (showQrScanner) {
+                        QrScannerBox(
+                            onQrText = { onScannedQr(it) },
+                            onError = { message ->
+                                showQrScanner = false
+                                dotPairStatus = message +
+                                    " Toque em 📷 Ler QR ao vivo para tentar de novo."
+                            },
+                            onCancel = { showQrScanner = false }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        HudButton(
+                            label = "🖼 Foto da galeria",
+                            onClick = { qrPhotoGallery.launch("image/*") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (showQrScanner) {
+                            HudButton(
+                                label = "Cancelar leitura",
+                                onClick = { showQrScanner = false },
+                                tone = JarvisColors.Red,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Text(
+                        "QR inclinado na parede? Use QR por foto ou a foto da " +
+                            "galeria: o app corrige ângulo e contraste sozinho, " +
+                            "aqui no celular, sem enviar a foto.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JarvisColors.Muted,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                    HudButton(
+                        label = "Sem controle? Pedir pareamento ao projetor",
+                        onClick = { requestRecoveryPairing() },
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
+                    )
+                }
+                HudPanel("Diagnóstico e manutenção", tag = "MANUT") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        HudButton(
+                            label = "Testar canal",
                             onClick = {
                                 dotPairStatus = "Testando o canal com o projetor…"
                                 Thread {
@@ -1559,81 +1685,16 @@ private fun JarvisMobileScreen(
                                     }
                                 }.start()
                             },
-                            modifier = Modifier.padding(start = 8.dp)
-                        ) { Text("Testar canal") }
-                    }
-                    Button(
-                        onClick = { pairWithCode("remote") },
-                        enabled = DotProjectorContract
-                            .isCompletePairingCode(dotPairCode),
-                        modifier = Modifier.padding(top = 8.dp)
-                    ) { Text("Parear controle + Power/Sleep com código") }
-                    Button(
-                        onClick = {
-                            if (ContextCompat.checkSelfPermission(
-                                    context, Manifest.permission.CAMERA
-                                ) == PackageManager.PERMISSION_GRANTED
-                            ) {
-                                showQrScanner = true
-                            } else {
-                                dotPairStatus = "Vou pedir a câmera: é só " +
-                                    "para ler o QR Code do projetor, " +
-                                    "aqui dentro do app."
-                                cameraPermissionLauncher.launch(
-                                    Manifest.permission.CAMERA
-                                )
-                            }
-                        },
-                        modifier = Modifier.padding(top = 8.dp)
-                    ) { Text("📷 Ler QR Code do projetor") }
-                    if (showQrScanner) {
-                        QrScannerBox(
-                            onQrText = { onScannedQr(it) },
-                            onError = { message ->
-                                showQrScanner = false
-                                dotPairStatus = message +
-                                    " Toque em 📷 Ler QR Code para tentar de novo."
-                            },
-                            onCancel = { showQrScanner = false }
+                            modifier = Modifier.weight(1f)
+                        )
+                        HudButton(
+                            label = "Enviar diagnóstico",
+                            onClick = { sendDiagnosticManual() },
+                            modifier = Modifier.weight(1f)
                         )
                     }
-                    Row(modifier = Modifier.padding(top = 8.dp)) {
-                        Button(onClick = { takeQrPhoto() }) {
-                            Text("🖼️ QR por foto")
-                        }
-                        Button(
-                            onClick = { qrPhotoGallery.launch("image/*") },
-                            modifier = Modifier.padding(start = 8.dp)
-                        ) { Text("Foto da galeria") }
-                    }
-                    Text(
-                        "QR inclinado na parede? Tire uma foto dele: " +
-                            "o app corrige ângulo e contraste sozinho, " +
-                            "aqui no celular, sem enviar a foto.",
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
-                    Button(
-                        onClick = { requestRecoveryPairing() },
-                        modifier = Modifier.padding(top = 8.dp)
-                    ) { Text("Sem controle? Pedir pareamento ao projetor") }
-                    Button(
-                        onClick = {
-                            launcherApkPicker.launch(
-                                "application/vnd.android.package-archive"
-                            )
-                        },
-                        modifier = Modifier.padding(top = 8.dp)
-                    ) {
-                        Text(
-                            "Atualizar projetor (dono): escolher " +
-                                "APK do Launcher"
-                        )
-                    }
-                    Button(
-                        onClick = { sendDiagnosticManual() },
-                        modifier = Modifier.padding(top = 8.dp)
-                    ) { Text("Enviar diagnóstico ao projetor") }
-                    Button(
+                    HudButton(
+                        label = "Tutorial do controle (ajuda)",
                         onClick = {
                             context.getSharedPreferences(
                                 "jarvis_session", Context.MODE_PRIVATE
@@ -1642,15 +1703,36 @@ private fun JarvisMobileScreen(
                                 .apply()
                             page = JarvisPages.CONTROLE
                         },
-                        modifier = Modifier.padding(top = 8.dp)
-                    ) { Text("Tutorial do controle (ajuda)") }
-                    // Trace de execucao + latencia medida: a prova de
-                    // que o controle interno executou (ou nao) e a
-                    // velocidade, sem conteudo de tela/digitado.
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                    )
+                    HudButton(
+                        label = "Atualizar projetor (dono): escolher APK do Launcher",
+                        onClick = {
+                            launcherApkPicker.launch(
+                                "application/vnd.android.package-archive"
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                    )
+                    HudButton(
+                        label = "Abrir Jarvis Remote (reserva)",
+                        onClick = {
+                            val intent = context.packageManager
+                                .getLaunchIntentForPackage("com.thedrackjesus.jarvisremotehid")
+                            if (intent != null) context.startActivity(intent)
+                            else message = "Jarvis Remote não encontrado neste aparelho."
+                        },
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                    )
+                }
+                // Trace de execucao + latencia medida: a prova de
+                // que o controle interno executou (ou nao) e a
+                // velocidade, sem conteudo de tela/digitado.
+                HudPanel("Monitor do controle", tag = "TRACE") {
                     Text(
-                        "Trace do controle (comando · canal · resultado · ms):",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(top = 8.dp)
+                        "Trace recente (comando · canal · resultado · ms)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = JarvisColors.Ink
                     )
                     val recentTrace = ControlTraceStore(context)
                         .entries().take(5)
@@ -1664,7 +1746,9 @@ private fun JarvisMobileScreen(
                                     "${entry.result} · ${entry.durationMs} ms"
                             }
                         },
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (recentTrace.isEmpty()) JarvisColors.Dim else JarvisColors.Ink,
+                        modifier = Modifier.padding(top = 6.dp)
                     )
                     Text(
                         MobileLatency.stats.summary() + ". Sincronização " +
@@ -1676,21 +1760,9 @@ private fun JarvisMobileScreen(
                                     "desligado; trace fica só neste aparelho)."
                             },
                         style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(top = 4.dp)
+                        color = JarvisColors.Muted,
+                        modifier = Modifier.padding(top = 8.dp)
                     )
-                    Button(
-                        onClick = { page = JarvisPages.CONTROLE },
-                        modifier = Modifier.padding(top = 8.dp)
-                    ) { Text("Abrir controle interno") }
-                    Button(
-                        onClick = {
-                            val intent = context.packageManager
-                                .getLaunchIntentForPackage("com.thedrackjesus.jarvisremotehid")
-                            if (intent != null) context.startActivity(intent)
-                            else message = "Jarvis Remote não encontrado neste aparelho."
-                        },
-                        modifier = Modifier.padding(top = 8.dp)
-                    ) { Text("Abrir Jarvis Remote (reserva)") }
                 }
                 Spacer(modifier = Modifier.padding(bottom = 16.dp))
             }
@@ -1701,18 +1773,45 @@ private fun JarvisMobileScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 HudLabel("Configuração · conexão", tag = "CONFIG")
-                HudPanel("Agentes e presença", tag = "CORE") {
-                    Text(statusLine, style = MaterialTheme.typography.bodySmall)
-                    Text(
-                        if (presenceActive) "Presença em segundo plano ativa."
-                        else "Presença em segundo plano inativa.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    if (!loggedIn) {
-                        Button(onClick = { page = JarvisPages.CFG_SESSAO }, modifier = Modifier.padding(top = 8.dp)) {
-                            Text("Entrar no Jarvis")
-                        }
+                HudPanel(
+                    "Agentes e presença",
+                    tag = "CORE",
+                    trailing = {
+                        HudPill(
+                            label = if (presenceActive) "presença ativa" else "presença inativa",
+                            color = if (presenceActive) JarvisColors.Mint else JarvisColors.Muted
+                        )
                     }
+                ) {
+                    Text(
+                        statusLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JarvisColors.Ink
+                    )
+                    Text(
+                        if (presenceActive) {
+                            "Presença em segundo plano ativa: o Jarvis pode enviar avisos e voz."
+                        } else {
+                            "Presença em segundo plano inativa."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JarvisColors.Muted,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                    HudButton(
+                        label = if (!loggedIn) "Entrar no Jarvis" else "Abrir sessão e privacidade",
+                        onClick = { page = JarvisPages.CFG_SESSAO },
+                        primary = !loggedIn,
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
+                    )
+                }
+                HudPanel("Endereço do núcleo", tag = "API") {
+                    Text(
+                        "O login usa o endereço HTTPS salvo. O Mundo (HUD) usa " +
+                            "o endereço próprio, configurado na página Mundo.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JarvisColors.Muted
+                    )
                 }
                 Spacer(modifier = Modifier.padding(bottom = 16.dp))
             }
@@ -1758,114 +1857,182 @@ private fun JarvisMobileScreen(
                 modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            context.startActivity(Intent(context, PairingAnchorActivity::class.java))
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("Âncora de pareamento") }
-                    Button(
-                        onClick = { showAccessibility = !showAccessibility },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("Acessibilidade") }
-                }
-                if (showAccessibility) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                HudLabel("Sessão, presença e avançado", tag = "CONFIG")
+                HudPanel("Pareamento e acesso local", tag = "LOCAL") {
+                    Text(
+                        "Chaves e permissões que ficam só neste aparelho.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JarvisColors.Muted
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        HudButton(
+                            label = "Âncora de pareamento",
+                            onClick = {
+                                context.startActivity(Intent(context, PairingAnchorActivity::class.java))
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        HudButton(
+                            label = if (showAccessibility) "Ocultar acessibilidade" else "Acessibilidade",
+                            onClick = { showAccessibility = !showAccessibility },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (showAccessibility) {
                         AccessibilitySetupPanel(context)
                     }
                 }
-                HudLabel("Sessão, presença e avançado", tag = "MAIS")
-                Text(
-                    if (speechReady) "Voz local disponível" else "Inicializando mecanismo de voz…",
-                    modifier = Modifier.padding(top = 12.dp)
-                )
-                Button(onClick = onSpeak, enabled = speechReady, modifier = Modifier.padding(top = 12.dp)) {
-                    Text("Testar voz")
-                }
-                if (!loggedIn) {
-                    OutlinedTextField(
-                        baseUrl, { baseUrl = it }, label = { Text("API HTTPS") },
-                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp), singleLine = true
-                    )
-                    OutlinedTextField(
-                        username, { username = it }, label = { Text("Usuário") },
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true
-                    )
-                    OutlinedTextField(
-                        password, { password = it }, label = { Text("Senha (não será salva)") },
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true,
-                        visualTransformation = PasswordVisualTransformation()
-                    )
-                    Button(
-                        onClick = {
-                            busy = true
-                            message = "Abrindo login Google…"
-                            onGoogleSignIn { error ->
-                                busy = false
-                                loggedIn = error == null
-                                message = error ?: "Autenticado com Google. Token protegido pelo Android Keystore."
-                            }
-                        },
-                        enabled = !busy && BuildConfig.GOOGLE_WEB_CLIENT_ID.isNotBlank(),
-                        modifier = Modifier.padding(top = 12.dp)
-                    ) { Text("Continuar com Google") }
-                    if (BuildConfig.GOOGLE_WEB_CLIENT_ID.isBlank()) {
-                        Text(
-                            "Login Google aguardando configuração do OAuth Web Client ID no build.",
-                            modifier = Modifier.padding(top = 6.dp),
-                            style = MaterialTheme.typography.bodySmall
+                HudPanel(
+                    "Voz local",
+                    tag = "VOZ",
+                    trailing = {
+                        HudPill(
+                            label = if (speechReady) "pronta" else "iniciando",
+                            color = if (speechReady) JarvisColors.Mint else JarvisColors.Amber
                         )
                     }
-                    Button(
-                        onClick = {
-                            busy = true
-                            message = "Autenticando…"
-                            onLogin(baseUrl, username, password) { error ->
-                                busy = false
-                                password = ""
-                                loggedIn = error == null
-                                message = error ?: "Autenticado. Token protegido pelo Android Keystore."
-                            }
+                ) {
+                    Text(
+                        if (speechReady) {
+                            "O aparelho fala as respostas da conversa em português."
+                        } else {
+                            "Inicializando o mecanismo de voz do Android…"
                         },
-                        enabled = !busy && username.isNotBlank() && password.isNotBlank(),
-                        modifier = Modifier.padding(top = 12.dp)
-                    ) { Text(if (busy) "Conectando…" else "Entrar no Jarvis") }
-                } else {
-                    Text("Sessão autenticada neste dispositivo.", modifier = Modifier.padding(top = 12.dp))
-                    Button(
-                        onClick = {
-                            if (Build.VERSION.SDK_INT >= 33 &&
-                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-                                PackageManager.PERMISSION_GRANTED
-                            ) {
-                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                onStartPresence()
-                                presenceActive = true
-                                message = "Presença ativada; verifique a notificação persistente."
-                            }
-                        },
-                        enabled = !presenceActive,
-                        modifier = Modifier.padding(top = 12.dp)
-                    ) { Text("Ativar presença em segundo plano") }
-                    Button(
-                        onClick = { onStopPresence(); presenceActive = false; message = "Presença interrompida." },
-                        enabled = presenceActive,
-                        modifier = Modifier.padding(top = 8.dp)
-                    ) { Text("Parar presença") }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Compartilhar localização")
-                            Text("Opcional. Com permissão 'o tempo todo', continua em segundo plano; uma notificação persistente indica a coleta.", style = MaterialTheme.typography.bodySmall)
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JarvisColors.Muted
+                    )
+                    HudButton(
+                        label = "Testar voz",
+                        onClick = onSpeak,
+                        enabled = speechReady,
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                    )
+                }
+                if (!loggedIn) {
+                    HudPanel("Entrar no Jarvis", tag = "LOGIN") {
+                        HudTextField(
+                            value = baseUrl,
+                            onValueChange = { baseUrl = it },
+                            label = "API HTTPS",
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        HudTextField(
+                            value = username,
+                            onValueChange = { username = it },
+                            label = "Usuário",
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                        )
+                        HudTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = "Senha (não será salva)",
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                        )
+                        HudButton(
+                            label = if (busy) "Conectando…" else "Entrar no Jarvis",
+                            onClick = {
+                                busy = true
+                                message = "Autenticando…"
+                                onLogin(baseUrl, username, password) { error ->
+                                    busy = false
+                                    password = ""
+                                    loggedIn = error == null
+                                    message = error ?: "Autenticado. Token protegido pelo Android Keystore."
+                                }
+                            },
+                            enabled = !busy && username.isNotBlank() && password.isNotBlank(),
+                            primary = true,
+                            modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
+                        )
+                        HudButton(
+                            label = "Continuar com Google",
+                            onClick = {
+                                busy = true
+                                message = "Abrindo login Google…"
+                                onGoogleSignIn { error ->
+                                    busy = false
+                                    loggedIn = error == null
+                                    message = error ?: "Autenticado com Google. Token protegido pelo Android Keystore."
+                                }
+                            },
+                            enabled = !busy && BuildConfig.GOOGLE_WEB_CLIENT_ID.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                        )
+                        if (BuildConfig.GOOGLE_WEB_CLIENT_ID.isBlank()) {
+                            Text(
+                                "Login Google aguardando configuração do OAuth Web Client ID no build.",
+                                modifier = Modifier.padding(top = 6.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = JarvisColors.Muted
+                            )
                         }
-                        Switch(
+                    }
+                } else {
+                    HudPanel(
+                        "Sessão",
+                        tag = "LOGIN",
+                        trailing = { HudPill("autenticado", JarvisColors.Mint) }
+                    ) {
+                        Text(
+                            "Sessão autenticada neste dispositivo. Token protegido pelo Android Keystore.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = JarvisColors.Muted
+                        )
+                    }
+                    HudPanel(
+                        "Presença em segundo plano",
+                        tag = "PRESENÇA",
+                        trailing = {
+                            HudPill(
+                                label = if (presenceActive) "ativa" else "inativa",
+                                color = if (presenceActive) JarvisColors.Mint else JarvisColors.Muted
+                            )
+                        }
+                    ) {
+                        Text(
+                            "A presença recebe eventos do Jarvis e mantém uma notificação fixa " +
+                                "enquanto está ligada.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = JarvisColors.Muted
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            HudButton(
+                                label = "Ativar presença",
+                                onClick = {
+                                    if (Build.VERSION.SDK_INT >= 33 &&
+                                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                                        PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        onStartPresence()
+                                        presenceActive = true
+                                        message = "Presença ativada; verifique a notificação persistente."
+                                    }
+                                },
+                                enabled = !presenceActive,
+                                primary = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            HudButton(
+                                label = "Parar presença",
+                                onClick = { onStopPresence(); presenceActive = false; message = "Presença interrompida." },
+                                enabled = presenceActive,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    HudPanel("Privacidade e coleta", tag = "DADOS") {
+                        HudSwitchRow(
+                            title = "Compartilhar localização",
+                            description = "Opcional. Com permissão 'o tempo todo', continua em segundo plano; uma notificação persistente indica a coleta.",
                             checked = locationSharingEnabled,
                             onCheckedChange = { enabled ->
                                 if (!enabled) {
@@ -1893,12 +2060,12 @@ private fun JarvisMobileScreen(
                                 }
                             }
                         )
-                    }
-                    Text(
-                        "Política dinâmica de VPN",
-                        modifier = Modifier.padding(top = 16.dp),
-                        style = MaterialTheme.typography.titleSmall
-                    )
+                        Text(
+                            "Política dinâmica de VPN",
+                            modifier = Modifier.padding(top = 12.dp),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = JarvisColors.Ink
+                        )
                     Text(
                         when (vpnModePreference) {
                             VpnModePreference.AUTO ->
@@ -1914,25 +2081,30 @@ private fun JarvisMobileScreen(
                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Button(
+                        HudButton(
+                            label = if (vpnModePreference == VpnModePreference.AUTO) "✓ AUTO" else "AUTO",
                             onClick = {
                                 vpnModePreference = VpnModePreference.AUTO
                                 context.getSharedPreferences("jarvis_session", Context.MODE_PRIVATE)
                                     .edit().putString("vpn_mode_preference", vpnModePreference.wireValue).apply()
                             },
                             enabled = vpnModePreference != VpnModePreference.AUTO,
+                            tone = if (vpnModePreference == VpnModePreference.AUTO) JarvisColors.Mint else JarvisColors.Muted,
                             modifier = Modifier.weight(1f)
-                        ) { Text("AUTO") }
-                        Button(
+                        )
+                        HudButton(
+                            label = if (vpnModePreference == VpnModePreference.JARVIS) "✓ JARVIS" else "JARVIS",
                             onClick = {
                                 vpnModePreference = VpnModePreference.JARVIS
                                 context.getSharedPreferences("jarvis_session", Context.MODE_PRIVATE)
                                     .edit().putString("vpn_mode_preference", vpnModePreference.wireValue).apply()
                             },
                             enabled = vpnModePreference != VpnModePreference.JARVIS,
+                            tone = if (vpnModePreference == VpnModePreference.JARVIS) JarvisColors.Mint else JarvisColors.Muted,
                             modifier = Modifier.weight(1f)
-                        ) { Text("JARVIS") }
-                        Button(
+                        )
+                        HudButton(
+                            label = if (vpnModePreference == VpnModePreference.TAILSCALE) "✓ TAILSCALE" else "TAILSCALE",
                             onClick = {
                                 vpnModePreference = VpnModePreference.TAILSCALE
                                 context.getSharedPreferences("jarvis_session", Context.MODE_PRIVATE)
@@ -1945,158 +2117,148 @@ private fun JarvisMobileScreen(
                                 }
                             },
                             enabled = vpnModePreference != VpnModePreference.TAILSCALE,
+                            tone = if (vpnModePreference == VpnModePreference.TAILSCALE) JarvisColors.Mint else JarvisColors.Muted,
                             modifier = Modifier.weight(1f)
-                        ) { Text("TAILSCALE") }
+                        )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Button(
+                        HudButton(
+                            label = "Iniciar VPN Jarvis",
                             onClick = { onStartVpn { message = it } },
                             enabled = vpnModePreference != VpnModePreference.TAILSCALE,
+                            primary = true,
                             modifier = Modifier.weight(1f)
-                        ) { Text("Iniciar VPN Jarvis") }
-                        Button(
+                        )
+                        HudButton(
+                            label = "Desativar VPN",
                             onClick = {
                                 onStopVpn()
                                 message = "Solicitação de encerramento da VPN enviada."
                             },
+                            tone = JarvisColors.Red,
                             modifier = Modifier.weight(1f)
-                        ) { Text("Desativar VPN") }
+                        )
                     }
                     Text(
                         "A VPN própria usa Hev tun2socks e um proxy SOCKS5 local. AUTO preserva uma VPN externa; JARVIS solicita a troca pelo fluxo de consentimento do Android, que revoga o provedor anterior.",
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JarvisColors.Muted,
+                        modifier = Modifier.padding(top = 8.dp)
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Identificação por fluxo — VPN Jarvis")
-                            Text(
-                                "Opcional. Registra protocolo, IPs, portas, UID/pacote e contadores por conexão. Não registra conteúdo. Só funciona com a VPN Jarvis ativa. Desativar interrompe imediatamente; ativar exige reinício se a VPN já estiver rodando sem coleta.",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                        Switch(
-                            checked = vpnFlowSharingEnabled,
-                            onCheckedChange = { enabled ->
-                                vpnFlowSharingEnabled = enabled
-                                val preferences = context.getSharedPreferences("jarvis_session", Context.MODE_PRIVATE)
-                                preferences.edit()
-                                    .putBoolean("vpn_flow_sharing_enabled", enabled)
-                                    // A change to the parent flow consent requires a fresh, separate protocol opt-in.
-                                    .putBoolean("vpn_payload_metadata_enabled", false)
-                                    .apply()
-                                vpnPayloadMetadataEnabled = false
-                                JarvisVpnService.updatePayloadMetadataConsent(false)
-                                val appliedToRunningVpn = JarvisVpnService.updateFlowMetadataConsent(enabled)
-                                message = when {
-                                    !enabled && appliedToRunningVpn ->
-                                        "Coleta de metadados por fluxo interrompida imediatamente."
-                                    !enabled ->
-                                        "Metadados por fluxo desativados."
-                                    appliedToRunningVpn ->
-                                        "Metadados por fluxo ativados na VPN em execução."
-                                    else ->
-                                        "Preferência salva. Inicie ou reinicie a VPN Jarvis para aplicar."
-                                }
+                    HudSwitchRow(
+                        title = "Identificação por fluxo — VPN Jarvis",
+                        description = "Opcional. Registra protocolo, IPs, portas, UID/pacote e contadores por conexão. Não registra conteúdo. Só funciona com a VPN Jarvis ativa. Desativar interrompe imediatamente; ativar exige reinício se a VPN já estiver rodando sem coleta.",
+                        checked = vpnFlowSharingEnabled,
+                        onCheckedChange = { enabled ->
+                            vpnFlowSharingEnabled = enabled
+                            val preferences = context.getSharedPreferences("jarvis_session", Context.MODE_PRIVATE)
+                            preferences.edit()
+                                .putBoolean("vpn_flow_sharing_enabled", enabled)
+                                // A change to the parent flow consent requires a fresh, separate protocol opt-in.
+                                .putBoolean("vpn_payload_metadata_enabled", false)
+                                .apply()
+                            vpnPayloadMetadataEnabled = false
+                            JarvisVpnService.updatePayloadMetadataConsent(false)
+                            val appliedToRunningVpn = JarvisVpnService.updateFlowMetadataConsent(enabled)
+                            message = when {
+                                !enabled && appliedToRunningVpn ->
+                                    "Coleta de metadados por fluxo interrompida imediatamente."
+                                !enabled ->
+                                    "Metadados por fluxo desativados."
+                                appliedToRunningVpn ->
+                                    "Metadados por fluxo ativados na VPN em execução."
+                                else ->
+                                    "Preferência salva. Inicie ou reinicie a VPN Jarvis para aplicar."
                             }
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Inspeção passiva de protocolos")
-                            Text(
-                                "Consentimento separado. Extrai nomes DNS, Host HTTP e SNI TLS quando visíveis. Não armazena corpos, mensagens, cookies ou credenciais e não descriptografa TLS. Exige identificação por fluxo e VPN Jarvis ativa.",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                        Switch(
-                            checked = vpnPayloadMetadataEnabled,
-                            enabled = vpnFlowSharingEnabled,
-                            onCheckedChange = { enabled ->
-                                vpnPayloadMetadataEnabled = enabled
-                                context.getSharedPreferences("jarvis_session", Context.MODE_PRIVATE)
-                                    .edit().putBoolean("vpn_payload_metadata_enabled", enabled).apply()
-                                val appliedToRunningVpn = JarvisVpnService.updatePayloadMetadataConsent(enabled)
-                                message = when {
-                                    !enabled && appliedToRunningVpn ->
-                                        "Inspeção passiva de protocolos desativada; metadados existentes foram limpos."
-                                    !enabled ->
-                                        "Inspeção passiva de protocolos desativada."
-                                    appliedToRunningVpn ->
-                                        "Inspeção passiva ativada na VPN Jarvis."
-                                    else ->
-                                        "Preferência salva. Inicie ou reinicie a VPN Jarvis com identificação por fluxo ativa."
-                                }
+                        },
+                        modifier = Modifier.padding(top = 10.dp)
+                    )
+                    HudSwitchRow(
+                        title = "Inspeção passiva de protocolos",
+                        description = "Consentimento separado. Extrai nomes DNS, Host HTTP e SNI TLS quando visíveis. Não armazena corpos, mensagens, cookies ou credenciais e não descriptografa TLS. Exige identificação por fluxo e VPN Jarvis ativa.",
+                        checked = vpnPayloadMetadataEnabled,
+                        enabled = vpnFlowSharingEnabled,
+                        onCheckedChange = { enabled ->
+                            vpnPayloadMetadataEnabled = enabled
+                            context.getSharedPreferences("jarvis_session", Context.MODE_PRIVATE)
+                                .edit().putBoolean("vpn_payload_metadata_enabled", enabled).apply()
+                            val appliedToRunningVpn = JarvisVpnService.updatePayloadMetadataConsent(enabled)
+                            message = when {
+                                !enabled && appliedToRunningVpn ->
+                                    "Inspeção passiva de protocolos desativada; metadados existentes foram limpos."
+                                !enabled ->
+                                    "Inspeção passiva de protocolos desativada."
+                                appliedToRunningVpn ->
+                                    "Inspeção passiva ativada na VPN Jarvis."
+                                else ->
+                                    "Preferência salva. Inicie ou reinicie a VPN Jarvis com identificação por fluxo ativa."
                             }
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Estatísticas de tráfego por aplicativo")
-                            Text(
-                                if (appUsageAccessGranted)
-                                    "Usage Access concedido. Envia contadores RX/TX agregados por UID, sem conteúdo ou destinos."
-                                else
-                                    "Opcional. Exige consentimento e autorização especial manual nas configurações do Android.",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                        Switch(
-                            checked = appUsageSharingEnabled,
-                            onCheckedChange = { enabled ->
-                                appUsageSharingEnabled = enabled
-                                context.getSharedPreferences("jarvis_session", Context.MODE_PRIVATE)
-                                    .edit().putBoolean("app_usage_sharing_enabled", enabled).apply()
-                                if (enabled) {
-                                    message = "Consentimento salvo. Conceda Usage Access na próxima tela; sem essa autorização a coleta permanece inativa."
-                                    usageAccessSettingsLauncher.launch(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-                                } else {
-                                    message = "Coleta de tráfego por aplicativo desativada."
-                                }
+                        },
+                        modifier = Modifier.padding(top = 10.dp)
+                    )
+                    HudSwitchRow(
+                        title = "Estatísticas de tráfego por aplicativo",
+                        description = if (appUsageAccessGranted) {
+                            "Usage Access concedido. Envia contadores RX/TX agregados por UID, sem conteúdo ou destinos."
+                        } else {
+                            "Opcional. Exige consentimento e autorização especial manual nas configurações do Android."
+                        },
+                        checked = appUsageSharingEnabled,
+                        onCheckedChange = { enabled ->
+                            appUsageSharingEnabled = enabled
+                            context.getSharedPreferences("jarvis_session", Context.MODE_PRIVATE)
+                                .edit().putBoolean("app_usage_sharing_enabled", enabled).apply()
+                            if (enabled) {
+                                message = "Consentimento salvo. Conceda Usage Access na próxima tela; sem essa autorização a coleta permanece inativa."
+                                usageAccessSettingsLauncher.launch(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                            } else {
+                                message = "Coleta de tráfego por aplicativo desativada."
                             }
-                        )
-                    }
+                        },
+                        modifier = Modifier.padding(top = 10.dp)
+                    )
                     if (appUsageSharingEnabled || vpnFlowSharingEnabled) {
                         Text(
                             "Filtro de aplicativos",
-                            modifier = Modifier.padding(top = 10.dp),
-                            style = MaterialTheme.typography.titleSmall
+                            modifier = Modifier.padding(top = 12.dp),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = JarvisColors.Ink
                         )
-                        OutlinedTextField(
+                        HudTextField(
                             value = appUsagePackageFilter,
                             onValueChange = { value ->
                                 appUsagePackageFilter = value
                                 context.getSharedPreferences("jarvis_session", Context.MODE_PRIVATE)
                                     .edit().putString("app_usage_package_filter", value).apply()
                             },
-                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                            label = { Text("Nomes dos pacotes") },
-                            placeholder = { Text("com.instagram.android, com.google.android.youtube") },
-                            supportingText = {
-                                Text("Separe por vírgula ou linha. Vazio = todos os apps. Aplica-se ao túnel Jarvis e às estatísticas por UID.")
-                            },
+                            label = "Nomes dos pacotes",
+                            placeholder = "com.instagram.android, com.google.android.youtube",
+                            supportingText = "Separe por vírgula ou linha. Vazio = todos os apps. Aplica-se ao túnel Jarvis e às estatísticas por UID.",
+                            singleLine = false,
                             minLines = 2,
-                            maxLines = 4
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
                         )
                     }
                     if (appUsageSharingEnabled && !appUsageAccessGranted) {
-                        Button(
+                        HudButton(
+                            label = "Abrir Usage Access",
                             onClick = { usageAccessSettingsLauncher.launch(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) },
-                            modifier = Modifier.padding(top = 6.dp)
-                        ) { Text("Abrir Usage Access") }
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                        )
                     }
-                    Button(
+                    }
+                    HudPanel("Encerrar sessão", tag = "SAIR") {
+                    Text(
+                        "Sair revoga a sessão deste aparelho, para a presença e limpa a conversa da memória.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JarvisColors.Muted
+                    )
+                    HudButton(
+                        label = "Sair",
                         onClick = {
                             onStopPresence()
                             onLogout()
@@ -2111,10 +2273,16 @@ private fun JarvisMobileScreen(
                             page = JarvisPages.HOME
                             message = "Sessão encerrada."
                         },
-                        modifier = Modifier.padding(top = 8.dp)
-                    ) { Text("Sair") }
+                        tone = JarvisColors.Red,
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                    )
+                    }
                 }
-                Text(message, modifier = Modifier.padding(top = 16.dp), style = MaterialTheme.typography.bodySmall)
+                HudNotice(
+                    message,
+                    tone = JarvisColors.Aqua,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
             }
         }
         NavigationBar(containerColor = JarvisColors.Bg) {
