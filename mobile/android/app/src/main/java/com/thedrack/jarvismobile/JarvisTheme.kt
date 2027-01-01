@@ -25,13 +25,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
  * Design system extraído do Strategic HUD (`app/static/jarvis-desktop.html`).
@@ -45,6 +49,7 @@ object JarvisColors {
     val Void = Color(0xFF01060C)
     val Bg = Color(0xFF020B16)
     val Panel = Color(0xFF071B2D)
+    val PanelHigh = Color(0xFF0A2439)
     val Ink = Color(0xFFE6F7FF)
     val Muted = Color(0xFF6D97AE)
     val Dim = Color(0xFF5D7F93)
@@ -53,34 +58,54 @@ object JarvisColors {
     val Amber = Color(0xFFFFB45C)
     val Red = Color(0xFFFF6F85)
     val Line = Color(0x3356C4FF)
+    val Surface = Color(0xFF02121D)
 }
 
 private val JarvisColorScheme = darkColorScheme(
     primary = JarvisColors.Mint,
-    onPrimary = Color(0xFF02121D),
+    onPrimary = JarvisColors.Surface,
     primaryContainer = Color(0xFF0A2E45),
     onPrimaryContainer = JarvisColors.Aqua,
+    inversePrimary = JarvisColors.Surface,
     secondary = JarvisColors.Aqua,
-    onSecondary = Color(0xFF02121D),
+    onSecondary = JarvisColors.Surface,
+    secondaryContainer = Color(0xFF0A2E45),
+    onSecondaryContainer = JarvisColors.Aqua,
+    tertiary = JarvisColors.Amber,
+    onTertiary = JarvisColors.Surface,
+    tertiaryContainer = Color(0xFF3A2708),
+    onTertiaryContainer = Color(0xFFFFE2BF),
     background = JarvisColors.Void,
     onBackground = JarvisColors.Ink,
     surface = JarvisColors.Bg,
     onSurface = JarvisColors.Ink,
     surfaceVariant = JarvisColors.Panel,
     onSurfaceVariant = JarvisColors.Muted,
-    outline = JarvisColors.Line,
+    surfaceTint = JarvisColors.Mint,
+    inverseSurface = JarvisColors.Ink,
+    inverseOnSurface = JarvisColors.Void,
     error = JarvisColors.Red,
     onError = Color(0xFF1D0208),
     errorContainer = Color(0xFF3D0A14),
-    onErrorContainer = Color(0xFFFFD7DD)
+    onErrorContainer = Color(0xFFFFD7DD),
+    outline = JarvisColors.Line,
+    outlineVariant = Color(0x1F56C4FF),
+    scrim = Color(0xFF000000),
+    surfaceBright = JarvisColors.PanelHigh,
+    surfaceDim = JarvisColors.Void,
+    surfaceContainerLowest = JarvisColors.Void,
+    surfaceContainerLow = JarvisColors.Bg,
+    surfaceContainer = JarvisColors.Panel,
+    surfaceContainerHigh = JarvisColors.PanelHigh,
+    surfaceContainerHighest = Color(0xFF0D2A44)
 )
 
 private val JarvisTypography = Typography(
     headlineLarge = TextStyle(
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 26.sp,
-        letterSpacing = 4.sp
+        fontSize = 22.sp,
+        letterSpacing = 3.sp
     ),
     titleLarge = TextStyle(
         fontFamily = FontFamily.Monospace,
@@ -88,17 +113,25 @@ private val JarvisTypography = Typography(
         fontSize = 18.sp,
         letterSpacing = 2.sp
     ),
+    titleMedium = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 15.sp,
+        letterSpacing = 1.sp
+    ),
     titleSmall = TextStyle(
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.SemiBold,
         fontSize = 12.sp,
-        letterSpacing = 2.sp
+        letterSpacing = 1.2.sp
     ),
     labelSmall = TextStyle(
         fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Medium,
         fontSize = 10.sp,
-        letterSpacing = 2.sp
+        letterSpacing = 1.6.sp
     ),
+    bodyLarge = TextStyle(fontSize = 15.sp, lineHeight = 22.sp),
     bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
     bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 17.sp)
 )
@@ -110,6 +143,13 @@ private val JarvisShapes = Shapes(
     large = RoundedCornerShape(2.dp),
     extraLarge = RoundedCornerShape(2.dp)
 )
+
+/** Espaçamento padrão do HUD, para telas respirarem igual. */
+object JarvisSpace {
+    val Screen = 16.dp
+    val Gap = 12.dp
+    val Tight = 8.dp
+}
 
 @Composable
 fun JarvisTheme(content: @Composable () -> Unit) {
@@ -144,49 +184,135 @@ fun HudLabel(text: String, tag: String? = null, color: Color = JarvisColors.Mute
     }
 }
 
+/** Selo compacto de estado: ponto colorido + texto mono. */
+@Composable
+fun HudPill(label: String, color: Color = JarvisColors.Mint, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .background(color.copy(alpha = 0.12f), RoundedCornerShape(2.dp))
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier
+                .size(6.dp)
+                .background(color, RoundedCornerShape(1.dp))
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(label.uppercase(), style = MaterialTheme.typography.labelSmall, color = color)
+    }
+}
+
 /** Painel do HUD: borda ciano fina, cabeçalho rotulado, raio de 2px. */
 @Composable
 fun HudPanel(
     title: String,
     tag: String? = null,
     modifier: Modifier = Modifier,
+    accent: Color = JarvisColors.Mint,
+    trailing: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(2.dp),
-        colors = CardDefaults.cardColors(containerColor = JarvisColors.Panel.copy(alpha = 0.88f)),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
         border = BorderStroke(1.dp, JarvisColors.Line)
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            HudLabel(title, tag)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            JarvisColors.Panel.copy(alpha = 0.92f),
+                            JarvisColors.Bg.copy(alpha = 0.92f)
+                        )
+                    )
+                )
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                HudLabel(title, tag)
+                Spacer(Modifier.weight(1f))
+                trailing?.invoke()
+            }
             Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(accent.copy(alpha = 0.55f), Color.Transparent)
+                        )
+                    )
+            )
+            Spacer(Modifier.height(10.dp))
             content()
         }
     }
 }
 
 /**
- * Orbe de status do HUD: anéis concêntricos ciano. [active] acende o núcleo;
- * inativo fica em dim. Sem animação infinita: estado honesto, sem drenar bateria.
+ * Orbe de status do HUD: anéis concêntricos ciano, halo suave e marcas
+ * radiais quando ativo. Sem animação infinita: estado honesto, sem
+ * drenar bateria.
  */
 @Composable
-fun JarvisOrb(active: Boolean, modifier: Modifier = Modifier) {
+fun JarvisOrb(active: Boolean, modifier: Modifier = Modifier, diameter: Dp = 72.dp) {
     val ring = if (active) JarvisColors.Mint else JarvisColors.Dim
-    Box(modifier = modifier.size(72.dp), contentAlignment = Alignment.Center) {
-        Canvas(modifier = Modifier.size(72.dp)) {
+    val core = if (active) JarvisColors.Aqua else JarvisColors.Dim
+    Box(modifier = modifier.size(diameter), contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.size(diameter)) {
             val center = Offset(size.width / 2f, size.height / 2f)
-            listOf(0.48f, 0.36f, 0.24f).forEachIndexed { index, fraction ->
+            val radius = size.minDimension / 2f
+            if (active) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            JarvisColors.Mint.copy(alpha = 0.28f),
+                            Color.Transparent
+                        ),
+                        center = center,
+                        radius = radius
+                    ),
+                    radius = radius,
+                    center = center
+                )
+                val tickCount = 12
+                for (index in 0 until tickCount) {
+                    val angle = Math.toRadians(index * (360.0 / tickCount))
+                    val outer = radius * 0.96f
+                    val inner = radius * 0.82f
+                    drawLine(
+                        color = JarvisColors.Mint.copy(alpha = 0.45f),
+                        start = Offset(
+                            center.x + (cos(angle) * inner).toFloat(),
+                            center.y + (sin(angle) * inner).toFloat()
+                        ),
+                        end = Offset(
+                            center.x + (cos(angle) * outer).toFloat(),
+                            center.y + (sin(angle) * outer).toFloat()
+                        ),
+                        strokeWidth = 1.5f
+                    )
+                }
+            }
+            listOf(0.46f, 0.34f, 0.22f).forEachIndexed { index, fraction ->
                 drawCircle(
                     color = ring.copy(alpha = 0.9f - index * 0.25f),
-                    radius = size.minDimension * fraction,
+                    radius = radius * fraction,
                     center = center,
                     style = Stroke(width = 2f)
                 )
             }
             drawCircle(
-                color = if (active) JarvisColors.Aqua else JarvisColors.Dim,
-                radius = size.minDimension * 0.09f,
+                color = core,
+                radius = radius * 0.09f,
                 center = center
             )
         }
