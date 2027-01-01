@@ -1,6 +1,6 @@
 # ADR-007 — World Model: identidade canônica e projeção temporal
 
-- **Status:** Accepted — aprovação arquitetural explícita registrada em 2026-12-06; implementação incremental pendente
+- **Status:** Accepted — aprovação arquitetural explícita registrada em 2026-12-06; critério-alvo C1-WORLD-MODEL fechado como `verified` em 2026-12-26 (seção 13), sem reabertura de gate. Camadas seguintes (assertions/change events/estado atual, HMAC) são critérios próprios, não pendência deste ADR
 - **Data:** 2026-11-24
 - **Depende de:** ADR-002 e ADR-004
 - **Pré-requisito do roadmap:** C0-CAPABILITY-MAP, C0-GAPS-RECORDED e C0-NO-NAME-BASED-COMPLETION (verified em `docs/STATUS.md`)
@@ -9,7 +9,7 @@
 
 ## 1. Contexto e estado comprovado
 
-O ledger de docs/STATUS.md registra os três critérios C0 como verified no commit 9ad37374465c25a40f9bf3ceb51fa9889622aae9, com os três checks correspondentes. Na main atual, C1-WORLD-MODEL é o próximo critério pendente. Este ADR propõe o contrato que falta; não declara C1 concluído.
+O ledger de docs/STATUS.md registra os três critérios C0 como verified no commit 9ad37374465c25a40f9bf3ceb51fa9889622aae9, com os três checks correspondentes. Na main da época (2026-11-24), C1-WORLD-MODEL era o próximo critério pendente. Este ADR propôs o contrato que faltava; o fechamento posterior do C1 está registrado na seção 13 (2026-12-26) e no ledger de critérios de `docs/STATUS.md`.
 
 Há componentes reutilizáveis, mas nenhum deles isoladamente satisfaz o contrato de C1:
 
