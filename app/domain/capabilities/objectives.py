@@ -5,8 +5,7 @@
 Its entries answer "what long-term goal are we pursuing", never "which
 implementation serves this capability on this host". To keep the two apart,
 objective identifiers use the explicit ``objective:CAP-###`` namespace, while
-executable capabilities use ``capability:<name>`` (see
-``app/application/services/capability_binding_registry.py``).
+executable capabilities use ``capability:<name>``.
 
 Status vocabulary:
 
@@ -26,10 +25,16 @@ Status vocabulary:
 
 ``claimed_status`` preserves a retired heuristic claim (for example
 ``complete``) without asserting it, so the history is not deleted.
+
+``migrate_catalog`` converts a legacy catalog (bare ``CAP-###`` ids,
+heuristic ``complete`` labels) into this shape. It is pure and idempotent:
+migrating an already-migrated catalog returns an equal catalog, and entries
+that already carry execution evidence keep their ``complete`` status.
 """
 
 from __future__ import annotations
 
+import copy
 import re
 from typing import Any, Mapping, Tuple
 
@@ -37,6 +42,17 @@ OBJECTIVE_NAMESPACE = "objective:"
 OBJECTIVE_ID_PATTERN = re.compile(r"^objective:CAP-[0-9]{3}$")
 _LEGACY_ID_PATTERN = re.compile(r"^CAP-[0-9]{3}$")
 CAPABILITY_NAMESPACE = "capability:"
+
+CATALOG_SCHEMA_VERSION = 2
+CATALOG_STATUS_RULES = {
+    "unverified": (
+        "Heuristic claim only; no execution evidence recorded (ADR-006 R1)."
+    ),
+    "complete": (
+        "Requires evidence {command, result: passed, recorded_at}; "
+        "enforced by app/domain/capabilities/objectives.py."
+    ),
+}
 
 OBJECTIVE_STATUSES = frozenset(
     {"pending", "partial", "unverified", "complete", "blocked"}
@@ -202,3 +218,75 @@ def validate_catalog(payload: Any) -> Tuple[dict[str, Any], ...]:
                 )
 
     return tuple(validated)
+
+
+def migrate_catalog(payload: Any) -> dict[str, Any]:
+    """Return *payload* migrated to the objective namespace (idempotent).
+
+    Legacy ``CAP-###`` ids and dependencies gain the ``objective:`` prefix;
+    a heuristic ``complete`` without execution evidence becomes
+    ``unverified`` with ``claimed_status: complete`` preserved. Entries that
+    already carry valid evidence stay ``complete``. The input is not
+    mutated, and migrating the result again returns an equal catalog.
+    """
+    if not isinstance(payload, Mapping):
+        raise ObjectiveCatalogError("objective catalog must be an object")
+    entries = payload.get("capabilities")
+    if not isinstance(entries, list):
+        raise ObjectiveCatalogError("objective catalog must contain a capabilities list")
+
+    migrated = copy.deepcopy(dict(payload))
+    migrated["schema_version"] = CATALOG_SCHEMA_VERSION
+    migrated["namespace"] = OBJECTIVE_NAMESPACE
+    migrated["status_rules"] = dict(CATALOG_STATUS_RULES)
+
+    for entry in migrated["capabilities"]:
+        if not isinstance(entry, dict):
+            raise ObjectiveCatalogError("objective entry must be an object")
+        entry["id"] = normalize_objective_id(entry.get("id"))
+        dependencies = entry.get("depends_on", [])
+        if not isinstance(dependencies, list):
+            raise ObjectiveCatalogError(
+                f"depends_on of {entry['id']} must be a list"
+            )
+        entry["depends_on"] = [
+            normalize_objective_id(dependency) for dependency in dependencies
+        ]
+        if entry.get("status") == "complete":
+            try:
+                entry["evidence"] = validate_execution_evidence(
+                    entry.get("evidence")
+                )
+            except ObjectiveCatalogError:
+                # Heuristic claim without proof: keep the history, drop
+                # the assertion.
+                entry.pop("evidence", None)
+                entry["status"] = "unverified"
+                entry["claimed_status"] = "complete"
+
+    validate_catalog(migrated)
+    migrated["capabilities"] = [
+        _ordered_entry(entry) for entry in migrated["capabilities"]
+    ]
+    return migrated
+
+
+_ENTRY_KEY_ORDER = (
+    "id",
+    "title",
+    "description",
+    "status",
+    "claimed_status",
+    "evidence",
+    "auto",
+    "priority",
+    "depends_on",
+    "notes",
+)
+
+
+def _ordered_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    ordered = {key: entry[key] for key in _ENTRY_KEY_ORDER if key in entry}
+    for key, value in entry.items():
+        ordered.setdefault(key, value)
+    return ordered

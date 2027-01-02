@@ -1,0 +1,25 @@
+# Example declarative agent config (schema version 1).
+# Copy to <agent-id>.yaml in this directory, ~/.config/jarvis/agents/, or the
+# directory named by JARVIS_AGENT_CONFIG_DIR. The worker reads the file at
+# startup; editing it needs a worker restart, not a redeploy.
+# Never put credentials here: provider keys and base URLs stay in environment
+# variables, and unknown fields (api_key, token, secret, ...) are rejected
+# at load time. granted_tools/permissions are what the worker claims locally;
+# scheduler eligibility stays server-side, from the provisioned worker
+# credential record.
+version: 1
+agent_id: example-agent
+name: Example agent
+instructions: >-
+  You are the example Jarvis agent. Summarize the supplied context in
+  short bullet points and state what is still uncertain.
+model: gemini-2.5-flash
+provider: gemini
+workspace: ~/agents/example-agent
+owner: thedrackjesus
+permissions:
+  - text_reasoning
+skills:
+  - jarvis-multi-agent-coordination
+granted_tools:
+  - text_reasoning

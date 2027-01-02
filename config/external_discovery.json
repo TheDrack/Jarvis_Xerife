@@ -1,0 +1,77 @@
+{
+ "description": "Rotina de pesquisa do loop de descoberta externa: ecossistema amplo de IA (não só Jarvis). A relevância para o Jarvis é julgada na avaliação, não como filtro estreito na descoberta. Consultas rotativas por área; editar aqui muda o que a rotina pesquisa.",
+ "max_new_per_cycle": 5,
+ "queries_per_cycle": 3,
+ "schema_version": 1,
+ "themes": [
+  {
+   "name": "agentes e harnesses",
+   "queries": [
+    "topic:ai-agents stars:>200",
+    "topic:agent-harness stars:>20",
+    "topic:autonomous-agents stars:>100"
+   ]
+  },
+  {
+   "name": "MCP e ferramentas",
+   "queries": [
+    "topic:mcp-server stars:>100",
+    "topic:llm-tools stars:>200",
+    "topic:model-context-protocol stars:>50"
+   ]
+  },
+  {
+   "name": "multiagente e orquestração",
+   "queries": [
+    "topic:multi-agent stars:>100",
+    "topic:agent-orchestration stars:>50"
+   ]
+  },
+  {
+   "name": "memória e RAG",
+   "queries": [
+    "topic:agent-memory stars:>50",
+    "topic:rag stars:>500",
+    "topic:long-term-memory stars:>50"
+   ]
+  },
+  {
+   "name": "automação e dev tools com IA",
+   "queries": [
+    "topic:ai-coding stars:>200",
+    "topic:workflow-automation stars:>200",
+    "topic:developer-tools language:python stars:>500"
+   ]
+  },
+  {
+   "name": "voz e visão",
+   "queries": [
+    "topic:text-to-speech stars:>200",
+    "topic:speech-recognition stars:>200",
+    "topic:computer-vision stars:>1000"
+   ]
+  },
+  {
+   "name": "robótica e domótica",
+   "queries": [
+    "topic:robotics language:python stars:>500",
+    "topic:home-automation stars:>200",
+    "topic:smart-home stars:>200"
+   ]
+  },
+  {
+   "name": "prospecto e vendas B2B",
+   "queries": [
+    "topic:lead-generation stars:>50",
+    "topic:sales-automation stars:>50"
+   ]
+  },
+  {
+   "name": "trending amplo de IA",
+   "queries": [
+    "topic:artificial-intelligence stars:>2000",
+    "topic:llm stars:>1000"
+   ]
+  }
+ ]
+}

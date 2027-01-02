@@ -110,3 +110,15 @@ O pipeline runner mantém compatibilidade com definições declarativas legadas.
 4. Identidade, escopo, sessão, ferramenta e tentativa devem ser vinculados na execução sensível.
 5. Documentar estados de implementação, testes e operação separadamente.
 6. Atualizar este mapa e o documento do subsistema quando diretórios, contratos ou entrypoints mudarem.
+
+## Padrão de launcher multiplataforma
+
+Princípio permanente (Comandante, 30/12/2026): independente da
+plataforma — desktop, projetor, celular, tablet — o Jarvis tem um
+launcher de tela inicial com um botão para cada ferramenta, com
+design próprio conforme o tamanho da tela e o mesmo padrão em
+todas. A Home do Jarvis Mobile é a primeira aplicação fora do
+projetor (grade de ferramentas, barra inferior de configurações
+por área e página do controle com o design exato do Remote).
+Desenho e critérios em
+[docs/REMOTE_NO_MOBILE.md](docs/REMOTE_NO_MOBILE.md).

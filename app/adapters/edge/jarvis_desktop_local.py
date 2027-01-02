@@ -1845,6 +1845,28 @@ def create_local_app(runtime: LocalRuntime | None = None) -> FastAPI:
         """Expose the canonical Universal Intelligence contract on the local core."""
         return build_intelligence_status()
 
+    @app.get("/api/prospecting/collection-status")
+    async def prospecting_collection_status(
+        _client: str = Depends(require_local_token),
+    ) -> dict[str, Any]:
+        """Return the authenticated, read-only telemetry snapshot of CNPJ ingestion."""
+        default_status = (
+            Path.home() / "JarvisData" / "prospecting"
+            / datetime.now().strftime("%Y-%m") / "logs" / "collection-status.json"
+        )
+        status_path = Path(os.environ.get("JARVIS_PROSPECTO_STATUS", str(default_status))).expanduser()
+        if not status_path.is_file():
+            return {"schema_version": 1, "state": "not_started", "current_stage": None, "last_stage": None, "stages": []}
+        try:
+            if status_path.stat().st_size > 512_000:
+                raise ValueError("snapshot exceeds size limit")
+            payload = json.loads(status_path.read_text(encoding="utf-8"))
+            if not isinstance(payload, dict) or payload.get("schema_version") != 1:
+                raise ValueError("unsupported snapshot schema")
+            return payload
+        except (OSError, ValueError, json.JSONDecodeError):
+            raise HTTPException(status_code=503, detail="Telemetria da coleta está temporariamente indisponível.") from None
+
     @app.get("/api/prospecting/search")
     async def prospecting_search(
         uf: str = Query(

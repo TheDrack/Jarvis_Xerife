@@ -419,6 +419,7 @@ class AIGateway(NexusComponent):
         functions: Optional[List[Any]] = None,
         multimodal: bool = False,
         force_provider: Optional[LLMProvider] = None,
+        max_tokens: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         Generate a completion using the most appropriate provider with Gears system.
@@ -428,7 +429,9 @@ class AIGateway(NexusComponent):
             functions: Optional function declarations for function calling
             multimodal: Whether the request requires multimodal analysis
             force_provider: Force a specific provider
-            
+            max_tokens: Optional output token cap, threaded to whichever
+                provider (or fallback) answers. None keeps prior behavior.
+
         Returns:
             Response dict with 'provider', 'response', and other metadata
         """
@@ -444,13 +447,13 @@ class AIGateway(NexusComponent):
         
         try:
             if provider == LLMProvider.GROQ:
-                return await self._generate_with_groq(messages, functions)
+                return await self._generate_with_groq(messages, functions, max_tokens=max_tokens)
             elif provider == LLMProvider.GEMINI:
-                return await self._generate_with_gemini(messages, functions)
+                return await self._generate_with_gemini(messages, functions, max_tokens=max_tokens)
             elif provider == LLMProvider.RESPAN:
-                return await self._generate_with_respan(messages, functions)
+                return await self._generate_with_respan(messages, functions, max_tokens=max_tokens)
             else:
-                return await self._generate_with_venice(messages, functions)
+                return await self._generate_with_venice(messages, functions, max_tokens=max_tokens)
         except Exception as e:
             error_traceback = traceback.format_exc()
             
@@ -475,7 +478,7 @@ class AIGateway(NexusComponent):
                 # Try to fallback to Gemini if available
                 if provider == LLMProvider.GROQ and (self.gemini_client or self.venice_client):
                     logger.warning("Tentando fallback após modelo Groq descomissionado")
-                    return await self._handle_rate_limit_fallback(provider, messages, functions)
+                    return await self._handle_rate_limit_fallback(provider, messages, functions, max_tokens=max_tokens)
                 raise ValueError(error_msg) from e
             
             # Check if it's a rate limit error
@@ -485,7 +488,7 @@ class AIGateway(NexusComponent):
                 if provider == LLMProvider.GROQ and self.current_groq_gear == GroqGear.HIGH_GEAR:
                     self._shift_to_low_gear()
                     try:
-                        return await self._generate_with_groq(messages, functions)
+                        return await self._generate_with_groq(messages, functions, max_tokens=max_tokens)
                     except Exception as low_gear_error:
                         # Low gear also failed, check if it's also a rate limit
                         if self._is_rate_limit_error(low_gear_error):
@@ -493,10 +496,10 @@ class AIGateway(NexusComponent):
                             # Escalate to Gemini (Cannon Shot) if available
                             if self.gemini_client:
                                 logger.warning("🚀 Firing Cannon Shot (Tiro de Canhão): Gemini")
-                                return await self._handle_rate_limit_fallback(provider, messages, functions)
+                                return await self._handle_rate_limit_fallback(provider, messages, functions, max_tokens=max_tokens)
                             if self.venice_client:
                                 logger.warning("Venice fallback after both Groq gears hit rate limits")
-                                return await self._handle_rate_limit_fallback(provider, messages, functions)
+                                return await self._handle_rate_limit_fallback(provider, messages, functions, max_tokens=max_tokens)
                             raise ValueError(
                                 f"Rate limit reached on {provider.value} (both High and Low Gear) "
                                 "and no fallback provider available"
@@ -505,7 +508,7 @@ class AIGateway(NexusComponent):
                             # Different error in Low Gear, re-raise
                             raise
                 else:
-                    return await self._handle_rate_limit_fallback(provider, messages, functions)
+                    return await self._handle_rate_limit_fallback(provider, messages, functions, max_tokens=max_tokens)
             
             # Other errors
             else:
@@ -587,6 +590,7 @@ class AIGateway(NexusComponent):
         self,
         messages: List[Dict[str, str]],
         functions: Optional[List[Any]] = None,
+        max_tokens: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         Generate completion using Groq with Gears system.
@@ -612,6 +616,8 @@ class AIGateway(NexusComponent):
             "model": current_model,
             "messages": messages,
         }
+        if max_tokens:
+            request_params["max_tokens"] = max_tokens
         
         # Add tools if functions are provided
         if functions:
@@ -645,6 +651,7 @@ class AIGateway(NexusComponent):
         self,
         messages: List[Dict[str, str]],
         functions: Optional[List[Any]] = None,
+        max_tokens: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         Generate completion using Gemini.
@@ -675,6 +682,8 @@ class AIGateway(NexusComponent):
         
         # Build config
         config_params = {}
+        if max_tokens:
+            config_params["max_output_tokens"] = max_tokens
         if system_instruction:
             config_params["system_instruction"] = system_instruction
         
@@ -704,6 +713,7 @@ class AIGateway(NexusComponent):
         self,
         messages: List[Dict[str, str]],
         functions: Optional[List[Any]] = None,
+        max_tokens: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Generate a completion through Venice's OpenAI-compatible API."""
         if not self.venice_client:
@@ -713,6 +723,8 @@ class AIGateway(NexusComponent):
             "model": self.venice_model,
             "messages": messages,
         }
+        if max_tokens:
+            request_params["max_tokens"] = max_tokens
         if functions:
             tools = self._convert_functions_to_groq_tools(functions)
             if tools:
@@ -734,6 +746,7 @@ class AIGateway(NexusComponent):
         self,
         messages: List[Dict[str, str]],
         functions: Optional[List[Any]] = None,
+        max_tokens: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Generate a completion through the in-process Respan Gateway.
 
@@ -748,6 +761,8 @@ class AIGateway(NexusComponent):
             "model": self.respan_model,
             "messages": messages,
         }
+        if max_tokens:
+            request_params["max_tokens"] = max_tokens
         if functions:
             tools = self._convert_functions_to_groq_tools(functions)
             if tools:
@@ -866,6 +881,7 @@ class AIGateway(NexusComponent):
         failed_provider: LLMProvider,
         messages: List[Dict[str, str]],
         functions: Optional[List[Any]] = None,
+        max_tokens: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         Handle rate limit by falling back to alternative provider.
@@ -882,33 +898,33 @@ class AIGateway(NexusComponent):
         if failed_provider == LLMProvider.GROQ:
             if self.gemini_client:
                 logger.info("Groq rate limit reached, falling back to Gemini")
-                response = await self._generate_with_gemini(messages, functions)
+                response = await self._generate_with_gemini(messages, functions, max_tokens=max_tokens)
                 response["fallback_from"] = LLMProvider.GROQ.value
                 return response
             if self.venice_client:
                 logger.info("Groq rate limit reached, falling back to Venice")
-                response = await self._generate_with_venice(messages, functions)
+                response = await self._generate_with_venice(messages, functions, max_tokens=max_tokens)
                 response["fallback_from"] = LLMProvider.GROQ.value
                 return response
         elif failed_provider == LLMProvider.GEMINI:
             if self.groq_client:
                 logger.info("Gemini rate limit reached, falling back to Groq")
-                response = await self._generate_with_groq(messages, functions)
+                response = await self._generate_with_groq(messages, functions, max_tokens=max_tokens)
                 response["fallback_from"] = LLMProvider.GEMINI.value
                 return response
             if self.venice_client:
-                response = await self._generate_with_venice(messages, functions)
+                response = await self._generate_with_venice(messages, functions, max_tokens=max_tokens)
                 response["fallback_from"] = LLMProvider.GEMINI.value
                 return response
         elif failed_provider == LLMProvider.RESPAN:
             # The gateway already retried inside its routes; fall back to the
             # direct providers so a gateway failure does not end the request.
             if self.groq_client:
-                response = await self._generate_with_groq(messages, functions)
+                response = await self._generate_with_groq(messages, functions, max_tokens=max_tokens)
             elif self.gemini_client:
-                response = await self._generate_with_gemini(messages, functions)
+                response = await self._generate_with_gemini(messages, functions, max_tokens=max_tokens)
             elif self.venice_client:
-                response = await self._generate_with_venice(messages, functions)
+                response = await self._generate_with_venice(messages, functions, max_tokens=max_tokens)
             else:
                 response = None
             if response is not None:
@@ -916,9 +932,9 @@ class AIGateway(NexusComponent):
                 return response
         elif failed_provider == LLMProvider.VENICE:
             if self.groq_client:
-                response = await self._generate_with_groq(messages, functions)
+                response = await self._generate_with_groq(messages, functions, max_tokens=max_tokens)
             elif self.gemini_client:
-                response = await self._generate_with_gemini(messages, functions)
+                response = await self._generate_with_gemini(messages, functions, max_tokens=max_tokens)
             else:
                 response = None
             if response is not None:

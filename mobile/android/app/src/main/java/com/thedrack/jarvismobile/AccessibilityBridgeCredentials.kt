@@ -30,10 +30,21 @@ object AccessibilityBridgeCredentials {
         return token
     }
 
+    /** Rotaciona: o segredo antigo deixa de valer na hora. */
+    fun rotate(context: Context): String {
+        val bytes = ByteArray(32)
+        SecureRandom().nextBytes(bytes)
+        val token = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        save(context, token)
+        return token
+    }
+
     fun isAuthorized(context: Context, authorization: String?): Boolean {
         if (authorization.isNullOrBlank() || !authorization.startsWith("Bearer ")) return false
         val supplied = authorization.removePrefix("Bearer ")
-        val expected = getOrCreate(context)
+        // Requisicao nao autenticada nao cria segredo: sem pareamento
+        // feito pelo dono na tela, nada autentica.
+        val expected = read(context) ?: return false
         if (supplied.length != expected.length) return false
         var difference = 0
         for (index in expected.indices) difference = difference or (expected[index].code xor supplied[index].code)

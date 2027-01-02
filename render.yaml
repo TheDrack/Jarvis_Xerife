@@ -15,10 +15,9 @@ services:
       echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | tee /etc/apt/sources.list.d/github-cli.list > /dev/null
       apt update && apt install gh -y
       
-      # Instalação de dependências Python
-      pip install uv
-      uv pip install --system -r requirements/prod-cloud.txt
-      uv pip install google-generativeai groq tiktoken
+      # Dependências Python: fonte única e versionada em
+      # requirements/prod-cloud.txt (sem installs avulsos sem pin aqui).
+      pip install -r requirements/prod-cloud.txt
     
     # The production Render service uses the cloud entrypoint that owns API + worker lifecycle.
     startCommand: python main.py
@@ -68,10 +67,21 @@ services:
       - key: USE_LLM
         value: true
 
+      # --- AUTO-EVOLUÇÃO ---
+      # Habilita o heartbeat de auto-evolução no runtime (container.py):
+      # o EvolutionOrchestrator só inicia ciclos quando esta variável é "true".
+      # Propostas vão para PR (auto_apply=false por padrão); nada é aplicado
+      # direto em produção. O workflow agendado também depende da variável
+      # de repositório EVOLUTION_ENABLED no GitHub.
+      - key: EVOLUTION_ENABLED
+        value: "true"
+
       # Supervised text-only mini-agent; credentials are set in the Render dashboard.
       - key: JARVIS_MINI_AGENT_ENABLED
         value: true
-      # Preferred queue backend: the worker uses the shared Supabase admin client.
+      # Queue backend: per-agent worker tokens (JARVIS_TASK_QUEUE_WORKER_TOKEN_*
+      # per slot, set in the Render dashboard). The legacy Supabase
+      # service-role fallback was removed from the worker runtime (ADR-008).
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY
@@ -94,13 +104,13 @@ services:
       - key: FREELLMAPI_API_KEY
         sync: false
       - key: FREELLMAPI_BASE_URL
-        sync: false
+        value: https://generativelanguage.googleapis.com/v1beta/openai/
       - key: FREELLMAPI_MODEL
-        value: auto
+        value: gemini-2.5-flash
       - key: FREELLMAPI_TIMEOUT_SECONDS
         value: 45
       - key: FREELLMAPI_PROVIDER
-        value: unknown
+        value: gemini
 
       - key: API_HOST
         value: 0.0.0.0

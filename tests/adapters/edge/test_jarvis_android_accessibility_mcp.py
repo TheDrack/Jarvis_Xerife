@@ -159,7 +159,7 @@ def test_android_network_flows_snapshot_uses_authenticated_loopback_route(monkey
             ],
         }
 
-    monkeypatch.setattr(module, "accessibility_request", fake_request)
+    monkeypatch.setattr(module, "vpn_flow_request", fake_request, raising=False)
     result = module.read_android_network_flows_snapshot("com.example.chat")
 
     assert captured["path"] == "/v1/network/flows"
@@ -211,7 +211,7 @@ def test_android_network_snapshot_filter_requires_package_names_array(monkeypatc
 
     monkeypatch.setattr(
         module,
-        "accessibility_request",
+        "vpn_flow_request",
         lambda _path: {
             "flows": [
                 {"package_names": "com.example.chat"},
@@ -224,3 +224,238 @@ def test_android_network_snapshot_filter_requires_package_names_array(monkeypatc
 
     assert result["flow_count"] == 1
     assert result["flows"] == [{"package_names": ["com.example.chat"]}]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"action": "click_index", "index": 4},
+        {"action": "set_text_index", "index": 3, "text": "Prompt completo"},
+    ],
+)
+def test_accessibility_index_actions_accept_bounded_node_references(payload):
+    assert android_mcp.validate_accessibility_action(payload) == payload
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"action": "click_index", "index": -1},
+        {"action": "click_index", "index": True},
+        {"action": "set_text_index", "index": 0, "text": "x" * 12001},
+        {"action": "set_text_index", "index": 0, "text": "x", "extra": True},
+    ],
+)
+def test_accessibility_index_actions_reject_invalid_node_references(payload):
+    with pytest.raises(ValueError):
+        android_mcp.validate_accessibility_action(payload)
+
+
+def test_accessibility_app_launch_only_accepts_installed_llm_allowlist():
+    assert android_mcp.build_accessibility_app_launch("claude") == {
+        "package_name": "com.anthropic.claude"
+    }
+    with pytest.raises(ValueError, match="allowlist"):
+        android_mcp.build_accessibility_app_launch("settings")
+
+
+def test_android_mcp_registers_allowlisted_llm_app_launcher():
+    from pathlib import Path
+
+    source = (
+        Path(__file__).resolve().parents[3]
+        / "app" / "adapters" / "edge" / "jarvis_android_mcp.py"
+    ).read_text(encoding="utf-8")
+    assert "def android_accessibility_launch_llm_app" in source
+    assert "build_accessibility_app_launch(app_id)" in source
+
+
+
+def test_chatgpt_app_activity_reports_only_uniquely_attributed_network_metadata(monkeypatch):
+    from app.adapters.edge import android_network_mcp_tools as module
+
+    monkeypatch.setattr(
+        module,
+        "read_android_network_flows_snapshot",
+        lambda _package: {
+            "capture_owner": "jarvis",
+            "capture_reason": "capturing",
+            "flow_metadata_opt_in": True,
+            "flows": [
+                {
+                    "package_names": ["com.openai.chatgpt"],
+                    "attribution_status": "resolved",
+                    "closed": False,
+                    "last_seen_at": "2026-12-06T15:30:00Z",
+                    "tx_bytes": 1200,
+                    "rx_bytes": 3400,
+                },
+                {
+                    "package_names": ["com.openai.chatgpt", "com.example.shared"],
+                    "attribution_status": "shared_uid",
+                    "closed": False,
+                    "last_seen_at": "2026-12-06T15:30:01Z",
+                    "tx_bytes": 9000,
+                    "rx_bytes": 9000,
+                },
+            ],
+        },
+    )
+
+    result = module.read_android_chatgpt_app_activity()
+
+    assert result["status"] == "traffic_observed"
+    assert result["connection_detected"] is True
+    assert result["recent_flow_count"] == 1
+    assert result["active_connection_count"] == 1
+    assert result["last_seen_at"] == "2026-12-06T15:30:00Z"
+    assert result["tx_bytes"] == 1200
+    assert result["rx_bytes"] == 3400
+    assert result["conversation_content_available"] is False
+    assert "content" not in result
+
+
+def test_chatgpt_app_activity_fails_closed_for_shared_uid_and_unresolved_attribution(monkeypatch):
+    from app.adapters.edge import android_network_mcp_tools as module
+
+    monkeypatch.setattr(
+        module,
+        "read_android_network_flows_snapshot",
+        lambda _package: {
+            "capture_owner": "jarvis",
+            "capture_reason": "capturing",
+            "flow_metadata_opt_in": True,
+            "flows": [
+                {
+                    "package_names": ["com.openai.chatgpt", "com.example.companion"],
+                    "attribution_status": "shared_uid",
+                    "closed": False,
+                    "tx_bytes": 500,
+                    "rx_bytes": 700,
+                },
+                {
+                    "package_names": ["com.openai.chatgpt"],
+                    "attribution_status": "unresolved",
+                    "closed": False,
+                    "tx_bytes": 100,
+                    "rx_bytes": 100,
+                },
+            ],
+        },
+    )
+
+    result = module.read_android_chatgpt_app_activity()
+
+    assert result["status"] == "not_observed"
+    assert result["connection_detected"] is False
+    assert result["recent_flow_count"] == 0
+    assert result["tx_bytes"] == 0
+    assert result["rx_bytes"] == 0
+
+
+def test_chatgpt_app_activity_is_unavailable_without_jarvis_vpn_and_flow_consent(monkeypatch):
+    from app.adapters.edge import android_network_mcp_tools as module
+
+    monkeypatch.setattr(
+        module,
+        "read_android_network_flows_snapshot",
+        lambda _package: {
+            "capture_owner": "external",
+            "capture_reason": "external_vpn_not_owned",
+            "flow_metadata_opt_in": True,
+            "flows": [],
+        },
+    )
+
+    result = module.read_android_chatgpt_app_activity()
+
+    assert result["status"] == "unavailable"
+    assert result["connection_detected"] is False
+    assert result["capture_reason"] == "external_vpn_not_owned"
+    assert result["conversation_content_available"] is False
+
+
+def test_chatgpt_app_activity_tool_is_registered_as_read_only():
+    from app.adapters.edge.android_network_mcp_tools import register_android_network_tools
+
+    class FakeMcp:
+        def __init__(self):
+            self.tools = {}
+
+        def tool(self):
+            def decorate(function):
+                self.tools[function.__name__] = function
+                return function
+            return decorate
+
+    server = FakeMcp()
+    register_android_network_tools(server)
+
+    assert "android_chatgpt_app_activity" in server.tools
+
+
+
+def test_chatgpt_app_activity_ignores_malformed_byte_counters(monkeypatch):
+    from app.adapters.edge import android_network_mcp_tools as module
+
+    monkeypatch.setattr(
+        module,
+        "read_android_network_flows_snapshot",
+        lambda _package: {
+            "capture_owner": "jarvis",
+            "capture_reason": "capturing",
+            "flow_metadata_opt_in": True,
+            "flows": [
+                {
+                    "package_names": ["com.openai.chatgpt"],
+                    "attribution_status": "resolved",
+                    "closed": False,
+                    "tx_bytes": -10,
+                    "rx_bytes": True,
+                }
+            ],
+        },
+    )
+
+    result = module.read_android_chatgpt_app_activity()
+
+    assert result["connection_detected"] is True
+    assert result["tx_bytes"] == 0
+    assert result["rx_bytes"] == 0
+
+
+
+def test_chatgpt_app_activity_orders_mixed_precision_timestamps_by_instant(monkeypatch):
+    from app.adapters.edge import android_network_mcp_tools as module
+
+    monkeypatch.setattr(
+        module,
+        "read_android_network_flows_snapshot",
+        lambda _package: {
+            "capture_owner": "jarvis",
+            "capture_reason": "capturing",
+            "flow_metadata_opt_in": True,
+            "flows": [
+                {
+                    "package_names": ["com.openai.chatgpt"],
+                    "attribution_status": "resolved",
+                    "closed": True,
+                    "last_seen_at": "2026-12-06T15:30:00Z",
+                    "tx_bytes": 10,
+                    "rx_bytes": 20,
+                },
+                {
+                    "package_names": ["com.openai.chatgpt"],
+                    "attribution_status": "resolved",
+                    "closed": True,
+                    "last_seen_at": "2026-12-06T15:30:00.500Z",
+                    "tx_bytes": 30,
+                    "rx_bytes": 40,
+                },
+            ],
+        },
+    )
+
+    result = module.read_android_chatgpt_app_activity()
+
+    assert result["last_seen_at"] == "2026-12-06T15:30:00.500Z"

@@ -51,3 +51,47 @@ Host-operation audit records include the session ID, profile, capability or comm
 ## Remaining integration boundary
 
 This increment gates the opt-in host filesystem and structured host-command tools, the bounded shell navigator, and the restricted Desktop MCP PowerShell command tool. It is not yet a global authorization middleware for every desktop/Android input or browser-navigation tool registered by the Desktop MCP server. Those tools must not be described as covered by this session gateway until their own capability checks are composed into the server's request dispatch path. Starting the tunnel task requires a separate `host.tunnel.control` capability, which neither profile grants.
+
+## Âncora de pareamento no Jarvis Mobile (29/12/2026)
+
+O teto absoluto de 7 dias era convenção enquanto a emissão morava só no
+Termux: quem tem `android_shell_exec` pela ponte compartilha o UID do Termux,
+podia rodar a CLI de emissão, editar o JSON de estado zerando o relógio ou
+escalar o próprio perfil. A correção mantém o processo do operador idêntico
+(`jarvis-connect`, código de uso único na tela) e muda só o token:
+
+- A CLI gera o código e manda ao **Jarvis Mobile** (app oficial no celular,
+  não o Remote do projetor) apenas hash, perfil, capacidades e prazos.
+- O Mobile mostra o diálogo "Emitir sessão? Teto de 7 dias" e, com um toque
+  de confirmação, assina um grant imutável (sessão, perfil, capacidades,
+  hash, janela de pareamento, prazo absoluto de 7 dias da emissão) com chave
+  EC P-256 não exportável no Android Keystore.
+- A resposta assinada volta por `Download/jarvis-pairing-grant.json`; o shell
+  pode ler ou sobrescrever o arquivo, mas não forjar a assinatura.
+- O gateway verifica a assinatura contra o pin commitado em
+  `config/session_anchor_pin.json` a cada operação e grampeia o lease no
+  prazo assinado. Editar o estado, apagar o grant ou escalar perfil falha
+  fechado. Substituir o pin é diff visível no repositório.
+- Sem pin na árvore que o gateway lê, sessões legadas são grandfathered.
+  Com o pin presente nessa árvore, sessão sem grant assinado falha fechado
+  na validação — por isso o enrollment no repositório e a atualização da
+  árvore do gateway são passos separados, e o segundo anda junto com a
+  reemissão confirmada no Mobile. Desligar a exigência também passa pelo
+  repositório, nunca pelo shell.
+- Limite declarado: agente com shell que patcheie o código do servidor MCP
+  continua dono do Termux — mas isso vira adulteração visível em diff e
+  auditoria, não renovação silenciosa. Fechar isso exigiria o servidor em
+  outro UID, fora do escopo "só o token".
+
+Enrollment: abrir Jarvis Mobile → Âncora de pareamento, copiar a chave
+pública/fingerprint e commitar `config/session_anchor_pin.json` via PR.
+Chave pública não é segredo. Estado em 29/12/2026: mecanismo e testes
+mesclados, build nova instalada no aparelho e pin enrolled nesta PR
+(fingerprint conferido contra a chave pública antes do commit). Restam a
+prova física do fluxo CLI → diálogo → toque → assinatura → pareamento e a
+prova de que emissão pelo shell sem o toque não produz código. Atenção ao
+sequenciamento: a sessão legada vigente não tem grant assinado, então ela
+falha fechado assim que a árvore que o gateway lê passar a conter o pin;
+atualizar essa árvore deve andar junto com a nova emissão confirmada no
+Mobile, não antes. O ícone do HUD PWA aposenta no aparelho; a página
+servida continua para desktop/navegador e para a aba HUD do Mobile.

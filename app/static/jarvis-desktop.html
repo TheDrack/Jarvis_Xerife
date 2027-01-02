@@ -372,6 +372,9 @@ button.row{width:100%;text-align:left;font:inherit;color:inherit}
  .selection-inspector{max-height:34dvh}
  .hud-foot{padding-left:8px;padding-right:8px}
 }
+/* Mundo filtrado (?view=mobile): bagunca do desktop fora do primeiro nivel. */
+body.mobile-view .hud-actions,body.mobile-view .dock-group,body.mobile-view .location-search{display:none!important}
+body.mobile-view .panel[data-panel="telemetry"],body.mobile-view .panel[data-panel="network"],body.mobile-view .panel[data-panel="orbital"],body.mobile-view .panel[data-panel="devices"]{display:none!important}
 </style>
 <link rel="stylesheet" href="/static/jarvis-prospecting.css">
 </head>
@@ -514,6 +517,13 @@ button.row{width:100%;text-align:left;font:inherit;color:inherit}
  <div class="window-card">
   <div class="window-head"><span class="badge">◈</span><span class="title" id="prospectingTitle">JARVIS PROSPECTO · DESCOBERTA EMPRESARIAL</span><button class="mini" type="button" id="prospectingClose" data-close="prospectingWindow">FECHAR ×</button></div>
   <div class="window-body">
+   <section class="collection-monitor" aria-label="Monitor de coleta CNPJ">
+    <div class="collection-monitor-head"><strong>INGESTÃO DA RECEITA FEDERAL</strong><button class="mini" id="collectionRefresh" type="button">ATUALIZAR</button></div>
+    <div class="collection-monitor-state"><span id="collectionState">AGUARDANDO COLETA</span><span id="collectionStage">--</span></div>
+    <div class="collection-progress"><span id="collectionProgressBar"></span></div>
+    <div class="collection-metrics" id="collectionMetrics"><span>ETAPAS <b>0</b></span><span>ÚLTIMA DURAÇÃO <b>--</b></span><span>INTEGRIDADE <b>--</b></span></div>
+    <div class="collection-stage-list" id="collectionStageList"><span class="prospecting-empty">Inicie scripts/prospecto_collect.py para acompanhar a coleta.</span></div>
+   </section>
    <div class="prospecting-layout">
     <form id="prospectingForm" class="prospecting-form">
      <div class="prospecting-field"><label for="prospectingUf">UF</label><input id="prospectingUf" name="uf" value="SC" maxlength="2" autocomplete="address-level1" required></div>
@@ -531,6 +541,13 @@ button.row{width:100%;text-align:left;font:inherit;color:inherit}
     <section id="prospectingMapPanel" class="prospecting-map-panel" hidden aria-label="Mapa das empresas geocodificadas">
      <div class="prospecting-map-toolbar"><span id="prospectingMapSummary">AGUARDANDO COORDENADAS</span><span>AZUL = PRECISO · ÂMBAR = APROXIMADO · SEM RUAS</span></div>
      <div id="prospectingMapCanvas" class="prospecting-map-canvas"><div class="prospecting-map-empty">Execute uma pesquisa e abra o mapa.</div></div>
+     <div class="prospecting-nearby-controls">
+      <span id="prospectingNearbyHint">EMPRESAS AO REDOR · clique no mapa ou selecione uma empresa e use como centro</span>
+      <label for="prospectingNearbyRadius">RAIO (KM)</label>
+      <input id="prospectingNearbyRadius" type="text" value="5" inputmode="decimal">
+      <button class="mini" id="prospectingNearbyClear" type="button" hidden>LIMPAR PONTO</button>
+     </div>
+     <div id="prospectingNearbyList" class="prospecting-nearby-list" aria-live="polite"></div>
      <div id="prospectingMapSelection" class="prospecting-map-selection" aria-live="polite">Selecione um ponto para consultar a empresa e a precisão da coordenada.</div>
      <div id="prospectingMapNote" class="prospecting-note">O mapa exibe somente coordenadas já existentes no cache. Não inicia geocodificação nem chamadas externas.</div>
     </section>
@@ -2025,15 +2042,17 @@ function wxPlay(){
  state.wxPlaying=true;
  state.wxTimer=setInterval(()=>{
   if(!state.wxGrid||!state.wxGrid.points||!state.wxGrid.points.length)return;
-  const maxH=state.wxGrid.points[0].hourly.time.length;
-  state.wxHour=(state.wxHour+1)%Math.max(1,maxH);
+  const maxH=((state.wxGrid.points[0].hourly||{}).time||[]).length;
+  if(!maxH)return;
+  state.wxHour=(state.wxHour+1)%maxH;
   renderWeatherPanel();
  }, 800);
 }
 function wxStop(){ state.wxPlaying=false; if(state.wxTimer){clearInterval(state.wxTimer);state.wxTimer=null;} }
 function wxStep(delta){
  if(!state.wxGrid||!state.wxGrid.points||!state.wxGrid.points.length)return;
- const maxH=state.wxGrid.points[0].hourly.time.length;
+ const maxH=((state.wxGrid.points[0].hourly||{}).time||[]).length;
+ if(!maxH)return;
  state.wxHour=(state.wxHour+delta+maxH)%maxH;
  renderWeatherPanel();
 }
@@ -2173,6 +2192,7 @@ async function refreshWeather(){
 function buildWxGridFromPoint(w){
  // Single central sphere synced with the lateral weather box (no 3x3 grid).
  if(!w||!w.success){ state.wxGrid=null; return; }
+ const h=w.hourly||{};
  const p={
   lat:w.lat, lon:w.lon,
   current:w.current||{},
@@ -2184,22 +2204,22 @@ function buildWxGridFromPoint(w){
    wind_direction:h.wind_direction||[],
    weather_code:h.weather_code||[],
    cloud_cover:h.cloud_cover||[]
+  }
  };
  state.wxGrid={success:true, center:{lat:w.lat,lon:w.lon}, points:[p], place_label:w.place_label};
  state.wxHour=0; state.wxParticles=[];
- if(state.layers.weatherAnim) buildWxGridFromPoint(state.weatherPoint);
- html.push('<div>💧 Chuva: '+(c.precipitation!=null?c.precipitation+' mm':'--')+'</div>');
- html.push('<div>💨 Vento: '+(c.wind_speed!=null?c.wind_speed+' km/h':'--')+'</div>');
- html.push('<div>🌪️ Rajadas: '+(c.wind_gusts!=null?c.wind_gusts+' km/h':'--')+'</div>');
- html.push('<div>💧 Umidade: '+(c.humidity!=null?c.humidity+'%':'--')+'</div>');
- html.push('<div>☁️ Nuvens: '+(c.cloud_cover!=null?c.cloud_cover+'%':'--')+'</div>');
-   html.push('<div style="border:1px solid var(--line-soft);padding:2px 1px"><div>'+hh+'</div><div style="font-size:14px">'+wmoIcon(wc[i])+'</div><div>'+(ts[i]!=null?Math.round(ts[i])+'°':'--')+'</div><div>'+(prec[i]!=null?prec[i]+'mm':'--')+'</div><div>'+(ws[i]!=null?Math.round(ws[i])+'km/h':'--')+'</div></div>');
-   html.push('<div style="border:1px solid var(--line-soft);padding:2px 1px"><div>'+dd+'</div><div style="font-size:12px">'+wmoIcon(dw[i])+'</div><div>'+(dmax[i]!=null?Math.round(dmax[i])+'°':'--')+'</div><div style="opacity:.7">'+(dmin[i]!=null?Math.round(dmin[i])+'°':'--')+'</div><div>'+(dprec[i]!=null?dprec[i]+'mm':'--')+'</div></div>');
+}
 async function searchLocation(){
  const input=$('locationSearch');
  const q=(input&&input.value?input.value:'').trim();
  if(!q)return;
- const res=await api('/api/geocode?q='+encodeURIComponent(q));
+ let res=null;
+ try{
+  res=await api('/api/geocode?q='+encodeURIComponent(q));
+ }catch(e){
+  if(input){ input.style.borderColor='var(--danger,#ff6b6b)'; setTimeout(()=>{input.style.borderColor='';},1200); }
+  return;
+ }
  if(res&&res.success&&Number.isFinite(res.lat)&&Number.isFinite(res.lon)){
   Globe.focusTo(res.lat,res.lon,3);
   await fetchWeatherPoint(res.lat,res.lon);
@@ -2207,6 +2227,8 @@ async function searchLocation(){
   if(input)input.value=res.label||q;
  }else{
   if(input){ input.style.borderColor='var(--danger,#ff6b6b)'; setTimeout(()=>{input.style.borderColor='';},1200); }
+ }
+}
 function spark(el,values,max){
  if(!el)return;
  const data=values.slice(-40);
@@ -2445,7 +2467,7 @@ const safeCamUrl=value=>{
 let liveTimer=null;
 function stopLiveTimer(){if(liveTimer){clearInterval(liveTimer);liveTimer=null;}}
 function normalizeYouTubeUrl(url){
- if(!url)return url;
+ if(!url||typeof url!=='string')return url;
  let m=url.match(/youtube\.com\/watch\?v=([\w-]+)/i)||url.match(/youtu\.be\/([\w-]+)/i)||url.match(/youtube\.com\/shorts\/([\w-]+)/i);
  if(m)return 'https://www.youtube.com/embed/'+m[1];
  m=url.match(/youtube\.com\/embed\/([\w-]+)/i);
@@ -3637,6 +3659,7 @@ wire();
 Globe.init();
 buildAreas();
 renderAll();
+if(new URLSearchParams(location.search).get('view')==='mobile')document.body.classList.add('mobile-view');
 setView('core');
 (async()=>{
  await bootstrap();

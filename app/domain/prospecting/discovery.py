@@ -49,6 +49,10 @@ class DiscoveryQuery(BaseModel):
     capital_max: Optional[float] = Field(default=None, ge=0)
     simples_only: bool = False
     mei_only: bool = False
+    # Nivel 2 (Profissional) sells companies, not MEI/individual providers:
+    # exclude every CNPJ base flagged as MEI in the official Simples file.
+    # Contradicts mei_only; the validator rejects both together.
+    exclude_mei: bool = False
     country_codes: tuple[str, ...] = Field(default=(), max_length=50)
     reason_codes: tuple[str, ...] = Field(default=(), max_length=50)
     special_situation_codes: tuple[str, ...] = Field(default=(), max_length=50)
@@ -77,6 +81,8 @@ class DiscoveryQuery(BaseModel):
             raise ValueError("opened_from must not be later than opened_to")
         if self.capital_min is not None and self.capital_max is not None and self.capital_min > self.capital_max:
             raise ValueError("capital_min must not exceed capital_max")
+        if self.mei_only and self.exclude_mei:
+            raise ValueError("mei_only and exclude_mei cannot both be true")
         return self
 
     @field_validator("cnae_prefixes")

@@ -7,6 +7,7 @@ import logging
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, Optional
 
 import yaml
@@ -95,7 +96,14 @@ def run_pipeline(
         "artifacts": {},
     }
     runtime_inputs = dict(inputs or {})
-    reserved_keys = {"pipeline", "strict", "results", "artifacts", "component_config"}
+    reserved_keys = {
+        "pipeline",
+        "strict",
+        "results",
+        "artifacts",
+        "component_config",
+        "assessment",
+    }
     if reserved_keys.intersection(runtime_inputs):
         raise ValueError(
             f"pipeline inputs cannot override reserved keys: "
@@ -122,6 +130,7 @@ def run_pipeline(
                 f"💀 [STRICT] Falha crítica em '{step_name}'. Abortando."
             )
             context["status"] = "failed"
+            _attach_assessment(context, pipeline_name)
             return context
 
     if failed_count > 0:
@@ -131,17 +140,168 @@ def run_pipeline(
 
     logger.info(f"🏁 PIPELINE '{pipeline_name}' FINALIZADO.")
     context["status"] = "success" if failed_count == 0 else "partial"
+    _attach_assessment(context, pipeline_name)
     return context
 
 
+def _attach_assessment(context: Dict[str, Any], pipeline_name: str) -> None:
+    """Assessor explícito: o runner não assina o próprio sucesso.
+
+    O status continua sendo o que os passos reportaram (fluxo atual
+    intacto), mas a conclusão ganha o veredito de assess_completion:
+    sem assessor distinto e sem evidência de outro caminho, um pipeline
+    "success" fica registrado como unverified, não como fato provado.
+    Um componente não pode forjar o veredito: "assessment" é chave
+    protegida e este carimbo roda por último, sobrescrevendo qualquer
+    valor vindo de passo ou input.
+    """
+    from app.domain.orchestration.action_controls import (
+        CompletionClaim,
+        assess_completion,
+    )
+
+    refs = [
+        f"step:{entry.get('step')}:{entry.get('status')}"
+        for entry in context.get("results", [])
+        if isinstance(entry, dict)
+    ]
+    assessment = assess_completion(
+        _pipeline_agent_id(),
+        CompletionClaim(
+            summary=f"pipeline {pipeline_name}: {context.get('status')}",
+            evidence_refs=refs,
+        ),
+    )
+    context["assessment"] = assessment.to_dict()
+
+
+def _pipeline_agent_id() -> str:
+    """Agent identity the pipeline runner executes as.
+
+    Same convention as the text worker (PR #911): ``JARVIS_AGENT_ID``,
+    default ``mini-freellmapi-1``. The declarative config for this agent
+    is the single policy source for the tool gateway (B1).
+    """
+    return (
+        os.getenv("JARVIS_AGENT_ID", "mini-freellmapi-1").strip()
+        or "mini-freellmapi-1"
+    )
+
+
+class _DenyAllGateway:
+    """Duck-typed fail-closed gateway used only when the real gateway module
+    cannot be imported. It satisfies the dispatcher's gateway protocol
+    (``evaluate`` returns a verdict with ``.allowed``/``.reason``) and
+    denies every call.
+    """
+
+    def evaluate(self, tool_id, *, effect=None):
+        return SimpleNamespace(
+            allowed=False,
+            reason="no_policy",
+            detail="tool gateway unavailable; fail-closed deny",
+        )
+
+
+def _build_tool_gateway(agent_id: str | None = None):
+    """Build the fail-closed tool gateway from the declarative agent config.
+
+    The declarative agent config (PR #911) is the single policy source:
+    its ``granted_tools`` become the gateway permit list
+    (``ToolGateway.from_agent_config``). When no config is found for the
+    runner's agent, or the config cannot be resolved (explicit file
+    missing, wrong agent declared), the gateway is built with no policy
+    and denies every tool call (fail-closed, ``no_policy``). Nothing runs
+    ungated: the operator grants pipeline tools by creating the agent's
+    config (``JARVIS_AGENT_CONFIG_FILE``, ``JARVIS_AGENT_CONFIG_DIR``,
+    ``~/.config/jarvis/agents/<agent-id>.yaml`` or
+    ``<repo>/config/agents/<agent-id>.yaml``).
+    """
+    agent = (agent_id or _pipeline_agent_id()).strip() or "mini-freellmapi-1"
+    try:
+        from app.multiagent.agent_config import resolve_agent_config
+        from app.multiagent.tool_gateway import ToolGateway
+    except Exception as exc:  # noqa: BLE001 - fail closed when gateway cannot load
+        logger.error(
+            "Tool gateway unavailable (%s); denying all tool calls.", exc
+        )
+        return _DenyAllGateway()
+    try:
+        config = resolve_agent_config(agent)
+    except Exception as exc:  # noqa: BLE001 - fail closed on misconfiguration
+        logger.error(
+            "Agent config resolution failed for %r (%s); denying all tool calls.",
+            agent,
+            exc,
+        )
+        return ToolGateway(policy=None)
+    if config is None:
+        logger.warning(
+            "No declarative agent config for %r; tool gateway denies all "
+            "calls. Create %r (or set JARVIS_AGENT_CONFIG_FILE) to grant "
+            "pipeline tools.",
+            agent,
+            f"<config-dir>/{agent}.yaml",
+        )
+        return ToolGateway(policy=None)
+    logger.info(
+        "Tool gateway policy loaded for %r (%d granted tools).",
+        agent,
+        len(config.granted_tools),
+    )
+    return ToolGateway.from_agent_config(config)
+
+
+class _UnavailableGuaranteeHooks:
+    """Duck-typed fail-closed hooks used only when the real registry
+    cannot be imported or built. Both evaluations raise, which the
+    dispatcher converts into a structured ``hook_evaluation_failed``
+    rejection: a broken hooks module blocks the tool call instead of
+    letting it run unguarded or crashing the pipeline.
+    """
+
+    def evaluate_pre(self, context):
+        raise RuntimeError("guarantee hooks unavailable; fail-closed")
+
+    def evaluate_post(self, context, outcome=None):
+        raise RuntimeError("guarantee hooks unavailable; fail-closed")
+
+
+def _build_guarantee_hooks():
+    """Build the default guarantee-hook registry, fail-closed on error."""
+    try:
+        from app.domain.orchestration.guarantee_hooks import (
+            default_guarantee_hooks,
+        )
+
+        return default_guarantee_hooks()
+    except Exception as exc:  # noqa: BLE001 - fail closed when hooks cannot load
+        logger.error(
+            "Guarantee hooks unavailable (%s); blocking tool calls.", exc
+        )
+        return _UnavailableGuaranteeHooks()
+
+
 def _get_tool_dispatcher():
-    """Load the manifest-backed dispatcher lazily to preserve legacy startup."""
+    """Load the manifest-backed dispatcher lazily to preserve legacy startup.
+
+    The dispatcher is built WITH the fail-closed tool gateway (B1): the
+    declarative agent config is the single policy source, and without a
+    config every tool call is denied. It is also built WITH the default
+    guarantee hooks (ADR-016): the permanent conventions (no secret in
+    payload, risky action always confirms, ...) are enforced pre/post
+    action instead of only existing as a registry nobody attaches.
+    This composition root is the only production wiring point added;
+    the gateway and the authorizer gates keep deciding as before.
+    """
     from app.runtime.toolbox import ToolDispatcher, ToolRegistry
     from app.runtime.toolbox.audit import JsonlToolAuditSink
 
     return ToolDispatcher(
         ToolRegistry.from_file(),
         event_sink=JsonlToolAuditSink(),
+        gateway=_build_tool_gateway(),
+        guarantee_hooks=_build_guarantee_hooks(),
     )
 
 
@@ -284,7 +444,7 @@ def _execute_step(
         if isinstance(result, dict):
             # Evita sobrepor chaves estruturais do runner
             for k, v in result.items():
-                if k not in ["results", "pipeline", "status"]:
+                if k not in ["results", "pipeline", "status", "assessment"]:
                     context[k] = v
 
         context["results"].append(

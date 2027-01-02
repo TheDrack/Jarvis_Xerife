@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       cap_id:
-        description: "Objective to verify (objective:CAP-001; legacy CAP-001 accepted). Leave empty for overall status."
+        description: "Objective a conferir (objective:CAP-001; CAP-001 legado aceito). Deixe vazio para conferir o estado geral."
         required: false
         default: ""
         type: string
