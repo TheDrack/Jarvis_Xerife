@@ -23,13 +23,18 @@ sealed interface DotIntent {
     data class MediaAndVolume(val text: String, val volume: Volume) : DotIntent
     /** Power, pagamento, dispatch, credencial: exige confirmação. */
     data class Sensitive(val text: String, val scope: String) : DotIntent
+    /** Boletim rápido do projetor: pareamento e canal, local. */
+    data object Status : DotIntent
     /** Não casou com método local: cérebro no Render. */
     data class Agent(val text: String) : DotIntent
 }
 
 object DotParser {
     private val sensitivePatterns = listOf(
-        "power" to listOf("desliga", "desligar", "apaga a tela", "apertar o power", "power"),
+        "power" to listOf(
+            "desliga", "desligar", "apaga a tela", "apertar o power", "power",
+            "sleep", "modo espera"
+        ),
         "payment" to listOf("paga", "pagar", "pix", "transfere", "transferir", "compra", "comprar"),
         "credential" to listOf("senha", "token", "codigo de pareamento"),
         "agent.dispatch" to listOf("manda o agente", "despacha", "executa no termux", "roda no termux")
@@ -124,6 +129,14 @@ object DotParser {
         // Sensível primeiro: "desliga o som" é mudo, não power.
         if ("desliga o som" in lower || "silencia" in lower || "mudo" in lower) {
             return DotIntent.Mute
+        }
+        if (lower in setOf(
+                "status", "status do projetor", "como esta o projetor",
+                "como ta o projetor", "boletim", "boletim rapido",
+                "resumo do projetor"
+            )
+        ) {
+            return DotIntent.Status
         }
         for ((scope, hints) in sensitivePatterns) {
             if (hints.any { it in lower }) return DotIntent.Sensitive(text, scope)

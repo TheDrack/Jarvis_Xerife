@@ -63,3 +63,51 @@ Roteiro manual no aparelho. Nenhum passo é automático.
    se move sozinho.
 10. **Retrato:** gire o aparelho ou trave em retrato. A tela não pode
     quebrar nem perder o que já foi digitado.
+
+## Assistente virtual móvel (02/01/2027)
+
+O assistente do DOT ganhou recursos locais, sem servidor novo:
+
+- **Continuar a conversa:** depois de uma resposta executada, o DOT ouve
+  por alguns segundos sem repetir "Hey Jarvis". O teto é de 3 turnos e
+  "para" ou "não" encerra. Fica ligado por padrão e tem chave na tela
+  DOT · voz.
+- **Macros:** "modo filme" e "modo músicas" já vêm prontos. Para gravar
+  outro, diga "grava modo X", fale os passos e termine com "fim da
+  gravação". Use com "modo X". Passo sensível ou de Power/Sleep é
+  recusado e não entra na macro.
+- **Memória local:** "lembra que sala é desenho" guarda um apelido;
+  "esquece sala" apaga. "Quando eu disser X, faça Y" ensina um comando.
+  Os apelidos valem antes do parser. Nada sai do aparelho.
+- **Boletim rápido:** "status" responde pareamento do controle e do DOT
+  e a prova de canal.
+- **Resposta curta:** a fala usa a primeira frase (até 80 caracteres);
+  o registro e a notificação guardam o texto completo.
+- **Mãos livres na tela DOT:** a última conversa aparece em linhas
+  curtas, atualizada a cada segundo, sem animação.
+- **Aprendizado:** comando que o projetor não reconhece entra numa lista
+  local na tela DOT; o usuário ensina com "quando eu disser X, faça Y"
+  ou remove o item.
+- **Confirmação:** Power/Sleep, pagamento, credencial e dispatch
+  continuam exigindo "sim" falado; o botão Power da página do controle
+  já pede confirmação antes de desligar. A notificação também mostra
+  botões **Confirmar** e **Cancelar**.
+
+### Segunda rodada do assistente (02/01/2027)
+
+- **Confirmação por toque:** a notificação do DOT mostra Confirmar e
+  Cancelar quando há ação sensível pendente, além da resposta falada.
+- **Histórico navegável:** a tela DOT lista as últimas falas com botões
+  Repetir e Salvar atalho.
+- **Pausa em macro:** passo "espera 2 segundos" ou "pausa 2" (até 15 s
+  por passo). Na tela, os passos usam ";" ou quebra de linha.
+- **Edição pela tela DOT:** campos para salvar apelido, macro e rotina,
+  e botão Remover em cada item.
+- **Boletim completo:** "status" inclui o último app aberto e o recado
+  da tela do projetor, quando o `/status?lite=1` devolve.
+- **Rotina por horário:** salva hora HH:mm e macro. Só dispara com o DOT
+  ligado e a notificação visível, uma vez por dia. Nada roda escondido.
+- **Modo criança:** só volume, mídia, controle e status passam. Sensível,
+  cérebro e mudança de memória ou macro são recusados com motivo curto.
+- **Teste de voz no aparelho:** botão na tela DOT fala uma frase pelo TTS
+  e ouve uma vez pelo microfone, mostrando o resultado ou a falha exata.

@@ -1394,29 +1394,427 @@ private fun JarvisMobileScreen(
                             }
                         )
                     }
+                    val assistant = AssistantStore(context)
+                    var followUpOn by remember { mutableStateOf(assistant.followUpEnabled()) }
+                    var childModeOn by remember { mutableStateOf(assistant.childMode()) }
+                    var assistantTick by remember { mutableStateOf(0) }
+                    var aliasInput by remember { mutableStateOf("") }
+                    var aliasValue by remember { mutableStateOf("") }
+                    var macroInput by remember { mutableStateOf("") }
+                    var macroSteps by remember { mutableStateOf("") }
+                    var routineTime by remember { mutableStateOf("") }
+                    var routineMacro by remember { mutableStateOf("") }
+                    var voiceTestStatus by remember { mutableStateOf("") }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Continuar a conversa sem repetir Hey Jarvis")
+                            Text(
+                                "Depois da resposta ele ouve por alguns segundos. " +
+                                    "Teto de ${VoiceFollowUp.MAX_CHAIN} turnos; \"para\" encerra.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Switch(
+                            checked = followUpOn,
+                            onCheckedChange = { on ->
+                                followUpOn = on
+                                assistant.setFollowUpEnabled(on)
+                            }
+                        )
+                    }
+                    // Modo maos livres: ultima conversa em linhas curtas,
+                    // sem animacao; atualiza enquanto esta tela existe.
+                    var handsFree by remember {
+                        mutableStateOf(
+                            com.thedrack.jarvismobile.remote.UnifiedVoice.transcriptText()
+                        )
+                    }
+                    LaunchedEffect(dotListening, assistantTick) {
+                        while (true) {
+                            handsFree =
+                                com.thedrack.jarvismobile.remote.UnifiedVoice.transcriptText()
+                            kotlinx.coroutines.delay(1000)
+                        }
+                    }
+                    if (handsFree.isNotBlank()) {
+                        Text(
+                            "Mãos livres · última conversa",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(top = 12.dp)
+                        )
+                        handsFree.split("\n").forEach { line ->
+                            Text(
+                                line,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (line.startsWith("Jarvis:")) {
+                                    JarvisColors.Mint
+                                } else {
+                                    JarvisColors.Ink
+                                }
+                            )
+                        }
+                    }
+                    val aliases = remember(assistantTick) { assistant.aliases() }
+                    val macros = remember(assistantTick) {
+                        VoiceMacros.all(assistant.macros())
+                    }
+                    val unknowns = remember(assistantTick) {
+                        assistant.unknownCommands()
+                    }
+                    Text(
+                        "Memória local e atalhos",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(top = 12.dp)
+                    )
+                    Text(
+                        "Ensinar: \"quando eu disser sala, faça coloca desenho\". " +
+                            "Macros: \"grava modo X\" até \"fim da gravação\"; " +
+                            "use \"modo X\". Nada sai do aparelho.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JarvisColors.Muted,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                    if (aliases.isEmpty()) {
+                        Text(
+                            "Nenhum apelido guardado.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = JarvisColors.Muted,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                    aliases.forEach { (alias, value) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "$alias → $value",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            HudButton(
+                                label = "Remover",
+                                onClick = {
+                                    assistant.forgetAlias(alias)
+                                    assistantTick += 1
+                                }
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        HudTextField(
+                            value = aliasInput,
+                            onValueChange = { aliasInput = it },
+                            label = "Apelido ou frase",
+                            modifier = Modifier.weight(1f)
+                        )
+                        HudTextField(
+                            value = aliasValue,
+                            onValueChange = { aliasValue = it },
+                            label = "Comando",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    HudButton(
+                        label = "Salvar apelido",
+                        onClick = {
+                            if (aliasInput.isNotBlank() && aliasValue.isNotBlank()) {
+                                assistant.rememberAlias(aliasInput, aliasValue)
+                                aliasInput = ""
+                                aliasValue = ""
+                                assistantTick += 1
+                            }
+                        },
+                        enabled = aliasInput.isNotBlank() && aliasValue.isNotBlank(),
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                    Text(
+                        "Macros: " + macros.joinToString(", ") { it.name },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JarvisColors.Ink,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                    val savedMacros = macros.filter { m ->
+                        VoiceMacros.builtin().none { it.name == m.name }
+                    }
+                    savedMacros.forEach { macro ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "${macro.name}: ${macro.steps.joinToString(" ; ")}",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            HudButton(
+                                label = "Remover",
+                                onClick = {
+                                    assistant.forgetMacro(macro.name)
+                                    assistantTick += 1
+                                }
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        HudTextField(
+                            value = macroInput,
+                            onValueChange = { macroInput = it },
+                            label = "Macro (ex.: modo desenho)",
+                            modifier = Modifier.weight(1f)
+                        )
+                        HudTextField(
+                            value = macroSteps,
+                            onValueChange = { macroSteps = it },
+                            label = "Passos (; ou espera 2)",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    HudButton(
+                        label = "Salvar macro",
+                        onClick = {
+                            val steps = VoiceMacros.parseSteps(macroSteps)
+                            if (macroInput.isNotBlank() && steps.isNotEmpty()) {
+                                assistant.saveMacro(macroInput, steps)
+                                macroInput = ""
+                                macroSteps = ""
+                                assistantTick += 1
+                            }
+                        },
+                        enabled = macroInput.isNotBlank() &&
+                            VoiceMacros.parseSteps(macroSteps).isNotEmpty(),
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                    if (unknowns.isNotEmpty()) {
+                        Text(
+                            "Não reconhecidos pelo projetor (ensine com " +
+                                "\"quando eu disser ...\")",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = JarvisColors.Amber,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                        unknowns.forEach { phrase ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    phrase,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                HudButton(
+                                    label = "Remover",
+                                    onClick = {
+                                        assistant.removeUnknown(phrase)
+                                        assistantTick += 1
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    // Rotinas por horario: so disparam com o DOT ligado.
+                    val routines = remember(assistantTick) { assistant.routines() }
+                    Text(
+                        "Rotinas por horário (só com o DOT ligado)",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(top = 12.dp)
+                    )
+                    routines.forEach { routine ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "${routine.time} → ${routine.macro}" +
+                                    if (routine.enabled) "" else " (desligada)",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            HudButton(
+                                label = if (routine.enabled) "Desligar" else "Ligar",
+                                onClick = {
+                                    assistant.setRoutineEnabled(
+                                        routine.time, !routine.enabled
+                                    )
+                                    assistantTick += 1
+                                }
+                            )
+                            HudButton(
+                                label = "Remover",
+                                onClick = {
+                                    assistant.removeRoutine(routine.time)
+                                    assistantTick += 1
+                                }
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        HudTextField(
+                            value = routineTime,
+                            onValueChange = { routineTime = it },
+                            label = "Hora (HH:mm)",
+                            modifier = Modifier.weight(1f)
+                        )
+                        HudTextField(
+                            value = routineMacro,
+                            onValueChange = { routineMacro = it },
+                            label = "Macro (ex.: modo músicas)",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    HudButton(
+                        label = "Salvar rotina",
+                        onClick = {
+                            val time = VoiceRoutines.validTime(routineTime)
+                            if (time != null && routineMacro.isNotBlank()) {
+                                assistant.saveRoutine(time, routineMacro)
+                                routineTime = ""
+                                routineMacro = ""
+                                assistantTick += 1
+                            }
+                        },
+                        enabled = VoiceRoutines.validTime(routineTime) != null &&
+                            routineMacro.isNotBlank(),
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Modo criança no assistente")
+                            Text(
+                                "Só volume, mídia e controle. Sensível, cérebro e " +
+                                    "mudança de memória são recusados.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Switch(
+                            checked = childModeOn,
+                            onCheckedChange = { on ->
+                                childModeOn = on
+                                assistant.setChildMode(on)
+                            }
+                        )
+                    }
+                    // Historico navegavel: repetir ou salvar como macro.
+                    val history = remember(dotConsent, assistantTick) {
+                        dotStore.entries().takeLast(10).reversed()
+                            .map { it.substringBefore("\t") }
+                            .filter { it.isNotBlank() }
+                    }
+                    if (history.isNotEmpty()) {
+                        Text(
+                            "Histórico · repetir ou salvar atalho",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(top = 12.dp)
+                        )
+                        history.forEach { phrase ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    phrase,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                HudButton(
+                                    label = "Repetir",
+                                    onClick = {
+                                        DotService.repeat(context, phrase)
+                                    }
+                                )
+                                HudButton(
+                                    label = "Salvar atalho",
+                                    onClick = {
+                                        val name = "modo atalho " +
+                                            (assistant.macros().size + 1)
+                                        assistant.saveMacro(name, listOf(phrase))
+                                        assistantTick += 1
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    HudButton(
+                        label = "Testar voz neste aparelho",
+                        onClick = {
+                            if (ContextCompat.checkSelfPermission(
+                                    context, Manifest.permission.RECORD_AUDIO
+                                ) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                voiceTestStatus = "Permissão de microfone necessária."
+                            } else {
+                                voiceTestStatus = "Preparando teste…"
+                                var tts: android.speech.tts.TextToSpeech? = null
+                                tts = android.speech.tts.TextToSpeech(context) { status ->
+                                    if (status == android.speech.tts.TextToSpeech.SUCCESS) {
+                                        tts?.language = Locale("pt", "BR")
+                                        tts?.speak(
+                                            "Teste de voz do Jarvis Mobile.",
+                                            android.speech.tts.TextToSpeech.QUEUE_FLUSH,
+                                            null, "selftest"
+                                        )
+                                        android.os.Handler(
+                                            android.os.Looper.getMainLooper()
+                                        ).postDelayed({
+                                            runCatching { tts?.shutdown() }
+                                            val input = VoiceInput(context)
+                                            if (!input.available) {
+                                                voiceTestStatus = VoiceSelfTest.resultMessage(
+                                                    "",
+                                                    "Reconhecimento de voz indisponível neste aparelho."
+                                                )
+                                            } else {
+                                                voiceTestStatus = "Ouvindo… diga algo."
+                                                input.listen(
+                                                    {},
+                                                    { heard ->
+                                                        voiceTestStatus = VoiceSelfTest.resultMessage(heard, null)
+                                                        input.release()
+                                                    },
+                                                    { err ->
+                                                        voiceTestStatus = VoiceSelfTest.resultMessage("", err)
+                                                        input.release()
+                                                    }
+                                                )
+                                            }
+                                        }, 2800)
+                                    } else {
+                                        voiceTestStatus = "TextToSpeech indisponível neste aparelho."
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                    if (voiceTestStatus.isNotBlank()) {
+                        Text(
+                            voiceTestStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = JarvisColors.Ink,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
                     HudButton(
                         label = "Falar agora na Conversa",
                         onClick = { page = JarvisPages.CONVERSA },
                         modifier = Modifier.padding(top = 8.dp)
                     )
-                    // Details do DOT: registro tres lados visivel no
-                    // aparelho (antes so a contagem aparecia).
-                    val dotEntries = remember(dotConsent) {
-                        dotStore.entries().takeLast(10).reversed()
-                    }
-                    if (dotEntries.isNotEmpty()) {
-                        Text(
-                            "Últimos comandos (falou · entendeu · respondeu)",
-                            style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.padding(top = 12.dp)
-                        )
-                        dotEntries.forEach { entry ->
-                            Text(
-                                entry.replace("\t", " · "),
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    }
                 }
                 Spacer(modifier = Modifier.padding(bottom = 16.dp))
             }
