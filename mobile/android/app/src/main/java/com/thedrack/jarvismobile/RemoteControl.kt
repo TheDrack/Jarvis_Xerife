@@ -11,9 +11,8 @@ import org.json.JSONObject
  * do projetor. Como ferramenta de controle do Jarvis, ele mora no
  * Mobile: mesma identidade, mesmo pareamento por dispositivo e
  * mesma wake word/DOT — falar e apertar botão são o mesmo app.
- * O app Remote separado NÃO aposenta nesta fatia: só quando o
- * módulo interno estiver 100% funcional (critérios objetivos em
- * [RemoteRetirement] e no desenho), com prova física dele.
+ * O Remote separado foi descontinuado quando o controle interno
+ * ficou pronto: o Mobile é o único controle.
  *
  * Transporte dos botões discretos (D-pad/OK/voltar/home/volume):
  * Wi-Fi LAN direto, um comando por requisição, sem manter conexão
@@ -290,8 +289,7 @@ object RemoteControlContract {
 /** Estado de uma ferramenta no launcher de tela inicial. */
 enum class JarvisToolState(val label: String) {
     PRONTA("pronta"),
-    EM_FATIA("em fatia"),
-    RESERVA("reserva")
+    EM_FATIA("em fatia")
 }
 
 /**
@@ -300,8 +298,7 @@ enum class JarvisToolState(val label: String) {
  * da plataforma — desktop, projetor, celular, tablet — o Jarvis
  * abre numa tela inicial tipo launcher com um botão para cada
  * ferramenta; o design se adapta ao tamanho da tela, o padrão é o
- * mesmo. [targetPage] é a página interna que o botão abre; null
- * só para o Remote separado (app reserva, fora do Mobile).
+ * mesmo. [targetPage] é a página interna que o botão abre.
  */
 data class JarvisTool(
     val id: String,
@@ -332,8 +329,7 @@ object JarvisToolGrid {
         JarvisTool(
             id = "controle-remoto",
             title = "Controle remoto",
-            subtitle = "Página específica com o design do Remote: " +
-                "D-pad, volume, Home/Laser/Voltar, touchpad e cliques",
+            subtitle = "D-pad, volume, Home/Laser/Voltar, touchpad e cliques",
             glyph = "▣",
             state = JarvisToolState.PRONTA,
             targetPage = JarvisPages.CONTROLE,
@@ -370,24 +366,6 @@ object JarvisToolGrid {
             glyph = "◉",
             state = JarvisToolState.PRONTA,
             targetPage = JarvisPages.MUNDO
-        ),
-        JarvisTool(
-            id = "touchpad-laser",
-            title = "Touchpad e Laser",
-            subtitle = "Na página do controle, na posição do Remote: " +
-                "arrastar move, clique na posição exibida, laser escrito",
-            glyph = "✥",
-            state = JarvisToolState.PRONTA,
-            targetPage = JarvisPages.CONTROLE
-        ),
-        JarvisTool(
-            id = "remote-separado",
-            title = "Remote separado",
-            subtitle = "App atual segue como reserva até o módulo " +
-                "interno estar 100% funcional e provado",
-            glyph = "▤",
-            state = JarvisToolState.RESERVA,
-            targetPage = null
         )
     )
 
@@ -424,85 +402,3 @@ object JarvisSettingsBar {
     )
 }
 
-/**
- * Critérios objetivos de "100% funcional" para aposentar o app
- * Remote separado (decisão de 30/12/2026: "Aposenta quando estiver
- * 100% funcional interno no Mobile"). Implementado sem prova
- * física NÃO conta como provado: só a prova do Comandante fecha
- * critério que depende de toque/olho dele.
- */
-object RemoteRetirement {
-    enum class CriterionState { PENDENTE, IMPLEMENTADO_SEM_PROVA, PROVADO }
-
-    data class Criterion(
-        val id: String,
-        val label: String,
-        val state: CriterionState
-    )
-
-    fun criteria(): List<Criterion> = listOf(
-        Criterion(
-            "dpad-ok-voltar-home-volume",
-            "Paridade D-pad/OK/voltar/home/volume (+ play/pause) " +
-                "dentro do Mobile, com velocidade igual ou maior " +
-                "que a do Remote antigo (botão->ACK medido no " +
-                "aparelho, canal rápido UDP migrado em 31/12/2026)",
-            CriterionState.IMPLEMENTADO_SEM_PROVA
-        ),
-        Criterion(
-            "fallback-wifi",
-            "Botão discreto nunca depende de Bluetooth: Wi-Fi direto " +
-                "provado com Bluetooth desligado/caído",
-            CriterionState.IMPLEMENTADO_SEM_PROVA
-        ),
-        Criterion(
-            "wake-word-mesmo-app",
-            "Wake word/DOT e controle no mesmo app e mesmo " +
-                "pareamento por dispositivo, sem código novo",
-            CriterionState.IMPLEMENTADO_SEM_PROVA
-        ),
-        Criterion(
-            "touchpad",
-            "Touchpad com setas e clique na posição exibida do ponteiro",
-            CriterionState.IMPLEMENTADO_SEM_PROVA
-        ),
-        Criterion(
-            "laser",
-            "Laser escrito (botão Laser, nunca ponto vermelho ambíguo)",
-            CriterionState.IMPLEMENTADO_SEM_PROVA
-        ),
-        Criterion(
-            "cantos",
-            "Botões de canto: anterior/seguinte, Power com " +
-                "confirmação e Sleep blank reversível (escopo power " +
-                "autorizado com um toque em 30/12/2026)",
-            CriterionState.IMPLEMENTADO_SEM_PROVA
-        ),
-        Criterion(
-            "voz-controle",
-            "Voz do controle (comandos determinísticos e histórico) " +
-                "sem sair do Mobile",
-            CriterionState.IMPLEMENTADO_SEM_PROVA
-        ),
-        Criterion(
-            "atualizacao-interna",
-            "Atualização interna de um toque cobrindo o módulo de " +
-                "controle (build novo chega sem caçar link)",
-            CriterionState.IMPLEMENTADO_SEM_PROVA
-        ),
-        Criterion(
-            "prova-fisica",
-            "Prova física do Comandante no aparelho e no projetor, " +
-                "incluindo vídeo da filha sem interrupção",
-            CriterionState.PENDENTE
-        )
-    )
-
-    /** Só PROVADO conta para aposentar; o resto é caminho, não chegada. */
-    fun provenCount(): Int =
-        criteria().count { it.state == CriterionState.PROVADO }
-
-    fun totalCount(): Int = criteria().size
-
-    fun canRetireSeparateApp(): Boolean = provenCount() == totalCount()
-}

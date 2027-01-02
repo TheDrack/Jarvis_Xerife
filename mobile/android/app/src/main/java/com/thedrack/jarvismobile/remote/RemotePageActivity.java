@@ -68,7 +68,7 @@ import org.json.JSONObject;
  * Pagina de controle do Jarvis Mobile: codigo do Remote colado
  * em 31/12/2026 por ordem do Comandante, sem reescrever o que ja
  * funciona. Adaptado so pacote, manifesto, permissoes, entrada e
- * a atualizacao (atualiza o Mobile, nao o Remote separado).
+ * a atualizacao (atualiza o Mobile).
  *
  * Phone companion: native gyro laser -> Bluetooth HID mouse.
  *
@@ -79,6 +79,23 @@ import org.json.JSONObject;
  * Hold the phone upright (portrait) and point it like a laser.
  */
 public class RemotePageActivity extends Activity implements SensorEventListener {
+    // Paleta HUD do Jarvis Mobile (JarvisTheme.kt): void/bg, ciano, texto
+    // mono e raio de 2px — mesma pele das outras telas do app.
+    private static final int HUD_VOID = 0xFF01060C;
+    private static final int HUD_BG = 0xFF020B16;
+    private static final int HUD_SURFACE = 0xFF02121D;
+    private static final int HUD_PANEL = 0xFF071B2D;
+    private static final int HUD_PANEL_HIGH = 0xFF0A2439;
+    private static final int HUD_PRESSED = 0xFF0A2E45;
+    private static final int HUD_INK = 0xFFE6F7FF;
+    private static final int HUD_MUTED = 0xFF6D97AE;
+    private static final int HUD_DIM = 0xFF5D7F93;
+    private static final int HUD_MINT = 0xFF54D7FF;
+    private static final int HUD_AQUA = 0xFFA5ECFF;
+    private static final int HUD_AMBER = 0xFFFFB45C;
+    private static final int HUD_RED = 0xFFFF6F85;
+    private static final int HUD_LINE = 0x3356C4FF;
+    private static final int HUD_DARK_TEXT = 0xFF02121D;
     private static final double SCREEN_W = 1024;
     private static final double SCREEN_H = 600;
     private static final long REPORT_MIN_INTERVAL_MS = 8; // v4.8 UDP latest-wins ~120/s, sem delay perceptivel
@@ -844,7 +861,7 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
 
     // Adaptacao da pagina colada (31/12/2026): atualizar aqui
     // atualiza o Jarvis Mobile inteiro (release mobile-build-*),
-    // nao o Remote separado. Mesmo botao/banner do Remote.
+    // o Mobile. Mesmo botao/banner do Remote.
     private void checkRemoteUpdate(final boolean manual) {
         if (updateBusy) return;
         updateBusy = true;
@@ -2187,7 +2204,7 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
                 loadVoiceHistory();
         TextView body = new TextView(this);
         body.setText(VoiceHistory.render(records, false));
-        body.setTextColor(Color.WHITE);
+        body.setTextColor(HUD_INK);
         body.setTextSize(14);
         body.setPadding(dp(16), dp(8), dp(16), dp(8));
         ScrollView scroll = new ScrollView(this);
@@ -3079,7 +3096,7 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
             if (shortcutEntries.isEmpty()) {
                 shortcutContent.addView(label(
                         "Nenhum atalho. Toque em Editar e marque os apps.",
-                        15, Color.rgb(160, 185, 215)));
+                        15, HUD_MUTED));
                 return;
             }
             LinearLayout row = null;
@@ -3115,11 +3132,11 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         }
         final EditText search = new EditText(this);
         search.setHint("Buscar app do projetor");
-        search.setTextColor(Color.WHITE);
-        search.setHintTextColor(Color.rgb(120, 145, 175));
+        search.setTextColor(HUD_INK);
+        search.setHintTextColor(HUD_DIM);
         search.setSingleLine(true);
-        search.setBackground(rounded(Color.rgb(10, 24, 44),
-                Color.rgb(38, 68, 110), 14));
+        search.setBackground(rounded(HUD_PANEL,
+                HUD_LINE, 14));
         search.setPadding(dp(14), dp(10), dp(14), dp(10));
         shortcutContent.addView(search);
         final LinearLayout list = new LinearLayout(this);
@@ -3168,7 +3185,7 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
             list.addView(label(knownApps.isEmpty()
                     ? "Lista vazia: toque em Atualizar com o projetor ligado."
                     : "Nenhum app com esse nome.",
-                    15, Color.rgb(160, 185, 215)));
+                    15, HUD_MUTED));
         }
     }
 
@@ -3215,9 +3232,10 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
     }
 
     private GradientDrawable rounded(int fill, int stroke, int radiusDp) {
+        // HUD: raio de 2px em tudo (botão, campo, chip e painel).
         GradientDrawable g = new GradientDrawable();
         g.setColor(fill);
-        g.setCornerRadius(dp(radiusDp));
+        g.setCornerRadius(dp(2));
         if (stroke != 0) g.setStroke(dp(1), stroke);
         return g;
     }
@@ -3225,9 +3243,9 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
     private StateListDrawable buttonBg(int fill, int pressed) {
         StateListDrawable st = new StateListDrawable();
         st.addState(new int[]{android.R.attr.state_pressed},
-                rounded(pressed, Color.rgb(0, 200, 255), 16));
+                rounded(pressed, HUD_MINT, 2));
         st.addState(new int[]{},
-                rounded(fill, Color.rgb(38, 68, 110), 16));
+                rounded(fill, HUD_LINE, 2));
         return st;
     }
 
@@ -3238,7 +3256,7 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         root.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{Color.rgb(10, 20, 42), Color.rgb(5, 9, 20)});
+                new int[]{HUD_BG, HUD_VOID});
         root.setBackground(bg);
         root.setPadding(dp(14), dp(12), dp(14), dp(14));
         remotePage = new LinearLayout(this);
@@ -3282,13 +3300,13 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
                 0, dp(56), 1.15f);
         primaryLp.setMargins(dp(4), dp(4), dp(4), dp(4));
         header.addView(primaryButton, primaryLp);
-        statusView = label("\u25CF desconectado", 13, Color.rgb(140, 220, 180));
+        statusView = label("\u25CF desconectado", 13, HUD_MINT);
         statusView.setGravity(Gravity.CENTER);
-        statusView.setTypeface(Typeface.DEFAULT_BOLD);
+        statusView.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         statusView.setSingleLine(true);
         statusView.setPadding(dp(6), 0, dp(6), 0);
-        statusView.setBackground(rounded(Color.rgb(10, 28, 48),
-                Color.rgb(38, 68, 110), 20));
+        statusView.setBackground(rounded(HUD_PANEL_HIGH,
+                HUD_LINE, 20));
         LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
                 0, dp(56), 1.55f);
         statusLp.setMargins(dp(4), dp(4), dp(4), dp(4));
@@ -3323,15 +3341,15 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         });
         setHeader.addView(backBtn, weight());
         TextView setTitle = label("Configura\u00E7\u00F5es", 22,
-                Color.rgb(0, 200, 255));
-        setTitle.setTypeface(Typeface.DEFAULT_BOLD);
+                HUD_MINT);
+        setTitle.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         setTitle.setGravity(Gravity.CENTER);
         setHeader.addView(setTitle, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f));
         setHeader.addView(spacer(), weight());
         settingsPage.addView(setHeader);
-        statsView = label("", 13, Color.rgb(160, 185, 215));
-        diagView = label("", 12, Color.rgb(255, 170, 140));
+        statsView = label("", 13, HUD_MUTED);
+        diagView = label("", 12, HUD_RED);
         settingsPanel = new LinearLayout(this);
         settingsPanel.setOrientation(LinearLayout.VERTICAL);
         settingsPage.addView(settingsPanel);
@@ -3347,7 +3365,7 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
 
         // v5.0 Ajuda: tutorial interativo acessivel sempre.
         settingsPanel.addView(label("Ajuda", 16,
-                Color.rgb(0, 200, 255)));
+                HUD_MINT));
         tutorialSettingsButton = bigButton("\u25B6 Tutorial interativo",
                 new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -3369,7 +3387,7 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
                 + "ligar, YouTube, volume, atalhos, laser, Home, "
                 + "problemas comuns e segurança. Pode pular "
                 + "qualquer passo.",
-                13, Color.rgb(160, 185, 215)));
+                13, HUD_MUTED));
         settingsPanel.addView(label(
                 "\uD83C\uDFA4 Voz: no controle, toque em Voz e fala "
                 + "um comando: voltar, home, volume mais/menos, "
@@ -3377,14 +3395,14 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
                 + "m\u00fasicas boas, transmitir tela, ou "
                 + "\u201cdiga \u2026\u201d para o Jarvis falar. "
                 + "O microfone s\u00f3 liga nesse toque.",
-                13, Color.rgb(160, 185, 215)));
+                13, HUD_MUTED));
         updateTutorialSettingsLabel();
         // v5.5 Voz do Jarvis: brain pairing (token only on this
         // phone) + local conversation history.
         settingsPanel.addView(label("Voz do Jarvis", 16,
-                Color.rgb(0, 200, 255)));
+                HUD_MINT));
         voiceAgentStatusView = label("", 13,
-                Color.rgb(160, 185, 215));
+                HUD_MUTED);
         settingsPanel.addView(voiceAgentStatusView);
         settingsPanel.addView(bigButton(
                 "\uD83E\uDDE0 Conectar voz (entrar uma vez)",
@@ -3398,9 +3416,9 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
                 + "Fala livre (pergunta, conversa) vai ao cérebro "
                 + "do Jarvis e a resposta é falada. A sessão fica "
                 + "só neste celular, nunca no projetor.",
-                13, Color.rgb(160, 185, 215)));
+                13, HUD_MUTED));
         voiceHistoryStatusView = label("", 13,
-                Color.rgb(160, 185, 215));
+                HUD_MUTED);
         settingsPanel.addView(voiceHistoryStatusView);
         settingsPanel.addView(bigButton(
                 "\uD83D\uDCAC Histórico de voz",
@@ -3432,10 +3450,10 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         }));
         refreshVoiceSettingsLabels();
         settingsPanel.addView(label("Atualização",
-                16, Color.rgb(0, 200, 255)));
+                16, HUD_MINT));
         updateView = label("Jarvis Mobile build " + ownVersionCode()
                 + " · um toque instala a versão nova.",
-                13, Color.rgb(160, 185, 215));
+                13, HUD_MUTED);
         settingsPanel.addView(updateView);
         updateButton = bigButton("Verificar atualização",
                 new View.OnClickListener() {
@@ -3454,10 +3472,10 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
 
         settingsPanel.addView(laserPanel);
         laserPanel.addView(label("Laser", 16,
-                Color.rgb(0, 200, 255)));
+                HUD_MINT));
         laserPanel.addView(label(
                 "Toque em Laser: liga/desliga · Segurar: modo fino",
-                13, Color.rgb(160, 185, 215)));
+                13, HUD_MUTED));
         cornerButton = button("Definir posicao base do laser (uma vez)",
                 new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -3472,7 +3490,7 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         laserPanel.addView(cornerButton);
         settingsPanel.addView(connPanel);
         connPanel.addView(label("Conexão", 16,
-                Color.rgb(0, 200, 255)));
+                HUD_MINT));
         connPanel.addView(bigButton("Re-parear com o projetor", new View.OnClickListener() {
             @Override public void onClick(View v) { repairViaWifi(); }
         }));
@@ -3484,33 +3502,33 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         // pointer; Wi-Fi coordinates pairing/diagnostics with the
         // projector Jarvis so setup problems fix themselves.
         advPanel.addView(label("Wi-Fi do projetor", 14,
-                Color.rgb(0, 200, 255)));
+                HUD_MINT));
         SharedPreferences wifiPrefs = getSharedPreferences("wifi", MODE_PRIVATE);
         wifiIpView = new EditText(this);
         wifiIpView.setText(wifiPrefs.getString("ip", "192.168.0.6"));
         wifiIpView.setHint("IP do projetor");
-        wifiIpView.setTextColor(Color.WHITE);
-        wifiIpView.setHintTextColor(Color.rgb(120, 145, 175));
+        wifiIpView.setTextColor(HUD_INK);
+        wifiIpView.setHintTextColor(HUD_DIM);
         wifiIpView.setSingleLine(true);
         advPanel.addView(wifiIpView);
         wifiTokenView = new EditText(this);
         wifiTokenView.setText(wifiPrefs.getString("token", ""));
         wifiTokenView.setHint("Token (só manual/avançado; o normal é o QR Code)");
-        wifiTokenView.setTextColor(Color.WHITE);
-        wifiTokenView.setHintTextColor(Color.rgb(120, 145, 175));
+        wifiTokenView.setTextColor(HUD_INK);
+        wifiTokenView.setHintTextColor(HUD_DIM);
         wifiTokenView.setSingleLine(true);
         wifiTokenView.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         advPanel.addView(wifiTokenView);
         wifiView = label("Wi-Fi: não testado nesta sessão", 13,
-                Color.rgb(160, 185, 215));
+                HUD_MUTED);
         advPanel.addView(wifiView);
         bondView = label("Pareamento dos dois lados: toque em TESTAR WI-FI",
-                13, Color.rgb(255, 210, 140));
+                13, HUD_AMBER);
         advPanel.addView(bondView);
         advPanel.addView(label(
                 "HY320mini sumiu? Re-parear resolve os dois lados.",
-                12, Color.rgb(120, 145, 175)));
+                12, HUD_DIM));
         connPanel.addView(bigButton("Testar Wi-Fi", new View.OnClickListener() {
             @Override public void onClick(View v) { testWifi(); }
         }));
@@ -3525,7 +3543,7 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
                 "Trocar de projetor ou reconectar: no projetor, "
                 + "Home → 📷 Conectar celular; deixe o QR grande "
                 + "na tela e toque em Ler QR Code aqui.",
-                13, Color.rgb(160, 185, 215)));
+                13, HUD_MUTED));
         connPanel.addView(bigButton("Procurar projetor na rede",
                 new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -3575,7 +3593,7 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         }), weight());
         laserPanel.addView(row);
 
-        sensLabel = label("", 14, Color.WHITE);
+        sensLabel = label("", 14, HUD_INK);
         laserPanel.addView(sensLabel);
         sensBar = new SeekBar(this);
         sensBar.setMax(50); // 10..60 degrees across the screen
@@ -3583,7 +3601,7 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         sensBar.setOnSeekBarChangeListener(simpleListener());
         laserPanel.addView(sensBar);
 
-        smoothLabel = label("", 14, Color.WHITE);
+        smoothLabel = label("", 14, HUD_INK);
         laserPanel.addView(smoothLabel);
         smoothBar = new SeekBar(this);
         smoothBar.setMax(90);
@@ -3626,7 +3644,7 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         advPanel.addView(postureBtn);
 
         advPanel.addView(label("Sensor: " + sensorName,
-                12, Color.rgb(120, 145, 175)));
+                12, HUD_DIM));
         advPanel.addView(statsView);
         advPanel.addView(diagView);
         final Button advToggle = button("Avançado \u25B8", null);
@@ -3655,8 +3673,8 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         });
         scBack.setSingleLine(true);
         scHeader.addView(scBack, weight());
-        TextView scTitle = label("Atalhos", 22, Color.rgb(0, 200, 255));
-        scTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        TextView scTitle = label("Atalhos", 22, HUD_MINT);
+        scTitle.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         scTitle.setGravity(Gravity.CENTER);
         scTitle.setSingleLine(true);
         scHeader.addView(scTitle, new LinearLayout.LayoutParams(
@@ -3781,12 +3799,12 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         keyboardPanel.setVisibility(View.GONE);
         final EditText typeView = new EditText(this);
         typeView.setHint("Digite para o projetor");
-        typeView.setTextColor(Color.WHITE);
-        typeView.setHintTextColor(Color.rgb(120, 145, 175));
+        typeView.setTextColor(HUD_INK);
+        typeView.setHintTextColor(HUD_DIM);
         typeView.setTextSize(18);
         typeView.setPadding(dp(14), dp(12), dp(14), dp(12));
-        typeView.setBackground(rounded(Color.rgb(10, 24, 44),
-                Color.rgb(38, 68, 110), 14));
+        typeView.setBackground(rounded(HUD_PANEL,
+                HUD_LINE, 14));
         keyboardPanel.addView(typeView);
         LinearLayout kbRow = new LinearLayout(this);
         kbRow.addView(button("\u27A4 Enviar", new View.OnClickListener() {
@@ -3810,8 +3828,8 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
             }
         }), weight());
         keyboardPanel.addView(kbRow);
-        keyboardPanel.setBackground(rounded(Color.rgb(8, 18, 38),
-                Color.rgb(0, 140, 190), 18));
+        keyboardPanel.setBackground(rounded(HUD_SURFACE,
+                HUD_LINE, 18));
         keyboardPanel.setPadding(dp(8), dp(8), dp(8), dp(8));
 
         // v4.3 shortcuts panel: tap opens the app on the projector,
@@ -3819,14 +3837,14 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         // shortcut removes it. Choices persist on the phone.
         shortcutsPanel = new LinearLayout(this);
         shortcutsPanel.setOrientation(LinearLayout.VERTICAL);
-        shortcutsPanel.setBackground(rounded(Color.rgb(8, 18, 38),
-                Color.rgb(0, 200, 255), 18));
+        shortcutsPanel.setBackground(rounded(HUD_SURFACE,
+                HUD_MINT, 18));
         shortcutsPanel.setPadding(dp(8), dp(6), dp(8), dp(8));
         LinearLayout shortcutHeader = new LinearLayout(this);
         shortcutHeader.setOrientation(LinearLayout.HORIZONTAL);
         TextView shortcutTitle = label("\u26a1 Atalhos", 18,
-                Color.rgb(0, 200, 255));
-        shortcutTitle.setTypeface(Typeface.DEFAULT_BOLD);
+                HUD_MINT);
+        shortcutTitle.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         shortcutHeader.addView(shortcutTitle, weight());
         shortcutEditButton = button("\u270e Editar",
                 new View.OnClickListener() {
@@ -3848,7 +3866,7 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         shortcutHeader.addView(shortcutRefresh, weight());
         shortcutsPanel.addView(shortcutHeader);
         shortcutStatus = label("Toque abre no projetor \u00b7 segurar remove",
-                13, Color.rgb(140, 220, 180));
+                13, HUD_MINT);
         shortcutStatus.setSingleLine(true);
         shortcutsPanel.addView(shortcutStatus);
         // Mini D-pad para navegar a box do projetor sem fechar os
@@ -3872,7 +3890,7 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         shortcutsPanel.addView(boxPad);
         shortcutsPanel.addView(label(
                 "Apps \u2014 toque abre \u00b7 segurar remove \u00b7 Editar escolhe",
-                13, Color.rgb(160, 185, 215)));
+                13, HUD_MUTED));
         ScrollView shortcutScroll = new ScrollView(this);
         shortcutContent = new LinearLayout(this);
         shortcutContent.setOrientation(LinearLayout.VERTICAL);
@@ -3938,9 +3956,9 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         final TextView pad = new TextView(this);
         pad.setText("\uD83D\uDDB1\uFE0F TOUCHPAD\narraste no centro\nsegure as setas");
         pad.setTextSize(16);
-        pad.setTextColor(Color.rgb(140, 220, 180));
+        pad.setTextColor(HUD_MINT);
         pad.setGravity(Gravity.CENTER);
-        pad.setBackground(rounded(Color.rgb(10, 24, 44), Color.rgb(0, 140, 190), 22));
+        pad.setBackground(rounded(HUD_PANEL, HUD_LINE, 22));
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
         int widthDp = Math.round(dm.widthPixels / dm.density);
         int heightDp = Math.round(dm.heightPixels / dm.density);
@@ -3998,9 +4016,9 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
             final double dirX = dirs[i][0], dirY = dirs[i][1];
             Button ab = new Button(this);
             ab.setText(arrows[i]); ab.setTextSize(18);
-            ab.setTextColor(Color.rgb(180, 240, 255));
-            ab.setBackground(rounded(Color.argb(170, 16, 44, 80),
-                    Color.rgb(0, 160, 210), 14));
+            ab.setTextColor(HUD_AQUA);
+            ab.setBackground(rounded(HUD_PANEL,
+                    HUD_MINT, 14));
             ab.setMinWidth(0); ab.setMinHeight(0);
             ab.setPadding(0, 0, 0, 0);
             FrameLayout.LayoutParams alp = new FrameLayout.LayoutParams(dp(46), dp(46));
@@ -4068,15 +4086,15 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         // visible only while listening/thinking/executing/
         // speaking or briefly with the result. Overlay, like the
         // keyboard panel, so nothing in the layout ever shifts.
-        voiceChip = label("", 14, Color.rgb(191, 233, 255));
+        voiceChip = label("", 14, HUD_AQUA);
         voiceChip.setGravity(Gravity.CENTER);
-        voiceChip.setTypeface(Typeface.DEFAULT_BOLD);
+        voiceChip.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         voiceChip.setMaxLines(2);
         voiceChip.setEllipsize(android.text.TextUtils
                 .TruncateAt.END);
         voiceChip.setPadding(dp(12), dp(8), dp(12), dp(8));
-        voiceChip.setBackground(rounded(Color.argb(225, 8, 24, 48),
-                Color.rgb(0, 160, 210), 16));
+        voiceChip.setBackground(rounded(HUD_PANEL_HIGH,
+                HUD_MINT, 16));
         voiceChip.setClickable(false);
         voiceChip.setFocusable(false);
         voiceChip.setVisibility(View.GONE);
@@ -4189,15 +4207,15 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
                 int left = (getWidth() - size) / 2;
                 int top = (getHeight() - size) / 2;
                 icon.setColor(isPressed()
-                        ? Color.rgb(140, 220, 255) : Color.WHITE);
+                        ? HUD_AQUA : HUD_INK);
                 icon.setBounds(left, top, left + size, top + size);
                 icon.draw(canvas);
             }
         };
         b.setText("");
         b.setAllCaps(false);
-        b.setBackground(buttonBg(Color.rgb(18, 38, 68),
-                Color.rgb(0, 110, 160)));
+        b.setBackground(buttonBg(HUD_PANEL,
+                HUD_PRESSED));
         b.setGravity(Gravity.CENTER);
         b.setPadding(0, 0, 0, 0);
         b.setMinWidth(0);
@@ -4362,6 +4380,8 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         tv.setText(text);
         tv.setTextSize(size);
         tv.setTextColor(color);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setLetterSpacing(0.04f);
         tv.setPadding(dp(4), dp(8), dp(4), dp(4));
         return tv;
     }
@@ -4369,12 +4389,13 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
     private Button button(String text, View.OnClickListener listener) {
         Button b = new Button(this);
         b.setText(text);
-        b.setTextSize(16);
-        b.setTextColor(Color.WHITE);
-        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTextSize(14);
+        b.setTextColor(HUD_INK);
+        b.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        b.setLetterSpacing(0.04f);
         b.setAllCaps(false);
-        b.setBackground(buttonBg(Color.rgb(18, 38, 68),
-                Color.rgb(0, 110, 160)));
+        b.setBackground(buttonBg(HUD_PANEL,
+                HUD_PRESSED));
         b.setGravity(Gravity.CENTER);
         b.setPadding(dp(8), dp(10), dp(8), dp(10));
         b.setMinHeight(dp(52));
@@ -4389,10 +4410,10 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
 
     private Button bigButton(String text, View.OnClickListener listener) {
         Button b = button(text, listener);
-        b.setTextSize(22);
-        b.setMinHeight(dp(60));
+        b.setTextSize(15);
+        b.setMinHeight(dp(54));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(68));
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(56));
         lp.setMargins(dp(4), dp(6), dp(4), dp(6));
         b.setLayoutParams(lp);
         return b;
@@ -4572,7 +4593,7 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
     private View buildConnectHelpOverlay() {
         connectHelpOverlay = new FrameLayout(this);
         connectHelpOverlay.setVisibility(View.GONE);
-        connectHelpOverlay.setBackgroundColor(Color.argb(245, 5, 10, 22));
+        connectHelpOverlay.setBackgroundColor(HUD_VOID);
         connectHelpOverlay.setClickable(true);
 
         ScrollView scroll = new ScrollView(this);
@@ -4585,8 +4606,8 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
         TextView title = label("Não consegui conectar ao projetor", 26,
-                Color.rgb(0, 200, 255));
-        title.setTypeface(Typeface.DEFAULT_BOLD);
+                HUD_MINT);
+        title.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         connectHelpCard.addView(title);
         TextView body = label(
                 "Sem problema: leva menos de um minuto, mesmo sem "
@@ -4599,12 +4620,12 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
                 + "abaixo: o código aparece na tela do projetor.\n\n"
                 + "3. Leia o QR Code com o botão abaixo, ou digite "
                 + "o código de 6 dígitos da tela. Conecta sozinho.",
-                18, Color.WHITE);
+                18, HUD_INK);
         body.setLineSpacing(0, 1.2f);
         body.setPadding(0, dp(14), 0, dp(10));
         connectHelpCard.addView(body);
 
-        connectHelpStatus = label("", 16, Color.rgb(255, 214, 90));
+        connectHelpStatus = label("", 16, HUD_AMBER);
         connectHelpStatus.setPadding(0, dp(4), 0, dp(8));
         connectHelpCard.addView(connectHelpStatus);
 
@@ -4655,7 +4676,7 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         scannerBox.addView(scannerPreview, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, dp(340)));
         TextView hint = label("Aponte para o QR Code na tela "
-                + "do projetor", 16, Color.WHITE);
+                + "do projetor", 16, HUD_INK);
         hint.setGravity(Gravity.CENTER);
         hint.setBackgroundColor(Color.argb(160, 0, 0, 0));
         hint.setPadding(dp(10), dp(8), dp(10), dp(8));
@@ -5650,7 +5671,7 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         GradientDrawable ringBg = new GradientDrawable();
         ringBg.setColor(Color.TRANSPARENT);
         ringBg.setCornerRadius(dp(18));
-        ringBg.setStroke(dp(3), Color.rgb(255, 210, 60));
+        ringBg.setStroke(dp(3), HUD_AMBER);
         tutorialRing.setBackground(ringBg);
         tutorialRing.setVisibility(View.GONE);
         tutorialOverlay.addView(tutorialRing,
@@ -5659,10 +5680,10 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         tutorialChip = new TextView(this);
         tutorialChip.setText("👇 toque aqui");
         tutorialChip.setTextSize(15);
-        tutorialChip.setTypeface(Typeface.DEFAULT_BOLD);
-        tutorialChip.setTextColor(Color.rgb(20, 16, 0));
+        tutorialChip.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        tutorialChip.setTextColor(HUD_DARK_TEXT);
         tutorialChip.setBackground(rounded(
-                Color.rgb(255, 210, 60), Color.rgb(255, 240, 180), 14));
+                HUD_AMBER, HUD_AMBER, 14));
         tutorialChip.setPadding(dp(10), dp(5), dp(10), dp(5));
         tutorialChip.setClickable(false);
         tutorialChip.setFocusable(false);
@@ -5674,14 +5695,14 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
 
         tutorialCard = new LinearLayout(this);
         tutorialCard.setOrientation(LinearLayout.VERTICAL);
-        tutorialCard.setBackground(rounded(Color.argb(242, 8, 22, 44),
-                Color.rgb(0, 200, 255), 20));
+        tutorialCard.setBackground(rounded(HUD_PANEL,
+                HUD_MINT, 20));
         tutorialCard.setPadding(dp(16), dp(12), dp(16), dp(12));
         tutorialCard.setClickable(true);
         tutorialCard.setContentDescription("Tutorial do Jarvis");
 
         tutorialProgressLabel = label("", 13,
-                Color.rgb(140, 220, 180));
+                HUD_MINT);
         tutorialCard.addView(tutorialProgressLabel);
         tutorialProgress = new ProgressBar(this, null,
                 android.R.attr.progressBarStyleHorizontal);
@@ -5689,12 +5710,12 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         tutorialCard.addView(tutorialProgress,
                 new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, dp(8)));
-        tutorialTitle = label("", 21, Color.rgb(0, 220, 255));
-        tutorialTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        tutorialTitle = label("", 21, HUD_MINT);
+        tutorialTitle.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         tutorialTitle.setAccessibilityLiveRegion(
                 View.ACCESSIBILITY_LIVE_REGION_POLITE);
         tutorialCard.addView(tutorialTitle);
-        tutorialBody = label("", 17, Color.WHITE);
+        tutorialBody = label("", 17, HUD_INK);
         tutorialBody.setLineSpacing(0, 1.15f);
         tutorialCard.addView(tutorialBody);
 
@@ -5826,14 +5847,14 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         if (shortcutsOpen) showShortcuts(false);
         Tutorial.Step step = tutorialState.step();
         tutorialCard.setBackground(rounded(
-                Color.argb(242, 8, 22, 44),
-                Color.rgb(0, 200, 255), 20));
+                HUD_PANEL,
+                HUD_MINT, 20));
         tutorialProgressLabel.setText("Tutorial · passo "
                 + (tutorialState.index + 1) + " de "
                 + Tutorial.stepCount());
         tutorialProgress.setProgress(tutorialState.progressPercent());
         tutorialTitle.setText(step.title);
-        tutorialTitle.setTextColor(Color.rgb(0, 220, 255));
+        tutorialTitle.setTextColor(HUD_MINT);
         tutorialBody.setText(step.body);
         tutorialPrevButton.setEnabled(!tutorialState.isFirst());
         tutorialPrevButton.setAlpha(tutorialState.isFirst() ? 0.4f : 1f);
@@ -5959,10 +5980,10 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         tutorialRing.setVisibility(View.GONE);
         tutorialChip.setVisibility(View.GONE);
         tutorialCard.setBackground(rounded(
-                Color.argb(245, 8, 44, 28),
-                Color.rgb(60, 220, 130), 20));
+                HUD_PANEL,
+                HUD_MINT, 20));
         tutorialTitle.setText("✓ Isso! Você conseguiu!");
-        tutorialTitle.setTextColor(Color.rgb(120, 255, 180));
+        tutorialTitle.setTextColor(HUD_MINT);
         tutorialBody.setText("Muito bem. Vamos ao próximo passo…");
         tutorialCard.performHapticFeedback(
                 HapticFeedbackConstants.KEYBOARD_TAP);
@@ -6068,21 +6089,21 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
         if (pointButton == null) return;
         if (fineHeld) {
             pointButton.setText("Laser fino");
-            pointButton.setTextColor(Color.BLACK);
+            pointButton.setTextColor(HUD_DARK_TEXT);
             pointButton.setBackground(rounded(
-                    Color.rgb(255, 210, 60),
-                    Color.WHITE, 14));
+                    HUD_AMBER,
+                    HUD_INK, 14));
         } else if (laserOn) {
             pointButton.setText("Laser ligado");
-            pointButton.setTextColor(Color.BLACK);
+            pointButton.setTextColor(HUD_DARK_TEXT);
             pointButton.setBackground(rounded(
-                    Color.rgb(0, 220, 200),
-                    Color.WHITE, 14));
+                    HUD_MINT,
+                    HUD_INK, 14));
         } else {
             pointButton.setText("Laser");
-            pointButton.setTextColor(Color.WHITE);
+            pointButton.setTextColor(HUD_INK);
             pointButton.setBackground(buttonBg(
-                    Color.rgb(18, 38, 68), Color.rgb(0, 110, 160)));
+                    HUD_PANEL, HUD_PRESSED));
         }
     }
 

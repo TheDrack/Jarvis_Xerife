@@ -22,8 +22,8 @@ import javax.crypto.spec.GCMParameterSpec
  *
  * Reaproveita o protocolo que o Remote já usa. Desde 30/12/2026
  * este mesmo canal também carrega o controle remoto interno do
- * Mobile (RemoteControl.kt); o app Remote separado segue como
- * reserva até o módulo interno estar 100% funcional e provado:
+ * Mobile (RemoteControl.kt); o app Remote separado foi
+ * descontinuado quando o controle interno ficou pronto:
  * descoberta UDP na porta 18766 (`{"action":"discover"}` responde só
  * identidade, sem token), pareamento de IA existente do Launcher
  * (`POST /pair/claim` com o código de 6 dígitos da tela do projetor,
@@ -44,11 +44,6 @@ object DotProjectorContract {
     const val UDP_PORT = 18766
     const val SOURCE = "dot"
     const val CLIENT_NAME = "Jarvis Mobile DOT"
-    // Pareamento por dispositivo: Remote ja pareado neste celular
-    // autoriza a funcao DOT com um toque, sem codigo de 6 digitos.
-    const val AUTHORIZE_ACTION =
-        "com.thedrackjesus.jarvisremotehid.AUTHORIZE_DEVICE_FUNCTION"
-    const val REMOTE_PACKAGE = "com.thedrackjesus.jarvisremotehid"
 
     data class Candidate(
         val ip: String,
@@ -144,6 +139,37 @@ object DotProjectorContract {
             .put("function", function)
             .put("device_name", "Celular")
             .toString()
+
+    /** Pedido de autorizacao de funcao nova no mesmo dispositivo. */
+    fun enrollPayload(function: String, pairedDeviceId: String = ""): String =
+        JSONObject()
+            .put("function", function)
+            .put("device_name", "Celular")
+            .put(
+                "name",
+                if (function == "remote") "Jarvis mobile remote"
+                else "Jarvis $function"
+            )
+            .apply {
+                if (pairedDeviceId.isNotBlank()) {
+                    put("paired_device_id", pairedDeviceId.trim())
+                }
+            }
+            .toString()
+
+    /**
+     * Motivo falavel do teste de canal quando o projetor nao
+     * aceitou a credencial; null quando respondeu 2xx.
+     */
+    fun channelFailureReason(httpCode: Int, who: String): String? {
+        if (httpCode in 200..299) return null
+        if (httpCode == 401 || httpCode == 403) {
+            return "O projetor recusou a credencial de $who (código " +
+                "$httpCode). Ela pode ter sido revogada: reautorize no " +
+                "painel Projetor."
+        }
+        return "O projetor respondeu com erro $httpCode ao teste de canal."
+    }
 
     const val REMOTE_NOT_PAIRED_REASON =
         "Power/Sleep ainda não autorizados neste celular; em " +
@@ -428,7 +454,11 @@ class DotProjectorClient(private val ctx: Context) {
     }
 
     sealed interface PairResult {
-        data class Paired(val deviceId: String) : PairResult
+        data class Paired(
+            val deviceId: String,
+            /** QR tambem autorizou o DOT no mesmo toque. */
+            val dotPaired: Boolean = false
+        ) : PairResult
         data class Failed(val reason: String) : PairResult
     }
 
@@ -515,17 +545,26 @@ class DotProjectorClient(private val ctx: Context) {
                         "identidade dele; não salvei nada. Tenta de novo."
                 )
             }
+            val remoteToken = root.optString("token")
+            val remotePairedDeviceId = root.optString("paired_device_id")
             remoteStore.save(
                 DotProjectorStore.Pairing(
                     ip = target.ip,
                     port = target.port,
                     deviceId = deviceId,
                     clientId = root.optString("client_id"),
-                    token = root.optString("token"),
-                    pairedDeviceId = root.optString("paired_device_id")
+                    token = remoteToken,
+                    pairedDeviceId = remotePairedDeviceId
                 )
             )
-            return PairResult.Paired(deviceId)
+            // QR unificado (02/01/2027): nos dois modos o mesmo toque
+            // autoriza o DOT. Se o projetor recusar, o controle fica
+            // pareado e o painel oferece o botao de autorizar o DOT.
+            val dotPaired = enrollDotWithToken(
+                target.ip, target.port, deviceId, remoteToken,
+                remotePairedDeviceId
+            )
+            return PairResult.Paired(deviceId, dotPaired)
         }
         // Modo dono: valida o token no projetor antes de guardar.
         val status = httpGet(
@@ -560,7 +599,54 @@ class DotProjectorClient(private val ctx: Context) {
                 pairedDeviceId = ""
             )
         )
-        return PairResult.Paired(deviceId)
+        // Modo dono: reutiliza o dispositivo do DOT que ja existir
+        // neste celular para o mesmo projetor. Sem isso, o envio
+        // com paired_device_id vazio podia criar outro dispositivo
+        // e deixar tokens antigos vivos. Sem DOT anterior, o
+        // projetor usa o dispositivo de dono (idempotente).
+        val reuseDeviceId = store.pairing()
+            ?.takeIf { it.deviceId == deviceId }
+            ?.pairedDeviceId.orEmpty()
+        val dotPaired = enrollDotWithToken(
+            target.ip, target.port, deviceId, target.token, reuseDeviceId
+        )
+        return PairResult.Paired(deviceId, dotPaired)
+    }
+
+    /**
+     * Autoriza a funcao DOT pela credencial de controle ja pareada
+     * neste celular. Salva o token novo do DOT cifrado; falha nao
+     * derruba o pareamento do controle.
+     */
+    private fun enrollDotWithToken(
+        ip: String, port: Int, projectorDeviceId: String,
+        controllerToken: String, pairedDeviceId: String
+    ): Boolean {
+        if (controllerToken.isBlank()) return false
+        val reply = httpPost(
+            ip, port, "/pair/device/enroll", controllerToken,
+            DotProjectorContract.enrollPayload("dot", pairedDeviceId),
+            readTimeoutMs = 8_000
+        ) ?: return false
+        val root = runCatching { JSONObject(reply.second) }.getOrNull()
+            ?: return false
+        if (reply.first !in 200..299 || !root.optBoolean("ok", false)) {
+            return false
+        }
+        val token = root.optString("token")
+        if (token.isBlank()) return false
+        store.save(
+            DotProjectorStore.Pairing(
+                ip = ip,
+                port = port,
+                deviceId = root.optString("device_id")
+                    .ifBlank { projectorDeviceId },
+                clientId = root.optString("client_id"),
+                token = token,
+                pairedDeviceId = root.optString("paired_device_id")
+            )
+        )
+        return true
     }
 
     /**
@@ -1066,25 +1152,36 @@ class DotProjectorClient(private val ctx: Context) {
     }
 
     fun testChannel(): String {
-        val dotPairing = store.pairing()
-        val owner = if (dotPairing != null) store else remoteStore
-        val pairing = dotPairing ?: remoteStore.pairing()
+        // Controle primeiro (02/01/2027): e a credencial que o D-pad
+        // e o Power/Sleep usam; DOT fica como segunda prova.
+        val remotePairing = remoteStore.pairing()
+        val owner = if (remotePairing != null) remoteStore else store
+        val pairing = remotePairing ?: store.pairing()
             ?: return "Nenhum pareamento neste celular ainda: pareia " +
                 "pelo celular (sem código) ou com o código da tela."
-        val who = if (dotPairing != null) "ao DOT" else "ao controle"
+        val who = if (remotePairing != null) "controle" else "DOT"
         val reply = httpGet(pairing.ip, pairing.port, "/status?lite=1", pairing.token)
-        if (reply != null && reply.first in 200..299) {
-            return "Canal com o projetor provado: ele respondeu $who."
+        if (reply != null) {
+            DotProjectorContract.channelFailureReason(reply.first, who)?.let {
+                return it
+            }
+            return "Canal com o projetor provado: ele respondeu à " +
+                "credencial de $who."
         }
         val found = DotProjectorContract.choose(discover(), pairing.deviceId)
-            ?: return "Projetor não encontrado nesta rede."
+            ?: return "Projetor não encontrado nesta rede. Confira se ele " +
+                "está ligado e no mesmo Wi-Fi do celular."
         owner.updateAddress(found.ip, found.port)
         val retry = httpGet(found.ip, found.port, "/status?lite=1", pairing.token)
-        return if (retry != null && retry.first in 200..299) {
-            "Canal com o projetor provado no endereço novo dele."
-        } else {
-            "Projetor encontrado, mas recusou o pareamento; pareie de novo."
+        if (retry != null) {
+            DotProjectorContract.channelFailureReason(retry.first, who)?.let {
+                return "Achei o projetor em ${found.ip}, mas $it"
+            }
+            return "Canal com o projetor provado no endereço novo dele " +
+                "(${found.ip})."
         }
+        return "Achei o projetor em ${found.ip}, mas ele não respondeu ao " +
+            "teste de canal."
     }
 
     /**
