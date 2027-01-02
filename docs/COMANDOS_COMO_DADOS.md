@@ -64,7 +64,9 @@ opcional, mas nenhum cliente depende dele.
   texto cru ao projetor.
 - Precedência: macro local do usuário vence pack e embutido; pack
   vence o embutido. Pack não traz power/shell/URL; `automation`
-  aninhada é recusada.
+  aninhada é recusada. Cada passo de `automation` passa pela mesma
+  validação de campos da ação: tecla na allowlist, percent 0..100 e
+  texto 1..200, nos três validadores (Python, projetor e Mobile).
 - Estado atual do Supabase (02/01/2027): `default` v1 só tem
   `pause`/`play` em `remote_key`. Para usar macros por dados, basta
   publicar uma versão nova com comandos `automation`.

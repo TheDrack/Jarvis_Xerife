@@ -51,34 +51,64 @@ object CommandPack {
                     val f = frases.optString(it); f.isEmpty() || f.length > 80
                 }
             ) errors += "$id: frases inválidas"
-            val acao = c.optString("acao")
-            if (acao !in ALLOWED_ACTIONS) {
-                errors += "$id: ação fora do enum: $acao"; continue
-            }
-            when (acao) {
-                "remote_key" ->
-                    if (c.optString("tecla") !in ALLOWED_KEYS)
-                        errors += "$id: tecla fora da allowlist"
-                "volume_set" ->
-                    if (!c.has("percent") || c.optInt("percent", -1) !in 0..100)
-                        errors += "$id: percent inválido"
-                "speak" ->
-                    if (c.optString("texto").length !in 1..200)
-                        errors += "$id: texto inválido"
-                "automation" -> {
-                    val passos = c.optJSONArray("passos")
-                    if (passos == null || passos.length() !in 1..8) {
-                        errors += "$id: passos 1..8"
-                    } else for (j in 0 until passos.length()) {
-                        val p = passos.optJSONObject(j)
-                        if (p == null || p.optString("acao") !in
-                            (ALLOWED_ACTIONS - "automation")
-                        ) errors += "$id: passo fora do enum"
-                    }
-                }
-            }
+            errors += actionErrors(id, c, allowAutomation = true)
         }
         return errors
+    }
+
+    /** Campos de cada ação, no comando e em cada passo de automação. */
+    private fun actionErrors(
+        label: String,
+        c: JSONObject?,
+        allowAutomation: Boolean
+    ): List<String> {
+        if (c == null) return listOf("$label: passo fora do enum")
+        val acao = c.opt("acao")
+        if (acao !is String || acao !in ALLOWED_ACTIONS ||
+            (!allowAutomation && acao == "automation")
+        ) {
+            return listOf(
+                if (allowAutomation) "$label: ação fora do enum: $acao"
+                else "$label: passo fora do enum"
+            )
+        }
+        return when (acao) {
+            "remote_key" -> {
+                val tecla = c.opt("tecla")
+                if (tecla !is String || tecla !in ALLOWED_KEYS)
+                    listOf("$label: tecla fora da allowlist")
+                else emptyList()
+            }
+            "volume_set" -> {
+                val pct = c.opt("percent")
+                if (pct !is Int || pct !in 0..100)
+                    listOf("$label: percent inválido")
+                else emptyList()
+            }
+            "speak" -> {
+                val texto = c.opt("texto")
+                if (texto !is String || texto.length !in 1..200)
+                    listOf("$label: texto inválido")
+                else emptyList()
+            }
+            "automation" -> {
+                val passos = c.optJSONArray("passos")
+                if (passos == null || passos.length() !in 1..8) {
+                    listOf("$label: passos 1..8")
+                } else {
+                    val out = mutableListOf<String>()
+                    for (j in 0 until passos.length()) {
+                        out += actionErrors(
+                            "$label: passo ${j + 1}",
+                            passos.optJSONObject(j),
+                            allowAutomation = false
+                        )
+                    }
+                    out
+                }
+            }
+            else -> emptyList()
+        }
     }
 
     /** JSON canônico (chaves ordenadas) — mesmo hash do servidor. */
@@ -125,14 +155,9 @@ object CommandPack {
     fun active(ctx: Context): Pack = cached(ctx) ?: embedded()
 
     /**
-     * Busca pack novo; aceita só versão maior que a cacheada
-     * (anti-rollback silencioso) com hash/esquema válidos.
-     * Falha de rede/servidor mantém cache/embutido e declara.
-     */
-    /**
      * [fetch] busca o corpo do pack no projetor pela LAN pareada
-     * (DotProjectorClient.fetchCommandPackBody); null = fora da
-     * rede/sem pareamento, mantém cache/embutido e declara.
+     * (DotProjectorClient.fetchCommandPackBody). Aceita só versão
+     * maior com hash/esquema válidos; falha mantém cache/embutido.
      */
     fun refresh(ctx: Context, fetch: () -> String?): String {
         val current = active(ctx)

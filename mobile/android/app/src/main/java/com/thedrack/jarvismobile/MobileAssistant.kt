@@ -67,7 +67,11 @@ object VoiceMacros {
         saved: Map<String, List<String>>,
         pack: List<VoiceMacro> = emptyList()
     ): List<VoiceMacro> {
-        val out = (builtins + pack).toMutableList()
+        // Pack vence o embutido; macro local do usuário vence os dois.
+        val out = builtins
+            .filter { b -> pack.none { it.name == b.name } }
+            .toMutableList()
+        out.addAll(pack)
         for ((name, steps) in saved) {
             val normalized = normalizeName(name)
             out.removeAll { it.name == normalized }
