@@ -300,8 +300,7 @@ enum class JarvisToolState(val label: String) {
  * da plataforma — desktop, projetor, celular, tablet — o Jarvis
  * abre numa tela inicial tipo launcher com um botão para cada
  * ferramenta; o design se adapta ao tamanho da tela, o padrão é o
- * mesmo. [targetPage] é a página interna que o botão abre; null
- * só para o Remote separado (app reserva, fora do Mobile).
+ * mesmo. [targetPage] é a página interna que o botão abre.
  */
 data class JarvisTool(
     val id: String,
@@ -332,8 +331,7 @@ object JarvisToolGrid {
         JarvisTool(
             id = "controle-remoto",
             title = "Controle remoto",
-            subtitle = "Página específica com o design do Remote: " +
-                "D-pad, volume, Home/Laser/Voltar, touchpad e cliques",
+            subtitle = "D-pad, volume, Home/Laser/Voltar, touchpad e cliques",
             glyph = "▣",
             state = JarvisToolState.PRONTA,
             targetPage = JarvisPages.CONTROLE,
@@ -370,24 +368,6 @@ object JarvisToolGrid {
             glyph = "◉",
             state = JarvisToolState.PRONTA,
             targetPage = JarvisPages.MUNDO
-        ),
-        JarvisTool(
-            id = "touchpad-laser",
-            title = "Touchpad e Laser",
-            subtitle = "Na página do controle, na posição do Remote: " +
-                "arrastar move, clique na posição exibida, laser escrito",
-            glyph = "✥",
-            state = JarvisToolState.PRONTA,
-            targetPage = JarvisPages.CONTROLE
-        ),
-        JarvisTool(
-            id = "remote-separado",
-            title = "Remote separado",
-            subtitle = "App atual segue como reserva até o módulo " +
-                "interno estar 100% funcional e provado",
-            glyph = "▤",
-            state = JarvisToolState.RESERVA,
-            targetPage = null
         )
     )
 

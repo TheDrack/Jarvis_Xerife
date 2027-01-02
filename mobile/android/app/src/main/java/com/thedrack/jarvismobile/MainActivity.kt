@@ -34,7 +34,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.background
-import androidx.compose.material3.Button
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -1235,51 +1234,51 @@ private fun JarvisMobileScreen(
                             projectorUpdateStatus,
                             style = MaterialTheme.typography.bodySmall
                         )
-                        Button(
+                        HudButton(
+                            label = ProjectorUpdateLogic.buttonLabel(
+                                false, null
+                            ),
                             onClick = {
                                 projectorUpdate(
                                     ProjectorUpdateLogic.ACTION_INSTALL
                                 )
                             },
                             enabled = !projectorUpdateBusy,
+                            primary = true,
                             modifier = Modifier.fillMaxWidth()
-                                .padding(top = 8.dp)
+                                .padding(top = 10.dp)
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(top = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                ProjectorUpdateLogic.buttonLabel(
-                                    false, null
-                                )
+                            HudButton(
+                                label = "Verificar",
+                                onClick = {
+                                    projectorUpdate(
+                                        ProjectorUpdateLogic.ACTION_CHECK
+                                    )
+                                },
+                                enabled = !projectorUpdateBusy,
+                                modifier = Modifier.weight(1f)
+                            )
+                            HudButton(
+                                label = "Launcher anterior",
+                                onClick = {
+                                    projectorUpdate(
+                                        ProjectorUpdateLogic.ACTION_ROLLBACK
+                                    )
+                                },
+                                enabled = !projectorUpdateBusy,
+                                tone = JarvisColors.Amber,
+                                modifier = Modifier.weight(1f)
                             )
                         }
-                        Button(
-                            onClick = {
-                                projectorUpdate(
-                                    ProjectorUpdateLogic.ACTION_CHECK
-                                )
-                            },
-                            enabled = !projectorUpdateBusy,
-                            modifier = Modifier.fillMaxWidth()
-                                .padding(top = 8.dp)
-                        ) { Text("Verificar atualização do projetor") }
-                        Button(
-                            onClick = {
-                                projectorUpdate(
-                                    ProjectorUpdateLogic.ACTION_ROLLBACK
-                                )
-                            },
-                            enabled = !projectorUpdateBusy,
-                            modifier = Modifier.fillMaxWidth()
-                                .padding(top = 8.dp)
-                        ) { Text("Voltar projetor ao Launcher anterior") }
                     }
                 }
                 HomeLauncherGrid(
-                    onOpenPage = { page = it },
-                    onOpenSeparateRemote = {
-                        if (!openSeparateRemote(context)) {
-                            message = "Jarvis Remote não encontrado neste aparelho."
-                        }
-                    }
+                    onOpenPage = { page = it }
                 )
                 HudPanel(
                     "Atualização do Mobile",
@@ -1301,11 +1300,13 @@ private fun JarvisMobileScreen(
                         modifier = Modifier.padding(top = 4.dp),
                         style = MaterialTheme.typography.bodySmall
                     )
-                    Button(
+                    HudButton(
+                        label = mobileUpdateButton,
                         onClick = onMobileUpdate,
                         enabled = !mobileUpdateBusy,
+                        primary = true,
                         modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
-                    ) { Text(mobileUpdateButton) }
+                    )
                 }
                 Spacer(modifier = Modifier.padding(bottom = 16.dp))
             }
@@ -1383,9 +1384,11 @@ private fun JarvisMobileScreen(
                             }
                         )
                     }
-                    Button(onClick = { page = JarvisPages.CONVERSA }, modifier = Modifier.padding(top = 8.dp)) {
-                        Text("Falar agora na Conversa")
-                    }
+                    HudButton(
+                        label = "Falar agora na Conversa",
+                        onClick = { page = JarvisPages.CONVERSA },
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
                     // Details do DOT: registro tres lados visivel no
                     // aparelho (antes so a contagem aparecia).
                     val dotEntries = remember(dotConsent) {

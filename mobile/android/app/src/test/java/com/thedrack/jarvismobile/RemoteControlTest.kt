@@ -166,22 +166,12 @@ class RemoteControlTest {
             JarvisPages.MUNDO,
             tools.first { it.id == "mundo" }.targetPage
         )
-        assertNull(tools.first { it.id == "remote-separado" }.targetPage)
-        // Launcher: toda ferramenta pronta abre página interna;
-        // conversa é ferramenta exclusiva do assistente.
-        assertTrue(
-            tools.filter { it.state == JarvisToolState.PRONTA }
-                .all { it.targetPage != null }
-        )
-        // Touchpad/laser implementados na atualização completa.
-        assertEquals(
-            JarvisToolState.PRONTA,
-            tools.first { it.id == "touchpad-laser" }.state
-        )
-        assertEquals(
-            JarvisToolState.RESERVA,
-            tools.first { it.id == "remote-separado" }.state
-        )
+        // Home sem botão duplicado: touchpad/laser ficam na página do
+        // controle e o Remote separado é reserva fora da grade.
+        assertNull(tools.firstOrNull { it.id == "touchpad-laser" })
+        assertNull(tools.firstOrNull { it.id == "remote-separado" })
+        // Launcher: toda ferramenta abre página interna.
+        assertTrue(tools.all { it.targetPage != null })
     }
 
     @Test

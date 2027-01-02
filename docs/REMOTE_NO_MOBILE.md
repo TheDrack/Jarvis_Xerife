@@ -118,9 +118,10 @@ regra invertida para botão discreto:
 
 A Home mostra as ferramentas do Jarvis em grade, como o Launcher do
 projetor mostra apps: controle remoto, conversa exclusiva, DOT/voz,
-modo gamer, mundo, touchpad e laser (declarado "em fatia") e o Remote
-separado (declarado "reserva"), com atualização visível no topo.
-Ferramenta que ainda não está no Mobile declara o estado; nada finge pronto.
+modo gamer e mundo, com atualização visível no topo. Touchpad e laser
+ficam dentro da página do controle (sem botão duplicado na Home) e o
+Remote separado segue como reserva fora da grade. Ferramenta que ainda
+não está no Mobile declara o estado; nada finge pronto.
 Modelo puro em `JarvisToolGrid`/`JarvisSettingsBar`, UI em
 `ControlScreen.kt` (`HomeLauncherGrid` + `RemotePage`).
 
