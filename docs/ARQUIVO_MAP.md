@@ -351,6 +351,9 @@ graph LR
     mobile_projector_tools["<b>tools</b><br/><hr/>📄 owner_connect.py: call, local_ip, discover_udp<br/>📄 projector_agent.py: Agent<br/>📄 projector_fast.py: AdbShell, run<br/>📄 push_command_pack.py: canonical, call, main"]
     class mobile_projector_tools support
     mobile_projector --> mobile_projector_tools
+    mobile_projector_tools_packs["<b>packs</b>"]
+    class mobile_projector_tools_packs support
+    mobile_projector_tools --> mobile_projector_tools_packs
     requirements["<b>requirements</b>"]
     class requirements support
     skills["<b>skills</b>"]
