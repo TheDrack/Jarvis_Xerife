@@ -161,8 +161,9 @@ como provado; o contador vive em `RemoteRetirement` e aparece na UI
    *(implementado 30/12/2026 com autorização dele "Autorizo
    Power/Sleep no Mobile com um toque": função `remote` sob o mesmo
    dispositivo ganha o escopo `power` no teto, DOT continua sem
-   power/capture, autorização com um toque no Remote ou código da
-   tela Conectar celular, revogação única por dispositivo, Power
+   power/capture, autorização com um toque dentro do próprio Jarvis
+   Mobile (02/01/2027, o Remote separado foi descontinuado) ou código
+   da tela Conectar celular, revogação única por dispositivo, Power
    com confirmação explícita e aviso de botão físico, Sleep em
    blank reversível nunca `lockNow`, voz "desliga no Power" com
    frase distinta e aviso falado, "desliga" simples = blank,

@@ -1,14 +1,13 @@
 package com.thedrack.jarvismobile.remote;
 /**
- * Pareamento por dispositivo (29/12/2026): o Remote ja pareado
- * neste celular autoriza funcao nova (DOT) com um toque, sem
- * codigo de 6 digitos. Logica pura do pedido/resposta; a
- * credencial do Remote nunca sai daqui, so o token novo da
- * funcao volta para o app que pediu, via resultado da activity.
+ * Pareamento por dispositivo (29/12/2026): o controle do proprio
+ * Jarvis Mobile ja pareado neste celular autoriza funcao nova
+ * (DOT, Power/Sleep) com um toque, sem codigo de 6 digitos. O
+ * Remote separado foi descontinuado (02/01/2027). Logica pura do
+ * pedido/resposta; a credencial existente nunca sai daqui, so o
+ * token novo da funcao volta no resultado da activity.
  */
 final class RemoteDevicePairing{
- static final String ACTION_AUTHORIZE=
-  "com.thedrackjesus.jarvisremotehid.AUTHORIZE_DEVICE_FUNCTION";
  private RemoteDevicePairing(){}
  static String sanitizeFunction(String in){
   if(in==null)return null;

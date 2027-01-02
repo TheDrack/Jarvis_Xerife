@@ -177,16 +177,14 @@
             android:screenOrientation="portrait"
             android:theme="@android:style/Theme.Material.NoActionBar"
             android:configChanges="orientation|screenSize|keyboardHidden" />
+        <!-- Autorizacao no proprio Jarvis Mobile (02/01/2027): o
+             Remote separado foi descontinuado; a activity e interna
+             e so o proprio app chega aqui. -->
         <activity
             android:name=".remote.DeviceAuthorizeActivity"
-            android:exported="true"
+            android:exported="false"
             android:label="Autorizar neste celular"
-            android:theme="@android:style/Theme.Material.Dialog.NoActionBar">
-            <intent-filter>
-                <action android:name="com.thedrackjesus.jarvisremotehid.AUTHORIZE_DEVICE_FUNCTION" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
+            android:theme="@android:style/Theme.Material.Dialog.NoActionBar" />
         <service
             android:name=".remote.HidService"
             android:exported="false"

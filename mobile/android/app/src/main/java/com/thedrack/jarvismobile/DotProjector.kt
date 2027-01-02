@@ -44,11 +44,6 @@ object DotProjectorContract {
     const val UDP_PORT = 18766
     const val SOURCE = "dot"
     const val CLIENT_NAME = "Jarvis Mobile DOT"
-    // Pareamento por dispositivo: Remote ja pareado neste celular
-    // autoriza a funcao DOT com um toque, sem codigo de 6 digitos.
-    const val AUTHORIZE_ACTION =
-        "com.thedrackjesus.jarvisremotehid.AUTHORIZE_DEVICE_FUNCTION"
-    const val REMOTE_PACKAGE = "com.thedrackjesus.jarvisremotehid"
 
     data class Candidate(
         val ip: String,
