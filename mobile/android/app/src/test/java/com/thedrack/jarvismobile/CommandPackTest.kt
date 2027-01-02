@@ -35,4 +35,34 @@ class CommandPackTest {
         val payload = JSONObject(CommandPack.EMBEDDED_PAYLOAD)
         assertNull(CommandPack.parse(2, payload, "0".repeat(64)))
     }
+
+    @Test
+    fun packCommandsAndAutomationFeedMacros() {
+        val payload = JSONObject(
+            """{"commands":[
+              {"id":"pause","frases":["pausa"],"acao":"remote_key","tecla":"play_pause"},
+              {"id":"silencia","frases":["silencia"],"acao":"volume_set","percent":20},
+              {"id":"cinema","frases":["cinema","modo cinema"],"acao":"automation",
+               "passos":[{"acao":"remote_key","tecla":"home"},
+                          {"acao":"volume_set","percent":40},
+                          {"acao":"speak","texto":"Pronto"}]}
+            ]}"""
+        )
+        val pack = CommandPack.parse(2, payload, CommandPack.sha256(payload))
+        assertTrue(pack != null)
+        assertEquals("play_pause", CommandPack.keyForPhrase(pack!!, "pausa"))
+        assertEquals("volume_set", CommandPack.commandForPhrase(pack, "silencia")?.optString("acao"))
+        assertNull(CommandPack.keyForPhrase(pack, "silencia"))
+
+        val macros = CommandPack.macros(pack)
+        assertEquals(1, macros.size)
+        val cinema = VoiceMacros.match("cinema", emptyMap(), macros)
+        assertEquals("modo cinema", cinema?.name)
+        assertEquals(3, cinema?.packSteps?.length())
+        assertEquals(
+            listOf("tecla home", "volume 40 por cento", "falar Pronto"),
+            cinema?.steps
+        )
+        assertTrue(VoiceMacros.match("modo cinema", emptyMap(), macros) != null)
+    }
 }

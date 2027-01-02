@@ -50,3 +50,23 @@ meio, sem chave no app, funciona com Render fora do ar.
 
 O endpoint do Render pode continuar existindo como leitura
 opcional, mas nenhum cliente depende dele.
+
+## Integração com macros do DOT (02/01/2027)
+
+- O Mobile lê o pack ativo (`GET /command-pack`) e usa os comandos
+  declarados antes do parser fixo, nas quatro ações do enum:
+  `remote_key`, `volume_set`, `speak` e `automation`.
+- Comandos `automation` do pack viram macros: as frases são os
+  gatilhos falados (com ou sem prefixo "modo") e `passos` é o
+  roteiro executado em ordem, parando no primeiro erro.
+- Macros locais (gravadas por voz ou pela tela DOT) expandem
+  apelidos e também usam o pack em cada passo antes de mandar o
+  texto cru ao projetor.
+- Precedência: macro local do usuário vence pack e embutido; pack
+  vence o embutido. Pack não traz power/shell/URL; `automation`
+  aninhada é recusada.
+- Estado atual do Supabase (02/01/2027): `default` v1 só tem
+  `pause`/`play` em `remote_key`. Para usar macros por dados, basta
+  publicar uma versão nova com comandos `automation`.
+- A tela DOT mostra as macros do pack sem botão de remover; só as
+  locais podem ser removidas.

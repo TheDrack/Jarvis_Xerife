@@ -35,8 +35,18 @@ object VoiceFollowUp {
         (1_500L + spokenAnswer.length * 45L).coerceIn(1_500L, 6_000L)
 }
 
-/** Macro de voz: nome normalizado ("modo x") e passos falados. */
-data class VoiceMacro(val name: String, val steps: List<String>)
+/**
+ * Macro de voz: nome normalizado ("modo x") e passos falados.
+ * [packSteps] existe quando a macro vem do pack de comandos
+ * (Supabase -> projetor -> celular); [phrases] são os gatilhos
+ * falados do pack, sem o prefixo "modo".
+ */
+data class VoiceMacro(
+    val name: String,
+    val steps: List<String>,
+    val phrases: List<String> = emptyList(),
+    val packSteps: JSONArray? = null
+)
 
 object VoiceMacros {
     const val MAX_STEPS = 8
@@ -53,8 +63,11 @@ object VoiceMacros {
         return if (folded.startsWith("modo ")) folded else "modo $folded"
     }
 
-    fun all(saved: Map<String, List<String>>): List<VoiceMacro> {
-        val out = builtins.toMutableList()
+    fun all(
+        saved: Map<String, List<String>>,
+        pack: List<VoiceMacro> = emptyList()
+    ): List<VoiceMacro> {
+        val out = (builtins + pack).toMutableList()
         for ((name, steps) in saved) {
             val normalized = normalizeName(name)
             out.removeAll { it.name == normalized }
@@ -82,13 +95,21 @@ object VoiceMacros {
     }
 
     /** "modo filme", "executa modo filme", "roda modo filme". */
-    fun match(raw: String, saved: Map<String, List<String>>): VoiceMacro? {
+    fun match(
+        raw: String,
+        saved: Map<String, List<String>>,
+        pack: List<VoiceMacro> = emptyList()
+    ): VoiceMacro? {
         val folded = DotParser.fold(raw).trim().trim(',', '.', '!', '?')
         val cleaned = folded
             .removePrefix("executa ").removePrefix("executar ")
             .removePrefix("roda ").removePrefix("rodar ")
             .trim()
-        return all(saved).firstOrNull { it.name == cleaned }
+        return all(saved, pack).firstOrNull { macro ->
+            macro.name == cleaned || macro.phrases.any {
+                DotParser.fold(it).trim() == cleaned
+            }
+        }
     }
 
     /** "espera 2 segundos" / "pausa 2" -> milissegundos; null se não é pausa. */
