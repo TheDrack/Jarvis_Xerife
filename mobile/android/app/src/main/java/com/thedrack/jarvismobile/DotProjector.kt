@@ -557,11 +557,9 @@ class DotProjectorClient(private val ctx: Context) {
                     pairedDeviceId = remotePairedDeviceId
                 )
             )
-            // QR unificado (02/01/2027): so no modo cliente o mesmo
-            // toque autoriza o DOT, porque a credencial recem-criada ja
-            // tem o dispositivo (paired_device_id). Se o projetor
-            // recusar, o controle fica pareado e o painel oferece o
-            // botao de autorizar o DOT.
+            // QR unificado (02/01/2027): nos dois modos o mesmo toque
+            // autoriza o DOT. Se o projetor recusar, o controle fica
+            // pareado e o painel oferece o botao de autorizar o DOT.
             val dotPaired = enrollDotWithToken(
                 target.ip, target.port, deviceId, remoteToken,
                 remotePairedDeviceId
@@ -601,12 +599,18 @@ class DotProjectorClient(private val ctx: Context) {
                 pairedDeviceId = ""
             )
         )
-        // Modo dono (correcao 02/01/2027): so conecta o controle.
-        // O token de dono enviava paired_device_id vazio e cada
-        // leitura podia criar outro dispositivo, deixando tokens
-        // antigos vivos. O DOT entra depois pelo botao "Parear DOT
-        // pelo celular", que reutiliza o dispositivo do controle.
-        return PairResult.Paired(deviceId)
+        // Modo dono: reutiliza o dispositivo do DOT que ja existir
+        // neste celular para o mesmo projetor. Sem isso, o envio
+        // com paired_device_id vazio podia criar outro dispositivo
+        // e deixar tokens antigos vivos. Sem DOT anterior, o
+        // projetor usa o dispositivo de dono (idempotente).
+        val reuseDeviceId = store.pairing()
+            ?.takeIf { it.deviceId == deviceId }
+            ?.pairedDeviceId.orEmpty()
+        val dotPaired = enrollDotWithToken(
+            target.ip, target.port, deviceId, target.token, reuseDeviceId
+        )
+        return PairResult.Paired(deviceId, dotPaired)
     }
 
     /**
