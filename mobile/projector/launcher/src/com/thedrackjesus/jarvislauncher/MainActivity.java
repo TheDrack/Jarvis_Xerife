@@ -10,8 +10,13 @@ import android.content.IntentFilter;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
@@ -937,46 +942,69 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(Color.rgb(7, 13, 26));
         root.setPadding(pad, dp(14), pad, dp(12));
 
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
+        // Linha 1: marca + relógio. Linha 2: ações com o mesmo
+        // tamanho, alvo fácil para o D-pad. Antes os dois brigavam
+        // pelo mesmo espaço em 1024x600.
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
 
+        LinearLayout brand = new LinearLayout(this);
+        brand.setOrientation(LinearLayout.VERTICAL);
         TextView title = new TextView(this);
         title.setText("JARVIS");
-        title.setTextSize(34);
+        title.setTextSize(32);
         title.setTextColor(Color.rgb(0, 200, 255));
-        title.setTypeface(title.getTypeface(), android.graphics.Typeface.BOLD);
-        header.addView(title, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        title.setTypeface(title.getTypeface(), Typeface.BOLD);
+        brand.addView(title);
+        TextView subtitle = new TextView(this);
+        subtitle.setText("HOME DO PROJETOR  ·  HUD");
+        subtitle.setTextSize(11);
+        subtitle.setLetterSpacing(0.08f);
+        subtitle.setTextColor(Color.rgb(120, 165, 205));
+        brand.addView(subtitle);
+        topRow.addView(brand, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        Button filesShortcut = footerButton("\u2261 Atalhos", new View.OnClickListener() {
+        LinearLayout clockBox = new LinearLayout(this);
+        clockBox.setOrientation(LinearLayout.VERTICAL);
+        clockBox.setGravity(Gravity.END);
+        clockView = new TextView(this);
+        clockView.setTextSize(32);
+        clockView.setTextColor(Color.WHITE);
+        clockView.setGravity(Gravity.END);
+        dateView = new TextView(this);
+        dateView.setTextSize(13);
+        dateView.setTextColor(Color.rgb(160, 185, 215));
+        dateView.setGravity(Gravity.END);
+        clockBox.addView(clockView);
+        clockBox.addView(dateView);
+        topRow.addView(clockBox, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(topRow);
+
+        LinearLayout actionBar = new LinearLayout(this);
+        actionBar.setOrientation(LinearLayout.HORIZONTAL);
+        actionBar.setGravity(Gravity.CENTER_VERTICAL);
+        Button filesShortcut = actionButton("\u2261 Atalhos", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 OverlayHud.toggle(MainActivity.this);
             }
-        });
-        filesShortcut.setTextSize(18);
-        LinearLayout.LayoutParams filesLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        filesLp.leftMargin = dp(18);
-        header.addView(filesShortcut, filesLp);
+        }, false);
+        actionBar.addView(filesShortcut);
 
-        transmitButton = footerButton(transmitLabel(),
+        transmitButton = actionButton(transmitLabel(),
                 new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 toggleTransmit(false); // footerButton already debounces
             }
-        });
-        transmitButton.setTextSize(18);
-        LinearLayout.LayoutParams transmitLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        transmitLp.leftMargin = dp(10);
-        header.addView(transmitButton, transmitLp);
+        }, false);
+        actionBar.addView(transmitButton);
 
-        Button qrButton = footerButton("\uD83D\uDCF7 Conectar celular",
+        Button qrButton = actionButton("\uD83D\uDCF7 Conectar celular",
                 new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -984,20 +1012,15 @@ public class MainActivity extends Activity {
                 connectQrScopedOnly = false;
                 showScreen("connect_phone");
             }
-        });
-        qrButton.setTextSize(18);
-        LinearLayout.LayoutParams qrLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        qrLp.leftMargin = dp(10);
-        header.addView(qrButton, qrLp);
+        }, false);
+        actionBar.addView(qrButton);
 
         // Atualização automática (31/12/2026): botão visível na
         // Home, alcançável com o controle físico (D-pad + OK).
         // Um OK verifica; havendo versão nova, baixa, confere
         // assinatura/SHA-256 e instala. Sem digitar URL, sem
         // baixar APK na mão.
-        updateButton = footerButton(
+        updateButton = actionButton(
                 LauncherUpdate.buttonLabel(LauncherUpdater.offer(this),
                         LauncherUpdater.currentVersionCode(this),
                         LauncherUpdater.isBusy()),
@@ -1006,37 +1029,25 @@ public class MainActivity extends Activity {
             public void onClick(View v) {
                 onUpdateButtonClicked();
             }
-        });
-        updateButton.setTextSize(18);
-        LinearLayout.LayoutParams updateLp =
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT);
-        updateLp.leftMargin = dp(10);
-        header.addView(updateButton, updateLp);
-
-        LinearLayout clockBox = new LinearLayout(this);
-        clockBox.setOrientation(LinearLayout.VERTICAL);
-        clockBox.setGravity(Gravity.END);
-        clockView = new TextView(this);
-        clockView.setTextSize(34);
-        clockView.setTextColor(Color.WHITE);
-        clockView.setGravity(Gravity.END);
-        dateView = new TextView(this);
-        dateView.setTextSize(14);
-        dateView.setTextColor(Color.rgb(160, 185, 215));
-        dateView.setGravity(Gravity.END);
-        clockBox.addView(clockView);
-        clockBox.addView(dateView);
-        header.addView(clockBox, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        root.addView(header);
+        }, true);
+        actionBar.addView(updateButton);
+        LinearLayout.LayoutParams actionLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        actionLp.topMargin = dp(8);
+        root.addView(actionBar, actionLp);
 
         statusView = new TextView(this);
-        statusView.setTextSize(14);
+        statusView.setTextSize(13);
         statusView.setTextColor(Color.rgb(140, 220, 180));
-        statusView.setPadding(0, dp(4), 0, dp(2));
-        root.addView(statusView);
+        statusView.setBackground(rounded(Color.rgb(13, 24, 44),
+                Color.rgb(30, 55, 90), 1));
+        statusView.setPadding(dp(12), dp(6), dp(12), dp(6));
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        statusLp.topMargin = dp(8);
+        root.addView(statusView, statusLp);
 
         messageView = banner(Color.rgb(46, 36, 4), Color.rgb(255, 214, 90));
         root.addView(messageView);
@@ -1054,9 +1065,9 @@ public class MainActivity extends Activity {
 
         grid = new GridView(this);
         grid.setNumColumns(6);
-        grid.setHorizontalSpacing(dp(10));
-        grid.setVerticalSpacing(dp(10));
-        grid.setPadding(0, dp(8), 0, dp(8));
+        grid.setHorizontalSpacing(dp(8));
+        grid.setVerticalSpacing(dp(8));
+        grid.setPadding(0, dp(8), 0, dp(6));
         grid.setSelector(cellSelector());
         grid.setDrawSelectorOnTop(true);
         grid.setFocusable(true);
@@ -1115,8 +1126,10 @@ public class MainActivity extends Activity {
                     showScreen(section[1]);
                 }
             });
-            b.setLayoutParams(new LinearLayout.LayoutParams(
-                    0, dp(52), 1f));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, dp(46), 1f);
+            lp.setMargins(dp(4), 0, dp(4), 0);
+            b.setLayoutParams(lp);
             footer.addView(b);
         }
         footerBox.addView(footer);
@@ -1134,16 +1147,28 @@ public class MainActivity extends Activity {
 
     private TextView banner(int bg, int fg) {
         TextView tv = new TextView(this);
-        tv.setTextSize(16);
+        tv.setTextSize(15);
         tv.setTextColor(fg);
-        tv.setBackgroundColor(bg);
-        tv.setPadding(dp(12), dp(8), dp(12), dp(8));
+        tv.setBackground(rounded(bg, fg, 1));
+        tv.setPadding(dp(14), dp(9), dp(14), dp(9));
         tv.setVisibility(View.GONE);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(6);
         tv.setLayoutParams(lp);
         return tv;
+    }
+
+    /** Botão de ação da Home: mesma largura, foco amarelo do HUD. */
+    private Button actionButton(String label, View.OnClickListener listener,
+                                boolean last) {
+        Button b = footerButton(label, listener);
+        b.setTextSize(16);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, dp(46), 1f);
+        if (!last) lp.rightMargin = dp(8);
+        b.setLayoutParams(lp);
+        return b;
     }
 
     private Button footerButton(String label, View.OnClickListener listener) {
@@ -2118,38 +2143,66 @@ public class MainActivity extends Activity {
                 showScreen("home");
             }
         });
-        header.addView(back);
+        back.setTextSize(15);
+        LinearLayout.LayoutParams backLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(44));
+        backLp.rightMargin = dp(14);
+        header.addView(back, backLp);
+        LinearLayout titleBox = new LinearLayout(this);
+        titleBox.setOrientation(LinearLayout.VERTICAL);
         TextView title = new TextView(this);
         title.setText(sectionTitle(screen));
-        title.setTextSize(28);
+        title.setTextSize(26);
         title.setTextColor(Color.rgb(0, 200, 255));
-        title.setTypeface(title.getTypeface(), android.graphics.Typeface.BOLD);
-        header.addView(title);
+        title.setTypeface(title.getTypeface(), Typeface.BOLD);
+        titleBox.addView(title);
+        TextView subtitle = new TextView(this);
+        subtitle.setText(sectionSubtitle(screen));
+        subtitle.setTextSize(13);
+        subtitle.setTextColor(Color.rgb(150, 180, 215));
+        titleBox.addView(subtitle);
+        header.addView(titleBox, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         root.addView(header);
 
         sectionStatusView = new TextView(this);
-        sectionStatusView.setTextSize(14);
+        sectionStatusView.setTextSize(13);
         sectionStatusView.setTextColor(Color.rgb(140, 220, 180));
-        sectionStatusView.setPadding(0, dp(6), 0, dp(4));
+        sectionStatusView.setBackground(rounded(Color.rgb(13, 24, 44),
+                Color.rgb(30, 55, 90), 1));
+        sectionStatusView.setPadding(dp(12), dp(6), dp(12), dp(6));
         sectionStatusView.setText(commonStatus());
-        root.addView(sectionStatusView);
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        statusLp.topMargin = dp(10);
+        root.addView(sectionStatusView, statusLp);
         probePortsAsync();
 
         ScrollView scroll = new ScrollView(this);
+        scroll.setScrollbarFadingEnabled(false);
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(0, dp(6), 0, dp(6));
+        list.setPadding(dp(2), dp(6), dp(2), dp(12));
         fillSection(screen, list);
         scroll.addView(list);
-        root.addView(scroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        scrollLp.topMargin = dp(4);
+        root.addView(scroll, scrollLp);
 
         sectionDetailView = new TextView(this);
-        sectionDetailView.setTextSize(14);
+        sectionDetailView.setTextSize(13);
         sectionDetailView.setTextColor(Color.rgb(255, 214, 90));
-        sectionDetailView.setPadding(dp(4), dp(8), dp(4), 0);
+        sectionDetailView.setBackground(rounded(Color.rgb(18, 34, 60),
+                Color.rgb(50, 85, 125), 1));
+        sectionDetailView.setPadding(dp(12), dp(7), dp(12), dp(7));
         sectionDetailView.setText("OK executa  •  VOLTAR volta  •  MENU abre os atalhos");
-        root.addView(sectionDetailView);
+        LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        detailLp.topMargin = dp(6);
+        root.addView(sectionDetailView, detailLp);
         // Land on the first real item, not on Back: one less press
         // every time a section opens.
         for (int i = 0; i < list.getChildCount(); i++) {
@@ -2186,8 +2239,24 @@ public class MainActivity extends Activity {
     private Button addItem(LinearLayout list, String title, String detail,
                          final ItemAction action) {
         Button b = new Button(this);
-        b.setText(detail == null || detail.isEmpty() ? title : title + "\n" + detail);
-        b.setTextSize(16);
+        String heading = title == null ? "" : title;
+        String body = detail == null ? "" : detail;
+        SpannableStringBuilder text = new SpannableStringBuilder(heading);
+        text.setSpan(new StyleSpan(Typeface.BOLD), 0, heading.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        text.setSpan(new RelativeSizeSpan(1.06f), 0, heading.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (!body.isEmpty()) {
+            text.append("\n");
+            int start = heading.length() + 1;
+            text.append(body);
+            text.setSpan(new RelativeSizeSpan(0.85f), start, text.length(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        b.setText(text);
+        b.setTextSize(17);
+        b.setLineSpacing(dp(1), 1f);
+        b.setMinHeight(dp(58));
         b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         b.setPadding(dp(16), dp(10), dp(16), dp(10));
         b.setAllCaps(false);
@@ -2213,12 +2282,43 @@ public class MainActivity extends Activity {
     private void addGroup(LinearLayout list, String title) {
         TextView tv = new TextView(this);
         tv.setText(title);
-        tv.setTextSize(13);
+        tv.setTextSize(12);
+        tv.setLetterSpacing(0.08f);
         tv.setTextColor(Color.rgb(0, 200, 255));
-        tv.setTypeface(tv.getTypeface(), android.graphics.Typeface.BOLD);
-        tv.setPadding(dp(4), dp(14), dp(4), dp(6));
+        tv.setTypeface(tv.getTypeface(), Typeface.BOLD);
+        tv.setBackground(rounded(Color.rgb(13, 24, 44),
+                Color.rgb(30, 70, 110), 1));
+        tv.setPadding(dp(12), dp(7), dp(12), dp(7));
         tv.setFocusable(false);
-        list.addView(tv);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(12);
+        lp.bottomMargin = dp(6);
+        list.addView(tv, lp);
+    }
+
+    /** Linha curta que explica o que a página interna faz. */
+    private String sectionSubtitle(String screen) {
+        if ("help".equals(screen)) return "Passo a passo guiado para usar o projetor sem pressa";
+        if ("connect_phone".equals(screen)) return "Pareie o celular com o projetor pela câmera ou QR Code";
+        if ("settings".equals(screen)) return "Ajustes do Jarvis, do projetor e do Android em um só lugar";
+        if ("apps".equals(screen)) return "Busque, abra, veja informações e desinstale com o controle";
+        if ("files".equals(screen) || screen.startsWith("dir:")) return "Arquivos e instaladores no armazenamento do projetor";
+        if ("network".equals(screen)) return "Wi-Fi, IP e caminhos de rede do Android";
+        if ("bluetooth".equals(screen)) return "Controle, áudio e HID sem sair do Jarvis";
+        if ("display".equals(screen)) return "Tela, HDMI, keystone e foco do projetor";
+        if ("projector".equals(screen)) return "Alinhamento, zoom, brilho e presets do projetor";
+        if ("sound".equals(screen)) return "Volume e saída de áudio do projetor";
+        if ("storage".equals(screen)) return "Espaço livre, cache e limpeza aprovada";
+        if ("developer".equals(screen)) return "Opções escondidas e ferramentas de depuração";
+        if ("about".equals(screen)) return "Modelo, versão do Android e estado do aparelho";
+        if ("remote".equals(screen)) return "Jarvis LAN, SSH e acesso remoto";
+        if ("hud".equals(screen)) return "Mensagem, aprovação, token e modo do aparelho";
+        if ("tools".equals(screen)) return "Atualização, atalhos, transmissão e manutenção";
+        if ("system".equals(screen)) return "Device Owner, Home padrão e atualização";
+        if ("remote_test".equals(screen)) return "Confira o que o controle físico envia ao projetor";
+        return "OK executa  •  VOLTAR volta  •  MENU abre os atalhos";
     }
 
     private void addNav(LinearLayout list, String title, String detail,
@@ -4319,6 +4419,8 @@ public class MainActivity extends Activity {
                 cell = new LinearLayout(MainActivity.this);
                 cell.setOrientation(LinearLayout.VERTICAL);
                 cell.setGravity(Gravity.CENTER);
+                cell.setBackground(rounded(Color.rgb(13, 24, 44),
+                        Color.rgb(30, 55, 90), 1));
                 cell.setPadding(dp(6), dp(10), dp(6), dp(10));
                 icon = new ImageView(MainActivity.this);
                 cell.addView(icon, new LinearLayout.LayoutParams(dp(56), dp(56)));
