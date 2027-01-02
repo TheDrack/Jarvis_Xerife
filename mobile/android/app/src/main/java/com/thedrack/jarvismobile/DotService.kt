@@ -340,13 +340,17 @@ class DotService : Service() {
         )
         val intent = DotParser.parse(expanded)
         // Modo criança: fora da allowlist, recusa declarada.
-        if (AssistantStore(this).childMode() && !VoiceChildMode.isAllowed(intent)) {
+        val store = AssistantStore(this)
+        if (store.childMode() && !VoiceChildMode.isAllowed(intent)) {
             finishTurn(
                 heard, "modo criança", VoiceChildMode.BLOCKED_REASON,
                 agent = "local", outcome = "recusado"
             )
             return
         }
+        // Pack de comandos (Supabase): a frase do pack manda no
+        // roteiro, antes do parser fixo.
+        if (packKeyOnProjector(expanded, heard)) return
         when (intent) {
             is DotIntent.Volume -> {
                 val answer = applyVolume(intent)
@@ -398,9 +402,7 @@ class DotService : Service() {
                 // Voz única: frase que o parser do Controle reconhece
                 // executa pelo mesmo caminho LAN dele, sem Render.
                 // Só fala livre cai no cérebro.
-                if (packKeyOnProjector(intent.text, heard)) {
-                    // Comando do pack de dados executou/declarou.
-                } else if (UnifiedVoice.isPrebuiltCommand(intent.text)) {
+                if (UnifiedVoice.isPrebuiltCommand(intent.text)) {
                     mediaOnProjector(
                         intent.text, heard,
                         "comando do controle: " +
@@ -516,7 +518,7 @@ class DotService : Service() {
             }
             null -> {}
         }
-        val macro = VoiceMacros.match(heard, store.macros())
+        val macro = VoiceMacros.match(heard, store.macros(), packMacros())
         if (macro != null) {
             runMacro(macro, heard)
             return true
@@ -524,7 +526,14 @@ class DotService : Service() {
         return false
     }
 
-    /** Executa os passos da macro em ordem; para no primeiro que falhar. */
+    /** Macros declaradas no pack de comandos (Supabase -> projetor). */
+    private fun packMacros(): List<VoiceMacro> =
+        CommandPack.macros(CommandPack.active(this))
+
+    /**
+     * Executa os passos da macro em ordem; para no primeiro que falhar.
+     * Passo local usa apelido e comando do pack antes do projetor.
+     */
     private fun runMacro(
         macro: VoiceMacro,
         heard: String,
@@ -532,6 +541,8 @@ class DotService : Service() {
     ) {
         io.execute {
             val client = DotProjectorClient(this)
+            val pack = CommandPack.active(this)
+            val aliases = AssistantStore(this).aliases()
             var executed = 0
             var failure: String? = null
             for ((index, step) in macro.steps.withIndex()) {
@@ -546,20 +557,39 @@ class DotService : Service() {
                     }
                     continue
                 }
-                val outcome = runCatching { client.voiceCommand(step) }.getOrElse {
-                    DotProjectorContract.Outcome.Failed("falha inesperada no canal com o projetor")
-                }
-                when (outcome) {
-                    is DotProjectorContract.Outcome.Executed -> executed += 1
-                    DotProjectorContract.Outcome.NotRecognized -> {
-                        failure = "Passo ${index + 1} nao reconhecido pelo projetor."
-                        break
+                val packSteps = macro.packSteps
+                val err = if (packSteps != null) {
+                    runPackCommand(
+                        packSteps.optJSONObject(index),
+                        client, queuedSpeech = true
+                    )
+                } else {
+                    val expanded = VoiceMemory.applyAliases(step, aliases)
+                    val cmd = CommandPack.commandForPhrase(pack, expanded)
+                    if (cmd != null) {
+                        runPackCommand(cmd, client, queuedSpeech = true)
+                    } else {
+                        val outcome = runCatching {
+                            client.voiceCommand(expanded)
+                        }.getOrElse {
+                            DotProjectorContract.Outcome.Failed(
+                                "falha inesperada no canal com o projetor"
+                            )
+                        }
+                        when (outcome) {
+                            is DotProjectorContract.Outcome.Executed -> null
+                            DotProjectorContract.Outcome.NotRecognized ->
+                                "nao reconhecido pelo projetor"
+                            is DotProjectorContract.Outcome.Failed ->
+                                "nao executou: ${outcome.reason}"
+                        }
                     }
-                    is DotProjectorContract.Outcome.Failed -> {
-                        failure = "Passo ${index + 1} nao executou: ${outcome.reason}"
-                        break
-                    }
                 }
+                if (err != null) {
+                    failure = "Passo ${index + 1} $err."
+                    break
+                }
+                executed += 1
             }
             val answer = failure ?: "Feito: ${macro.name} com $executed passos."
             main.post {
@@ -591,7 +621,7 @@ class DotService : Service() {
         )
         val store = AssistantStore(this)
         val routine = store.dueRoutine(nowHHmm, today) ?: return
-        val macro = VoiceMacros.all(store.macros())
+        val macro = VoiceMacros.all(store.macros(), packMacros())
             .firstOrNull { it.name == routine.macro }
         store.markRoutineFired(routine.time, today)
         if (macro == null) {
@@ -643,33 +673,73 @@ class DotService : Service() {
      */
     private fun packKeyOnProjector(text: String, heard: String): Boolean {
         val pack = CommandPack.active(this)
-        val wire = CommandPack.keyForPhrase(pack, text) ?: return false
-        val key = RemoteKey.fromWire(wire) ?: return false
+        val cmd = CommandPack.commandForPhrase(pack, text) ?: return false
         io.execute {
             CommandPack.refresh(this) {
                 DotProjectorClient(this).fetchCommandPackBody()
             }
-            when (val outcome = DotProjectorClient(this).sendRemoteKey(key)) {
-                is RemoteControlContract.Outcome.Executed ->
-                    main.post {
-                        finishTurn(
-                            heard, "pack v${pack.version}: $wire",
-                            "Feito.", agent = "command-pack",
-                            outcome = "ok",
-                            postcondition = "tecla $wire injetada"
-                        )
-                    }
-                is RemoteControlContract.Outcome.Failed ->
-                    main.post {
-                        finishTurn(
-                            heard, "pack v${pack.version}: $wire",
-                            "Não executou: ${outcome.reason}",
-                            agent = "command-pack", outcome = "falhou"
-                        )
-                    }
+            val err = runPackCommand(cmd, DotProjectorClient(this))
+            main.post {
+                if (err == null) {
+                    finishTurn(
+                        heard, "pack v${pack.version}: ${cmd.optString("acao")}",
+                        "Feito.", agent = "command-pack",
+                        outcome = "ok",
+                        postcondition = "comando do pack executado"
+                    )
+                } else {
+                    finishTurn(
+                        heard, "pack v${pack.version}: ${cmd.optString("acao")}",
+                        "Não executou: $err",
+                        agent = "command-pack", outcome = "falhou"
+                    )
+                }
             }
         }
         return true
+    }
+
+    /**
+     * Executa um comando do pack (enum fechado, sem power).
+     * Devolve null quando executou; senão, o motivo exato.
+     */
+    private fun runPackCommand(
+        cmd: org.json.JSONObject?,
+        client: DotProjectorClient,
+        queuedSpeech: Boolean = false
+    ): String? {
+        if (cmd == null) return "passo fora do enum"
+        return when (cmd.optString("acao")) {
+            "remote_key" -> {
+                val wire = cmd.optString("tecla")
+                val key = RemoteKey.fromWire(wire)
+                    ?.takeIf { it.wire in CommandPack.ALLOWED_KEYS }
+                if (key == null) "tecla fora da allowlist"
+                else when (val o = client.sendRemoteKey(key)) {
+                    is RemoteControlContract.Outcome.Executed -> null
+                    is RemoteControlContract.Outcome.Failed -> o.reason
+                }
+            }
+            "volume_set" -> {
+                val pct = cmd.optInt("percent", -1)
+                if (pct !in 0..100) "percent invalido" else {
+                    applyVolume(DotIntent.Volume(null, pct))
+                    null
+                }
+            }
+            "speak" -> {
+                val texto = cmd.optString("texto")
+                if (texto.isBlank()) "texto invalido" else {
+                    if (queuedSpeech) {
+                        main.post { speakQueued(texto) }
+                    } else {
+                        main.post { speak(texto) }
+                    }
+                    null
+                }
+            }
+            else -> "passo fora do enum"
+        }
     }
 
     private fun applyVolume(intent: DotIntent.Volume): String {
@@ -980,6 +1050,15 @@ class DotService : Service() {
     }
 
     private fun speak(text: String) {
+        speakWith(text, TextToSpeech.QUEUE_FLUSH)
+    }
+
+    /** Fala de passo de macro: entra na fila sem cortar a fala anterior. */
+    private fun speakQueued(text: String) {
+        speakWith(text, TextToSpeech.QUEUE_ADD)
+    }
+
+    private fun speakWith(text: String, queueMode: Int) {
         if (!speechReady) return
         val params = android.os.Bundle().apply {
             putInt(
@@ -987,7 +1066,7 @@ class DotService : Service() {
                 AudioManager.STREAM_MUSIC
             )
         }
-        speech?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "dot-reply")
+        speech?.speak(text, queueMode, params, "dot-reply")
     }
 
     private fun notify(text: String) {

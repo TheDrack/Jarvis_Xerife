@@ -573,3 +573,23 @@ def test_command_pack_sem_render_via_projetor_lan():
     assert "onrender" not in mobile
     assert "fetchCommandPackBody" in client
     assert '"/command-pack"' in client
+
+
+def test_projetor_atualiza_sozinho_launcher_e_pack():
+    """02/01/2027: toda vez que o projetor liga e periodicamente ele
+    confere Launcher (release assinada) e pack de comandos (API
+    publica), sem esperar toque do dono."""
+    boot = _read(LAUNCHER_PKG / "BootReceiver.java")
+    job = _read(LAUNCHER_PKG / "KeepAliveJobService.java")
+    updater = _read(LAUNCHER_PKG / "LauncherUpdater.java")
+    pack_updater = _read(LAUNCHER_PKG / "CommandPackUpdater.java")
+    assert "LauncherUpdater.onBoot(context)" in boot
+    assert "CommandPackUpdater.checkAsync(context)" in boot
+    assert "LauncherUpdater.checkAsync(this, true, null)" in job
+    assert "CommandPackUpdater.checkAsync(this)" in job
+    assert "/v1/command-packs/default" in pack_updater
+    assert "CommandPackStore.update" in pack_updater
+    assert '"pack_not_newer"' in pack_updater
+    onboot = updater.split("static void onBoot", 1)[1].split("}", 1)[0]
+    assert "checkAsync(app, true, null)" in onboot
+    assert "checkAsync(app, false, null)" not in onboot
