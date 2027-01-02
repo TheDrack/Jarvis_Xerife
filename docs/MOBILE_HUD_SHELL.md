@@ -63,3 +63,31 @@ Roteiro manual no aparelho. Nenhum passo é automático.
    se move sozinho.
 10. **Retrato:** gire o aparelho ou trave em retrato. A tela não pode
     quebrar nem perder o que já foi digitado.
+
+## Assistente virtual móvel (02/01/2027)
+
+O assistente do DOT ganhou recursos locais, sem servidor novo:
+
+- **Continuar a conversa:** depois de uma resposta executada, o DOT ouve
+  por alguns segundos sem repetir "Hey Jarvis". O teto é de 3 turnos e
+  "para" ou "não" encerra. Fica ligado por padrão e tem chave na tela
+  DOT · voz.
+- **Macros:** "modo filme" e "modo músicas" já vêm prontos. Para gravar
+  outro, diga "grava modo X", fale os passos e termine com "fim da
+  gravação". Use com "modo X". Passo sensível ou de Power/Sleep é
+  recusado e não entra na macro.
+- **Memória local:** "lembra que sala é desenho" guarda um apelido;
+  "esquece sala" apaga. "Quando eu disser X, faça Y" ensina um comando.
+  Os apelidos valem antes do parser. Nada sai do aparelho.
+- **Boletim rápido:** "status" responde pareamento do controle e do DOT
+  e a prova de canal.
+- **Resposta curta:** a fala usa a primeira frase (até 80 caracteres);
+  o registro e a notificação guardam o texto completo.
+- **Mãos livres na tela DOT:** a última conversa aparece em linhas
+  curtas, atualizada a cada segundo, sem animação.
+- **Aprendizado:** comando que o projetor não reconhece entra numa lista
+  local na tela DOT; o usuário ensina com "quando eu disser X, faça Y"
+  ou remove o item.
+- **Confirmação:** Power/Sleep, pagamento, credencial e dispatch
+  continuam exigindo "sim" falado; o botão Power da página do controle
+  já pede confirmação antes de desligar.

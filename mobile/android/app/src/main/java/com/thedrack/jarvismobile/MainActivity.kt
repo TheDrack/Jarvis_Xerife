@@ -1394,6 +1394,126 @@ private fun JarvisMobileScreen(
                             }
                         )
                     }
+                    val assistant = AssistantStore(context)
+                    var followUpOn by remember { mutableStateOf(assistant.followUpEnabled()) }
+                    var assistantTick by remember { mutableStateOf(0) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Continuar a conversa sem repetir Hey Jarvis")
+                            Text(
+                                "Depois da resposta ele ouve por alguns segundos. " +
+                                    "Teto de ${VoiceFollowUp.MAX_CHAIN} turnos; \"para\" encerra.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Switch(
+                            checked = followUpOn,
+                            onCheckedChange = { on ->
+                                followUpOn = on
+                                assistant.setFollowUpEnabled(on)
+                            }
+                        )
+                    }
+                    // Modo maos livres: ultima conversa em linhas curtas,
+                    // sem animacao; atualiza enquanto esta tela existe.
+                    var handsFree by remember {
+                        mutableStateOf(
+                            com.thedrack.jarvismobile.remote.UnifiedVoice.transcriptText()
+                        )
+                    }
+                    LaunchedEffect(dotListening, assistantTick) {
+                        while (true) {
+                            handsFree =
+                                com.thedrack.jarvismobile.remote.UnifiedVoice.transcriptText()
+                            kotlinx.coroutines.delay(1000)
+                        }
+                    }
+                    if (handsFree.isNotBlank()) {
+                        Text(
+                            "Mãos livres · última conversa",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(top = 12.dp)
+                        )
+                        handsFree.split("\n").forEach { line ->
+                            Text(
+                                line,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (line.startsWith("Jarvis:")) {
+                                    JarvisColors.Mint
+                                } else {
+                                    JarvisColors.Ink
+                                }
+                            )
+                        }
+                    }
+                    val aliases = remember(assistantTick) { assistant.aliases() }
+                    val macros = remember(assistantTick) {
+                        VoiceMacros.all(assistant.macros())
+                    }
+                    val unknowns = remember(assistantTick) {
+                        assistant.unknownCommands()
+                    }
+                    Text(
+                        "Memória local e atalhos",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(top = 12.dp)
+                    )
+                    Text(
+                        "Ensinar: \"quando eu disser sala, faça coloca desenho\". " +
+                            "Macros: \"grava modo X\" até \"fim da gravação\"; " +
+                            "use \"modo X\". Nada sai do aparelho.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JarvisColors.Muted,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                    if (aliases.isEmpty()) {
+                        Text(
+                            "Nenhum apelido guardado.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = JarvisColors.Muted,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                    aliases.forEach { (alias, value) ->
+                        Text("$alias → $value", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text(
+                        "Macros: " + macros.joinToString(", ") { it.name },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JarvisColors.Ink,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                    if (unknowns.isNotEmpty()) {
+                        Text(
+                            "Não reconhecidos pelo projetor (ensine com " +
+                                "\"quando eu disser ...\")",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = JarvisColors.Amber,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                        unknowns.forEach { phrase ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    phrase,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                HudButton(
+                                    label = "Remover",
+                                    onClick = {
+                                        assistant.removeUnknown(phrase)
+                                        assistantTick += 1
+                                    }
+                                )
+                            }
+                        }
+                    }
                     HudButton(
                         label = "Falar agora na Conversa",
                         onClick = { page = JarvisPages.CONVERSA },
