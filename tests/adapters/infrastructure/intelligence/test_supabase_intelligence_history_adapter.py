@@ -101,6 +101,27 @@ def test_persist_batch_uses_service_client_and_idempotent_conflicts():
     assert all(len(item[1][0]["content_hash"]) == 64 for item in client.writes)
 
 
+def test_observation_hash_matches_adr004_history_hash():
+    """C1: the Desktop adapter must write the same observation content_hash
+    as the worker adapter (ADR-004). It preserves observed_at; only the
+    event hash excludes it (see test_event_hash_ignores_...)."""
+    from app.adapters.infrastructure.intelligence.supabase_intelligence_history import (
+        SupabaseIntelligenceHistoryAdapter as WorkerHistoryAdapter,
+    )
+
+    client = FakeClient()
+    adapter = SupabaseIntelligenceHistoryAdapter(client=client)
+
+    batch = make_batch()
+    adapter.persist_batch(batch)
+
+    desktop_hash = client.writes[1][1][0]["content_hash"]
+    worker_hash = WorkerHistoryAdapter._observation_row(batch.observations[0])[
+        "content_hash"
+    ]
+    assert desktop_hash == worker_hash
+
+
 def test_event_hash_ignores_collection_and_observation_timestamps():
     client = FakeClient()
     adapter = SupabaseIntelligenceHistoryAdapter(client=client)

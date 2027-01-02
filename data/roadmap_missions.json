@@ -1,6 +1,29 @@
 {
   "schema_version": 1,
   "roadmap_path": "docs/COGNITIVE_ROADMAP.md",
-  "hold_reason": "C0 remains open. No criterion currently has a reviewed, existing Python target and regression-test mapping suitable for autonomous generation. Do not infer targets from legacy capability notes or model output.",
-  "missions": []
+  "hold_reason": "C1-WORLD-MODEL verified em 2026-12-26 (ADR-007 secao 13); proximo criterio (assertions, change events e estado atual por entidade) ainda sem desenho aprovado, geracao autonoma bloqueada ate revisao.",
+  "missions": [
+    {
+      "criterion_id": "C1-WORLD-MODEL",
+      "phase": "C1",
+      "legacy_capability_id": "objective:CAP-029",
+      "status": "complete",
+      "risk": "high",
+      "priority": 1,
+      "title": "Bridge intelligence observations into the World Model",
+      "objective": "Project normalized IntelligenceObservation records into stable graph nodes, preserving source, provenance, observed time, confidence, and scope.",
+      "expected_result": "Repeated observations are idempotent; cross-source identity is merged only through an explicit canonical key; uncertain identities remain separate; current state is queryable by scope and reconstructible from append-only evidence.",
+      "roadmap_heading": "## 5. Fase 1 — World Model",
+      "target_file": "app/application/services/intelligence_recurring_worker.py",
+      "tests": [
+        "tests/application/test_intelligence_recurring_worker.py",
+        "tests/adapters/infrastructure/graph/test_graph_store.py"
+      ],
+      "depends_on": [
+        "C0-CAPABILITY-MAP",
+        "C0-GAPS-RECORDED",
+        "C0-NO-NAME-BASED-COMPLETION"
+      ]
+    }
+  ]
 }

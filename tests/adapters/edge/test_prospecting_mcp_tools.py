@@ -1,7 +1,6 @@
 from types import SimpleNamespace
 
 import pytest
-
 from app.adapters.edge import prospecting_mcp_tools
 
 
@@ -54,7 +53,7 @@ async def test_registers_search_and_exact_cnpj_lookup_through_tool_dispatcher():
     assert search["companies"][0]["cnpj"] == "12345678000190"
     assert lookup["success"] is True
     assert dispatcher.requests[0]["tool_id"] == "prospecting.companies.search"
-    assert dispatcher.requests[0]["capability"] == "prospecting.cnpj.read"
+    assert dispatcher.requests[0]["capability"] == prospecting_mcp_tools.PROSPECTING_SEARCH_ALIAS
     assert dispatcher.requests[0]["arguments"]["limit"] == 25
     assert dispatcher.requests[0]["arguments"]["uf"] == "SC"
     assert dispatcher.requests[0]["scope"] == "local"
@@ -95,10 +94,11 @@ def test_dispatcher_uses_the_session_gateway_capability(monkeypatch):
             self.principal_resolver = principal_resolver
 
     class FakeDispatcher:
-        def __init__(self, registry, *, authorizer, event_sink):
+        def __init__(self, registry, *, authorizer, event_sink, **kwargs):
             self.registry = registry
             self.authorizer = authorizer
             self.event_sink = event_sink
+            self.kwargs = kwargs
 
     monkeypatch.setattr(prospecting_mcp_tools, "ToolRegistry", FakeRegistry)
     monkeypatch.setattr(prospecting_mcp_tools, "HostToolAuthorizationPolicy", FakePolicy)

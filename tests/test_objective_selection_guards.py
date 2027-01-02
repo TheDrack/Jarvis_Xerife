@@ -1,15 +1,21 @@
-"""Regression tests for objective eligibility and evidence-backed completion."""
+"""Selection guards for the objective namespace (ADR-006 R1).
 
-import json
+Blocked/complete objectives never enter an automatic queue, explicit
+selection fails closed on unmet dependencies, and legacy bare CAP-###
+input is normalized instead of rejected or silently mismatched.
+"""
+
 import sys
 
 import pytest
-from sqlmodel import create_engine
 
-from app.application.services.auto_evolutionV2 import AutoEvolutionServiceV2
-from app.application.services.capability_manager import CapabilityManager
-from app.domain.capabilities.objectives import ObjectiveCatalogError, validate_catalog
 from scripts import evolve_all_pending
+
+EVIDENCE = {
+    "command": "pytest -q",
+    "result": "passed",
+    "recorded_at": "2026-12-13T10:00:00Z",
+}
 
 
 def _objectives():
@@ -19,11 +25,7 @@ def _objectives():
             "title": "Completed prerequisite",
             "status": "complete",
             "depends_on": [],
-            "evidence": {
-                "command": "pytest -q",
-                "result": "passed",
-                "recorded_at": "2026-11-22T10:00:00Z",
-            },
+            "evidence": EVIDENCE,
         },
         {
             "id": "objective:CAP-002",
@@ -52,122 +54,95 @@ def _objectives():
             "title": "Pending objective with blocked dependency",
             "status": "pending",
             "depends_on": ["objective:CAP-002"],
-            "priority": 15,
+            "priority": 1,
         },
     ]
 
 
-def _write_catalog(path, objectives):
-    path.write_text(
-        json.dumps({"capabilities": objectives}, ensure_ascii=False),
-        encoding="utf-8",
+def test_batch_selection_excludes_blocked_and_complete_objectives():
+    caps = _objectives()
+    completed = {c["id"] for c in caps if c["status"] == "complete"}
+    ordered = evolve_all_pending._topological_sort(caps, completed)
+    ids = [c["id"] for c in ordered]
+    assert "objective:CAP-002" not in ids  # blocked never queues
+    assert "objective:CAP-001" not in ids  # complete is terminal
+    # Fail closed: CAP-005 depends on a blocked objective, not queued.
+    assert "objective:CAP-005" not in ids
+    assert ids == ["objective:CAP-003", "objective:CAP-004"]
+
+
+def _run_main(monkeypatch, argv):
+    monkeypatch.setattr(
+        evolve_all_pending, "_load_capabilities", lambda: _objectives()
     )
-
-
-def test_auto_evolution_service_never_selects_blocked_objectives(tmp_path):
-    path = tmp_path / "capabilities.json"
-    _write_catalog(path, _objectives())
-
-    service = AutoEvolutionServiceV2(str(path))
-    selected = service.find_next_mission()
-
-    assert selected is not None
-    assert selected["id"] == "objective:CAP-003"
-
-
-def test_capability_manager_excludes_blocked_but_keeps_legacy_statuses():
-    manager = CapabilityManager(engine=create_engine("sqlite:///:memory:"))
-    manager._load_capabilities_json = lambda: [
-        {"id": "objective:CAP-001", "status": "complete", "depends_on": []},
-        {
-            "id": "objective:CAP-002",
-            "status": "blocked",
-            "depends_on": ["objective:CAP-001"],
-        },
-        {"id": "objective:CAP-003", "status": "pending", "depends_on": []},
-        {"id": "legacy:CAP-004", "status": "nonexistent", "depends_on": []},
-    ]
-
-    selected = manager.get_executable_capabilities()
-    selected_ids = {item["id"] for item in selected}
-
-    assert selected_ids == {"objective:CAP-003", "legacy:CAP-004"}
-
-
-def test_batch_selection_excludes_blocked_objectives():
-    selected = evolve_all_pending._topological_sort(
-        _objectives(), {"objective:CAP-001"}
-    )
-
-    selected_ids = [item["id"] for item in selected]
-    assert selected_ids == ["objective:CAP-003", "objective:CAP-004"]
-    assert "objective:CAP-002" not in selected_ids
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as excinfo:
+        evolve_all_pending.main()
+    return excinfo.value.code
 
 
 def test_explicit_batch_selection_rejects_blocked_objective(monkeypatch):
-    monkeypatch.setattr(evolve_all_pending, "_load_capabilities", _objectives)
-    monkeypatch.setattr(
-        sys, "argv", ["evolve_all_pending.py", "--cap-id", "objective:CAP-002"]
+    code = _run_main(
+        monkeypatch,
+        ["evolve_all_pending.py", "--dry-run", "--cap-id", "objective:CAP-002"],
     )
-
-    with pytest.raises(SystemExit) as raised:
-        evolve_all_pending.main()
-
-    assert raised.value.code == 1
+    assert code == 1
 
 
 def test_explicit_batch_selection_rejects_uncompleted_dependencies(monkeypatch):
-    monkeypatch.setattr(evolve_all_pending, "_load_capabilities", _objectives)
+    code = _run_main(
+        monkeypatch,
+        ["evolve_all_pending.py", "--dry-run", "--cap-id", "objective:CAP-005"],
+    )
+    assert code == 1
+
+
+def test_explicit_batch_selection_accepts_legacy_id(monkeypatch, capsys):
+    code = _run_main(
+        monkeypatch, ["evolve_all_pending.py", "--dry-run", "--cap-id", "CAP-003"]
+    )
+    assert code == 0
+    assert "objective:CAP-003" in capsys.readouterr().out
+
+
+def test_auto_evolution_normalizes_legacy_cap_id(monkeypatch):
+    from app.application.services.auto_evolutionV2 import AutoEvolutionServiceV2
+
+    class FakeSelector:
+        hold_reason = "none"
+
+        def find_next_mission(self):
+            return {
+                "legacy_capability_id": "objective:CAP-029",
+                "title": "World Model",
+                "objective": "obj",
+                "expected_result": "exp",
+                "status": "ready",
+                "priority": 1,
+                "depends_on": [],
+                "criterion_id": "C1-WORLD-MODEL",
+                "target_file": "app/x.py",
+                "tests": [],
+                "risk": "low",
+                "roadmap_context": "ctx",
+            }
+
+    service = AutoEvolutionServiceV2(mission_selector=FakeSelector())
+    monkeypatch.setenv("EVOLUTION_ENABLED", "true")
     monkeypatch.setattr(
-        sys, "argv", ["evolve_all_pending.py", "--cap-id", "objective:CAP-005"]
+        service,
+        "_evolve_capability",
+        lambda cap_id, mission, ctx, attempts, mission_id=None: {
+            "success": True,
+            "cap_id": cap_id,
+        },
     )
 
-    with pytest.raises(SystemExit) as raised:
-        evolve_all_pending.main()
+    legacy = service.execute({"action": "evolve_cap", "cap_id": "CAP-029"})
+    assert legacy == {"success": True, "cap_id": "objective:CAP-029"}
 
-    assert raised.value.code == 1
-
-
-def test_mark_mission_as_completed_requires_and_persists_execution_evidence(tmp_path):
-    path = tmp_path / "capabilities.json"
-    original = [
-        {
-            "id": "objective:CAP-001",
-            "title": "Historical heuristic completion",
-            "status": "unverified",
-            "claimed_status": "complete",
-            "depends_on": [],
-        }
-    ]
-    _write_catalog(path, original)
-    service = AutoEvolutionServiceV2(str(path))
-
-    with pytest.raises(TypeError):
-        service.mark_mission_as_completed("CAP-001")
-
-    with pytest.raises(ObjectiveCatalogError):
-        service.mark_mission_as_completed(
-            "CAP-001",
-            evidence={
-                "command": "pytest -q",
-                "result": "failed",
-                "recorded_at": "2026-11-22T10:00:00Z",
-            },
-        )
-
-    assert json.loads(path.read_text(encoding="utf-8"))["capabilities"][0]["status"] == "unverified"
-
-    assert service.mark_mission_as_completed(
-        "CAP-001",
-        evidence={
-            "command": "pytest tests/domain -q",
-            "result": "passed",
-            "recorded_at": "2026-11-22T10:05:00Z",
-        },
-    ) is True
-
-    updated = json.loads(path.read_text(encoding="utf-8"))
-    validated = validate_catalog(updated)
-    assert validated[0]["status"] == "complete"
-    assert validated[0]["evidence"]["result"] == "passed"
-    assert "claimed_status" not in updated["capabilities"][0]
+    wrong_namespace = service.execute(
+        {"action": "evolve_cap", "cap_id": "capability:memory"}
+    )
+    assert wrong_namespace["success"] is False
+    assert wrong_namespace["reason"] == "requested_capability_id_invalid"

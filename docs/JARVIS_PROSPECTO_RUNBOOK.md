@@ -3,7 +3,7 @@
 **Objetivo:** transformar "quem pode comprar" numa execução mensal de um comando, com o mesmo recorte de mercado, comparável entre meses.
 **Escala:** a base oficial tem ~70 milhões de estabelecimentos; a forma saudável de consumi-la está em [JARVIS_PROSPECTO_DATA_PIPELINE.md](JARVIS_PROSPECTO_DATA_PIPELINE.md).
 **Custo:** R$ 0 em dados (dados abertos da Receita, CC-BY).
-**Estado:** descoberta + qualificação + CSV + manifesto testados com fixtures; em 17/11/2026 foi executado um recorte real parcial de 67.252 linhas. Isso não equivale a uma varredura nacional.
+**Estado:** em 17/11/2026 (UTC: 18/11), coleta integral das partições oficiais concluída e materialização DuckDB validada para `SC`: 3.639.756 estabelecimentos, 3.493.669 empresas e 2.592.381 vínculos Simples/MEI. Os CSVs de origem cobrem todas as partições nacionais; o banco materializado contém somente a UF solicitada.
 
 ## 1. O que é uma campanha
 
@@ -16,19 +16,33 @@ Campanhas são versionadas no Git: mudar o ICP é um diff revisável, não uma p
 
 Campanha inicial da operação própria: `config/prospecting/campaigns/jarvis-prospecto-grande-florianopolis.json`.
 
-## 2. Baixar a base
+## 2. Baixar a base automaticamente (todas as partições)
 
-1. Baixe a competência do mês em [Dados Abertos do CNPJ](https://www.gov.br/receitafederal/pt-br/acesso-a-informacao/dados-abertos/cadastros/cnpj) (~7,8 GB compactados, ~37 arquivos).
-2. Extraia e renomeie o que a campanha usa para nomes estáveis:
+A coleta padrão agora deve usar `scripts/prospecto_collect.py`. O coletor consulta o catálogo DAV oficial via `PROPFIND`, lê os tamanhos publicados, descobre todas as partições `EstabelecimentosN.zip` e `EmpresasN.zip`, valida que as sequências começam em zero e não têm lacunas, baixa os arquivos em blocos HTTP Range retomáveis, verifica cada ZIP e extrai os CSVs. Também inclui os dicionários e o arquivo Simples/MEI quando publicados.
 
-| Arquivo oficial | Nome esperado |
-|---|---|
-| `K3241.K03200Y*.ESTABELE` | `Estabelecimentos0.csv` |
-| `K3241.K03200Y*.EMPRECSV` | `Empresas0.csv` |
-| `F.K03200$Z.D*.MUNICCSV` | `Municipios.csv` |
-| `F.K03200$Z.D*.CNAECSV` | `Cnaes.csv` |
+Não fixe a partição `1` nem copie listas de arquivos entre competências. O catálogo do mês é a fonte de verdade; partições ausentes interrompem o processo antes da ingestão. `SociosN.zip` não é baixado porque o store atual não o utiliza.
 
-3. Guarde a competência no nome da pasta (`/dados/receita/2026-11/`). O adaptador valida presença dos arquivos e falha alto se faltar um.
+**Termux + Debian proot (Python/DuckDB):**
+
+```bash
+cd "$HOME/Jarvis_Xerife_repo"
+proot-distro login debian -- bash -lc '
+  cd /data/data/com.termux/files/home/Jarvis_Xerife_repo
+  V=/data/data/com.termux/files/home/.venvs/jarvis-prospecto/bin/python
+  PYTHONPATH="$PWD" "$V" -m scripts.prospecto_collect \
+    --month 2026-11 \
+    --data-root /data/data/com.termux/files/home/JarvisData/prospecting \
+    --uf SC
+'
+```
+
+O download é retomável por arquivo: blocos já gravados e validados não são baixados novamente. ZIPs completos e CSVs já extraídos também são reutilizados. A carga DuckDB recebe todos os CSVs encontrados; por padrão, materializa somente as UFs solicitadas, não uma cópia nacional.
+
+A retomada da carga respeita a dependência entre tabelas: se novas partições de estabelecimentos forem materializadas, a tabela `companies` e os marcadores `EmpresasN.csv` são invalidados e reconstruídos. Isso é necessário porque os registros de empresas são filtrados pelos CNPJs presentes nos estabelecimentos; reutilizar a tabela antiga poderia deixar empresas de partições recém-adicionadas ausentes.
+
+O DuckDB pode rejeitar bytes C1 não definidos no Windows-1252 encontrados em campos livres dos CSVs Latin-1. Nesse caso, o adaptador cria uma cópia temporária em streaming, substitui apenas `0x81`, `0x8D`, `0x8F`, `0x90` e `0x9D` por `?`, ingere a cópia e a remove. Os CSVs originais permanecem intactos e a quantidade de substituições é registrada em `collection-events.jsonl`.
+
+O comando direto `prospecto_ingest.py` continua disponível, mas agora rejeita sequências incompletas quando descobre os arquivos automaticamente. A passagem explícita de `--establishments`/`--companies` continua sendo uma seleção deliberada de arquivos e não equivale à coleta integral.
 
 ## 3. Rodar
 
@@ -76,6 +90,26 @@ python scripts/prospecto_run.py \
 ```
 
 Ajustes úteis: `--limit 50` (amostra rápida), `--include-unqualified` (ver também quem ficou fora do ICP), `--now 2026-11-17T00:00:00+00:00` (execução reproduzível), `--establishments`/`--companies`/`--municipalities`/`--cnaes` (caminhos fora do padrão).
+
+
+## 3a. Telemetria e monitor da coleta
+
+Cada execução grava:
+
+- `logs/collection-status.json`: snapshot atômico do estado atual, etapa em execução, bytes, últimas etapas e duração em segundos.
+- `logs/collection-events.jsonl`: eventos append-only para auditoria e reconstrução da execução.
+
+O coletor mede separadamente catálogo, download de cada ZIP, verificação CRC durante a extração de cada ZIP e ingestão de cada partição de estabelecimentos/empresas e de cada tabela auxiliar no DuckDB. O relógio usado para durações é monotônico; timestamps UTC são registrados à parte. Arquivos reaproveitados aparecem como `already_present`, sem serem confundidos com download novo.
+
+A janela **Prospecto** do HUD Global inclui o monitor de ingestão, atualiza a cada cinco segundos enquanto estiver aberta e mostra estado, etapa atual, progresso de download, etapas concluídas e duração da última etapa. A rota `GET /api/prospecting/collection-status` exige o mesmo token local de sessão usado pela pesquisa. Se o servidor e o coletor estiverem em hosts diferentes, configure `JARVIS_PROSPECTO_STATUS` no servidor para apontar para uma cópia sincronizada do snapshot; a rota não abre acesso arbitrário ao filesystem.
+
+Exemplo para apontar o HUD ao snapshot:
+
+```bash
+export JARVIS_PROSPECTO_STATUS="$HOME/JarvisData/prospecting/2026-11/logs/collection-status.json"
+```
+
+A interface é somente de acompanhamento nesta etapa; iniciar/parar uma coleta continua sendo uma ação explícita no terminal. Nenhum download de vários gigabytes começa apenas por abrir o HUD. Se a coleta for supervisionada por runit, inicie uma execução única com `sv once <serviço>`; `sv up` mantém o serviço em modo contínuo e pode reiniciar o coletor após a conclusão.
 
 ## 4. Ler a saída
 
@@ -136,6 +170,40 @@ Conclusões que mudaram a campanha:
 - **O `fit_threshold` de 70 está filtrando corretamente:** empresas de representantes comerciais (461x) ficam em 60 e saem do CSV por padrão.
 
 O próximo ajuste estrutural é particionar o recorte (uma cidade ou um segmento por campanha) ou trocar o corte por amostragem determinística — aumentar `limit` só aumenta o viés.
+
+## 5d. Coleta integral validada — competência 2026-11, UF SC (17/11/2026 local; 18/11 UTC)
+
+O catálogo oficial foi percorrido sem lacunas: 10 partições `Estabelecimentos0–9`, 10 partições `Empresas0–9` e os sete auxiliares publicados (`Simples`, `Cnaes`, `Municipios`, `Naturezas`, `Qualificacoes`, `Paises`, `Motivos`). A ingestão foi retomada de checkpoints e concluída sem rebaixar o escopo nacional dos arquivos de origem.
+
+| Verificação no DuckDB | Resultado |
+|---|---:|
+| Estabelecimentos em SC | 3.639.756 |
+| Bases CNPJ distintas nos estabelecimentos | 3.493.669 |
+| Empresas materializadas | 3.493.669 |
+| Bases de estabelecimento sem empresa correspondente | 0 |
+| Bases duplicadas na tabela de empresas | 0 |
+| Registros Simples/MEI associados a SC | 2.592.381 |
+| Municípios / CNAEs | 5.572 / 1.359 |
+| Partições Estabelecimentos / Empresas registradas | 10 / 10 |
+
+As durações abaixo são segundos medidos por etapa, acumulados no log de eventos durante a coleta retomável; não representam um único intervalo contínuo de relógio. `Estabelecimentos1.csv` já estava materializado antes desta execução e foi reutilizado.
+
+| Partição | Estabelecimentos: linhas / s | Empresas: linhas / s |
+|---|---:|---:|
+| 0 | 1.562.420 / 245,351 | 1.824.855 / 87,328 |
+| 1 | 212.880 / reutilizado | 216.367 / 16,251 |
+| 2 | 245.730 / 42,488 | 190.083 / 15,604 |
+| 3 | 233.896 / 45,712 | 171.980 / 15,745 |
+| 4 | 218.669 / 43,094 | 158.302 / 16,034 |
+| 5 | 250.161 / 39,596 | 166.271 / 15,514 |
+| 6 | 224.498 / 47,258 | 175.430 / 14,206 |
+| 7 | 224.757 / 46,916 | 190.970 / 18,863 |
+| 8 | 250.274 / 109,933 | 195.213 / 16,709 |
+| 9 | 216.471 / 74,951 | 204.198 / 15,887 |
+
+`Simples.csv` levou 118,750 s e materializou 2.592.381 linhas. As partições 8 e 9 de estabelecimentos precisaram de 2 e 3 substituições de bytes C1, respectivamente. A validação final encontrou somente `uf=SC`, nenhuma base CNPJ de estabelecimento sem empresa e nenhuma duplicidade de base na tabela de empresas.
+
+O arquivo final foi gravado em `JarvisData/prospecting/2026-11/prospecto-2026-11.duckdb`; o snapshot `logs/collection-status.json` terminou em `completed` e o serviço de coleta ficou parado.
 
 ## 5c. Filtros cadastrais ampliados
 
@@ -230,7 +298,51 @@ O fluxo inicial é:
 3. Aprovar o plano pela sessão autenticada.
 4. Despachar pelo relay HTTPS configurado para WhatsApp, e-mail, telefone ou formulário institucional.
 
-Sem relay e credenciais configurados, o despacho falha fechado. A implementação não coleta e-mails/telefones da base CNPJ nem contorna CAPTCHA ou controles dos formulários.
+Sem relay e credenciais configurados, o despacho falha fechado. A descoberta da campanha não envia mensagens. O enriquecimento de contatos é uma etapa local e separada, que lê os telefones/e-mails institucionais declarados nos estabelecimentos da base CNPJ, sem scraping de sites, sem contornar CAPTCHA e sem criar planos de contato.
+
+### Enriquecer o CSV com contatos oficiais
+
+Depois de validar a campanha, gere uma cópia enriquecida do CSV. O arquivo original não é alterado:
+
+```bash
+PYTHONPATH="$PWD" python scripts/prospecto_enrich_contacts.py \
+  --campaign-csv artifacts/prospecto/campanha.csv \
+  --store "$HOME/JarvisData/prospecting/2026-11/prospecto-2026-11.duckdb" \
+  --out artifacts/prospecto/campanha-contatos.csv
+```
+
+O processo consulta estabelecimentos ativos de toda a raiz CNPJ, prioriza a matriz e agrega filiais sem repetir destinos. Telefones são normalizados para E.164 brasileiro quando DDD e número têm formato válido; e-mails são normalizados em minúsculas. Valores inválidos ficam em colunas de auditoria, não nas colunas de contato utilizável. Fax não é tratado como telefone comercial. Destinos iniciados por `+` recebem apóstrofo de proteção contra execução como fórmula em planilhas; remova esse prefixo ao importar o CSV para um sistema que exija E.164 literal.
+
+O comando não sobrescreve um arquivo existente; use `--force` apenas quando quiser substituí-lo. O CSV acrescenta `telefone_ligacao`, `telefone_whatsapp`, `email`, `telefone_nao_normalizado`, `email_invalido`, `contato_fonte`, `contato_fonte_cnpjs`, `contato_dataset_store`, `contato_coletado_em` e `contato_supressao_status`. A proveniência identifica a fonte oficial, os CNPJs de estabelecimento que forneceram os dados, o arquivo DuckDB e o instante de extração. O DuckDB atual não preserva a partição original por linha; portanto, não se declara uma partição CSV específica como origem.
+
+O enriquecedor consulta `JARVIS_PROSPECTO_OUTREACH_DB` (ou o banco local padrão) em modo somente leitura. Bloqueios por empresa, canal e destino são respeitados: um telefone bloqueado para ligação pode continuar disponível para WhatsApp somente se esse canal não estiver bloqueado. Se o banco não existir e não tiver sido explicitamente configurado, o status será `nao_verificado`; isso não significa autorização para contato. Se um caminho for explicitamente informado e estiver ausente, o processo falha fechado. O enriquecimento não aprova base legal, não substitui revisão LGPD e não envia mensagens.
+
+### Gerar amostra estratificada para revisão humana
+
+Para uma primeira validação comercial, gere uma amostra reproduzível com cinco empresas por município e setores principais distintos:
+
+```bash
+PYTHONPATH="$PWD" python scripts/prospecto_review_sample.py \
+  --campaign-csv artifacts/prospecto/campanha-contatos.csv \
+  --out artifacts/prospecto/revisao-humana-20.csv \
+  --manifest artifacts/prospecto/revisao-humana-20.json
+```
+
+A seleção deduplica por CNPJ, distribui a escolha em rodízio entre municípios, exige um setor principal distinto por empresa e prioriza disponibilidade simultânea de telefone e e-mail, depois score de fit/confiança. Se não conseguir cumprir todas as cotas, falha sem publicar CSV ou manifesto parcial. O manifesto inclui SHA-256 da origem e do resultado, regras de seleção, distribuição e limitações.
+A execução pode ser encadeada no mesmo comando da campanha, sem alterar a descoberta nem a qualificação:
+
+```bash
+PYTHONPATH="$PWD" python scripts/prospecto_run.py \
+  --campaign config/prospecting/campaigns/jarvis-prospecto-grande-florianopolis.json \
+  --store "$HOME/JarvisData/prospecting/2026-11/prospecto-2026-11.duckdb" \
+  --preset todos-os-setores-grande-florianopolis \
+  --out artifacts/prospecto \
+  --enrich-contacts --review-sample
+```
+
+`--enrich-contacts` exige `--store`, consulta o banco de não contato configurado em `JARVIS_PROSPECTO_OUTREACH_DB` (ou o caminho local padrão) e cria um CSV separado. `--review-sample` exige `--enrich-contacts`. O pipeline mantém o CSV original da campanha, o CSV enriquecido e a amostra de revisão como artefatos distintos. Os caminhos de revisão existentes nunca são sobrescritos; use outro diretório para uma nova rodada e preservar qualquer anotação humana anterior.
+
+O CSV inclui campos para decisão comercial, responsável, observações e próximo passo. `contato_autorizado` começa sempre como `não`; a amostra é apenas para validação humana, não uma autorização de prospecção. O score de fit não representa intenção de compra: na campanha atual todos os registros têm a mesma pontuação e não há sinal de intenção validado.
 
 
 ## 8. Demand matching: B2B, B2C and C2B
@@ -238,3 +350,119 @@ Sem relay e credenciais configurados, o despacho falha fechado. A implementaçã
 Prospecto now supports private demand requests in addition to company discovery. See [Demand matching](JARVIS_PROSPECTO_DEMAND_MATCHING.md) for the request contracts, MCP tools, privacy rules and current source limitations.
 
 The Android profile capability is `prospecting.demand.manage`. Existing paired sessions do not inherit it; re-pair the `termux_jarvis` profile after deploying the change.
+
+## Enriquecimento OSINT passivo de domínios
+
+O módulo app/application/prospecting/osint_enrichment.py executa uma primeira camada de OSINT empresarial sobre domínios já declarados no CSV de contatos:
+- site: domínio informado no cadastro/campanha;
+- domínio de e-mail corporativo: somente quando não pertence à lista de provedores públicos/gratuitos conhecidos.
+
+O módulo não adivinha domínios a partir da razão social. Domínio derivado de e-mail é uma associação candidata (pode pertencer a contabilidade, agência ou fornecedor), não prova de propriedade da empresa.
+
+Para cada domínio:
+1. Registra a origem como domain_candidate.
+2. Consulta A/AAAA pelo resolvedor do sistema e persiste somente IPs globalmente roteáveis.
+3. Só faz GET HTTPS da página inicial quando há resposta DNS pública; não segue redirecionamentos.
+4. Compara CNPJ e tokens do nome empresarial com o HTML, classificando a identidade como cnpj_match, name_match ou unverified.
+5. Consulta RDAP e persiste apenas nome do domínio, status, nameservers e datas de eventos. Entidades/vCards e contatos pessoais são descartados.
+
+A evidência é append-only em SQLite, com deduplicação por fingerprint, hash SHA-256, URL/origem, data e confiança de associação entre o domínio e o CNPJ (não a confiabilidade técnica isolada da resposta DNS/RDAP). O CSV de entrada nunca é alterado. Nenhuma mensagem, formulário ou ligação é enviada.
+
+Execução-piloto (padrão limitado a 20 empresas):
+
+\`\`\`bash
+proot-distro login debian -- bash -lc '
+cd /data/data/com.termux/files/home/Jarvis_Xerife_repo
+V=/data/data/com.termux/files/home/.venvs/jarvis-prospecto/bin/python
+PYTHONPATH="$PWD" "$V" scripts/prospecto_osint.py \
+  --input artifacts/prospecto/ARQUIVO-contatos.csv \
+  --limit 20 \
+  --store /data/data/com.termux/files/home/JarvisData/prospecting/2026-11/osint/evidence.sqlite3 \
+  --out /data/data/com.termux/files/home/JarvisData/prospecting/2026-11/osint/pilot-report.json \
+  --evidence-out /data/data/com.termux/files/home/JarvisData/prospecting/2026-11/osint/pilot-evidence.csv
+'
+\`\`\`
+
+Aumentar --limit é uma decisão explícita. A coleta é sequencial, com intervalo mínimo entre requisições HTTP. O banco pode ser reutilizado em execuções posteriores; evidências idênticas não são duplicadas.
+
+Limitações desta primeira versão:
+- Não executa descoberta por buscadores, redes sociais, scraping de páginas internas nem consultas a dados pessoais.
+- Não consulta PNCP ainda: o endpoint público documentado de contratos é orientado por data de publicação e órgão; não foi confirmado um filtro direto por CNPJ do fornecedor que permita uma busca eficiente e completa por empresa. Não se fará varredura nacional de contratos como substituto.
+- DNS A/AAAA é resolvido pelo sistema; MX, TXT/SPF, DKIM e DMARC ficam para a próxima extensão.
+- Evidência domain_candidate não significa site oficial. Exigir correspondência por CNPJ/nome e revisão humana antes de promover domínio a oficial.
+
+## Verificação de dados por atributo e reforço de fontes
+
+O fluxo scripts/prospecto_verify_fields.py reforça cada atributo individualmente. Ele não substitui a linha da Receita nem escolhe automaticamente um vencedor entre fontes divergentes.
+
+### Modelo de evidências
+
+Cada observação é persistida em prospect_field_observations no SQLite de evidências, com:
+- CNPJ da empresa e CNPJ do estabelecimento que originou o valor, quando conhecido;
+- campo, valor original e valor normalizado;
+- identificador, família, nome e URL da fonte;
+- data de atualização declarada pela fonte e data em que o Jarvis observou o dado;
+- método de verificação, confiança rubricada e metadados de contexto.
+
+O ledger é append-only e deduplica a mesma observação. O relatório agrega duas visões:
+- fields: visão da empresa, incluindo contatos de filiais;
+- establishments: visão individual por CNPJ de estabelecimento.
+
+O enriquecimento de contatos exporta contato_telefone_origens e contato_email_origens, mapeando cada telefone/e-mail para os estabelecimentos de onde foi extraído. Isso evita comparar o telefone de uma filial com o de outra como se fossem valores contraditórios.
+
+### Fontes integradas
+
+1. Receita Federal — DuckDB local: CnpjSnapshotProvider consulta o CNPJ exato e acrescenta razão social, nome fantasia, situação cadastral, endereço, CEP, município, UF, CNAE, telefones e e-mail. A data de referência é a competência mensal do snapshot, não a hora da consulta.
+2. CNPJ.ws — API pública: complementa os campos cadastrais e fornece estabelecimento.atualizado_em. A API tem limite de 3 consultas/minuto; o Jarvis usa intervalo padrão de 21 segundos, registra tentativas no SQLite e aplica cooldown de 60 segundos após HTTP 429. Resultados consultados recentemente são reutilizados. A própria CNPJ.ws declara defasagem máxima de até 45 dias; ela compartilha linhagem de registros públicos com a Receita e, portanto, pertence à mesma família de fonte para fins de corroboracao.
+3. Site e domínio de e-mail corporativo: o observador tenta o site informado ou, na ausência dele, um domínio candidato extraído de e-mail não pertencente a provedor público. Consulta DNS público, verifica robots.txt, limita a coleta à homepage e até três páginas internas de contato/sobre no mesmo host HTTPS, não segue redirecionamentos e coleta tel:, mailto:, texto visível e JSON-LD. A página só é considerada fonte corporativa confirmada quando há correspondência de CNPJ; correspondência apenas nominal continua como candidata para revisão.
+
+Não há chamadas telefônicas, testes de WhatsApp, envio de e-mails ou submissão de formulários. Encontrar um telefone em uma página não prova que ele esteja ativo. Para telefone/e-mail extraído de site, a idade fica como desconhecida quando a página não publica Last-Modified; quando esse cabeçalho existe, ele é registrado como data da página, não como prova de validação do contato.
+
+### Estados de avaliação
+
+| Estado | Significado |
+|---|---|
+| corroborated | Mesmo valor observado por famílias de fontes independentes e atuais |
+| single_source | Um único valor atual, sem corroboração independente |
+| multiple_values_across_establishments | Contatos distintos pertencem a filiais diferentes |
+| multiple_values_same_source / multiple_values_same_family | A fonte ou família registra vários valores; não é necessariamente conflito |
+| multiple_contact_values | Há vários telefones/e-mails atuais; são candidatos de contato, não conflito por si só |
+| same_family_conflict | Fontes da mesma linhagem discordam em atributo de valor único |
+| conflict | Famílias independentes discordam em atributo de valor único |
+| stale | A evidência ultrapassou a janela de atualidade do campo |
+| unverified_candidate | O valor foi observado, mas a identidade do domínio/fonte ainda não foi confirmada |
+| age_unknown / no_data | Não há data confiável de referência / não há observação |
+
+Janelas iniciais: telefone e e-mail 60 dias; site 90; endereço/CEP/cidade 180; razão social e CNAE 365; situação cadastral 30. São políticas conservadoras configuráveis no módulo, não garantias de validade operacional. recommended_value(s) são sugestões de revisão; automatic_replacement_allowed permanece sempre false.
+
+### Execução no Termux
+
+Gere primeiro um CSV enriquecido que contenha os mapas de origem por telefone/e-mail:
+
+    proot-distro login debian -- bash -lc '
+    cd /data/data/com.termux/files/home/Jarvis_Xerife_repo
+    V=/data/data/com.termux/files/home/.venvs/jarvis-prospecto/bin/python
+    PYTHONPATH="$PWD" "$V" scripts/prospecto_enrich_contacts.py \
+      --campaign-csv artifacts/prospecto/CAMPANHA.csv \
+      --store /data/data/com.termux/files/home/JarvisData/prospecting/2026-11/prospecto-2026-11.duckdb \
+      --out /data/data/com.termux/files/home/JarvisData/prospecting/2026-11/verification/contacts-with-origins.csv
+    '
+
+Depois execute a verificação da amostra:
+
+    proot-distro login debian -- bash -lc '
+    cd /data/data/com.termux/files/home/Jarvis_Xerife_repo
+    V=/data/data/com.termux/files/home/.venvs/jarvis-prospecto/bin/python
+    PYTHONPATH="$PWD" "$V" scripts/prospecto_verify_fields.py \
+      --input /data/data/com.termux/files/home/JarvisData/prospecting/2026-11/verification/contacts-with-origins.csv \
+      --limit 20 \
+      --cnpj-store /data/data/com.termux/files/home/JarvisData/prospecting/2026-11/prospecto-2026-11.duckdb \
+      --website \
+      --store /data/data/com.termux/files/home/JarvisData/prospecting/2026-11/verification/field-evidence.sqlite3 \
+      --out /data/data/com.termux/files/home/JarvisData/prospecting/2026-11/verification/field-assessment.json \
+      --assessment-csv /data/data/com.termux/files/home/JarvisData/prospecting/2026-11/verification/field-assessment.csv
+    '
+
+A execução pode ser particionada com --limit N e --offset M; use o mesmo SQLite de evidências entre lotes. A API CNPJ.ws é opt-in: acrescente --cnpjws para consultá-la. Em uma seleção de 20 CNPJs, o intervalo público representa aproximadamente 6–7 minutos. Não executar em massa para dezenas de milhares de empresas usando o endpoint público.
+
+O CSV de avaliação contém linhas de escopo company e establishment, com todos os candidatos e seus detalhes de proveniência. A linha original da campanha e o CSV de contatos não são modificados.

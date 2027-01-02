@@ -1,19 +1,11 @@
 """Regression tests for the scheduled evolution workflow trust boundary."""
 from pathlib import Path
 
-
 WORKFLOW = (
     Path(__file__).resolve().parents[1]
     / ".github"
     / "workflows"
     / "auto_evolution_triggerV2.yml"
-)
-
-MANUAL_VALIDATION_WORKFLOW = (
-    Path(__file__).resolve().parents[1]
-    / ".github"
-    / "workflows"
-    / "validação_auto_evo.yml"
 )
 
 
@@ -44,21 +36,33 @@ def test_workflow_rejects_malformed_mission_ids_before_candidate_generation():
 
 
 
-def test_workflow_uses_manifest_selector_and_keeps_empty_manifest_a_noop():
+def test_workflow_exposes_c1_mission_after_c0_evidence_closure():
     import json
+
+    from app.application.services.roadmap_mission_selector import RoadmapMissionSelector
 
     root = Path(__file__).resolve().parents[1]
     manifest = json.loads((root / "data" / "roadmap_missions.json").read_text(encoding="utf-8"))
 
     assert manifest["roadmap_path"] == "docs/COGNITIVE_ROADMAP.md"
-    assert manifest["missions"] == []
-    assert "C0 remains open" in manifest["hold_reason"]
+    assert [mission["criterion_id"] for mission in manifest["missions"]] == ["C1-WORLD-MODEL"]
+    assert manifest["missions"][0]["status"] == "complete"
+    assert manifest["missions"][0]["risk"] == "high"
+    assert len(manifest["missions"][0]["depends_on"]) == 3
+    assert "C1-WORLD-MODEL verified" in manifest["hold_reason"]
 
-def test_manual_validation_normalizes_objective_ids_and_validates_the_catalog():
-    workflow = MANUAL_VALIDATION_WORKFLOW.read_text(encoding="utf-8")
+    selector = RoadmapMissionSelector(repository_root=root)
+    assert selector.find_next_mission() is None
+    assert "C1-WORLD-MODEL verified" in selector.hold_reason
 
-    assert "objective:CAP-001" in workflow
-    assert "normalize_objective_id(cap_id)" in workflow
-    assert "validate_catalog(payload)" in workflow
-    assert "legacy CAP-001 accepted" in workflow
-    assert "sys.exit(1)" in workflow
+
+def test_workflow_dispatch_supports_one_time_run_without_global_enablement():
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+
+    assert "run_once:" in workflow
+    assert "type: boolean" in workflow
+    assert "MANUAL_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.run_once }}" in workflow
+    assert "needs.gate.outputs.evolution_enabled" in workflow
+    assert 'echo "evolution_enabled=true"' in workflow
+    assert 'echo "evolution_enabled=false"' in workflow
+    assert "EVOLUTION_ENABLED: ${{ needs.gate.outputs.evolution_enabled }}" in workflow

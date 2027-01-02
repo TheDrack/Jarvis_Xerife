@@ -13,10 +13,15 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
 from jsonschema import Draft202012Validator, ValidationError
 
+from app.domain.models.capability_alias_registry import (
+    AliasRegistryError,
+    CapabilityAliasRegistry,
+)
 from app.domain.tools.host_selection import (
     GapReason,
     implementation_order_key,
@@ -103,6 +108,9 @@ class ToolDispatcher:
         resolver: Optional[Callable[[str], Any]] = None,
         authorizer: Any = None,
         event_sink: Optional[Callable[[ToolExecutionEvent], None]] = None,
+        capability_alias_registry: CapabilityAliasRegistry | None = None,
+        gateway: Any = None,
+        guarantee_hooks: Any = None,
         max_idempotency_entries: int = 10000,
     ) -> None:
         self.registry = registry
@@ -113,6 +121,18 @@ class ToolDispatcher:
         self._resolver = resolver
         self._authorizer = authorizer
         self._event_sink = event_sink
+        self._capability_alias_registry = capability_alias_registry
+        # Fail-closed tool gateway (OpenBot P0, slice 2). None means no
+        # gateway is attached and dispatch keeps its current behaviour.
+        # A gateway is duck-typed: it needs an evaluate(tool_id, *,
+        # effect=...) method returning a verdict with .allowed/.reason.
+        self._gateway = gateway
+        # Hooks-garantia (fila C, fatia 2): registro opcional de
+        # convenções pré/pós-ação (app.domain.orchestration.
+        # guarantee_hooks). None mantém o comportamento atual; com
+        # registro, block/confirm sem confirmação impede a execução e
+        # qualquer falha de avaliação também impede (fail-closed).
+        self._guarantee_hooks = guarantee_hooks
         self._max_idempotency_entries = max(1, int(max_idempotency_entries))
         self._lock = threading.RLock()
         self._inflight: dict[tuple[str, str, str, str, str, str, str], str] = {}
@@ -141,12 +161,41 @@ class ToolDispatcher:
         )
         started = time.monotonic()
         started_at = datetime.now(timezone.utc)
+        capability_alias: str | None = None
+        capability_intent: str | None = None
+        canonical_capability: str | None = None
+
+        def finish(
+            request_envelope: ToolRequest,
+            manifest: ToolManifest | None,
+            started_at_monotonic: float,
+            request_started_at: Any,
+            result: ToolResult,
+            authorization_decision: ToolAuthorizationDecision | None = None,
+            *,
+            capability: Optional[str] = None,
+            implementation: Optional[_SelectedImplementation] = None,
+        ) -> ToolResult:
+            return self._finish(
+                request_envelope,
+                manifest,
+                started_at_monotonic,
+                request_started_at,
+                result,
+                authorization_decision,
+                capability_alias=capability_alias,
+                capability_intent=capability_intent,
+                capability_id=canonical_capability,
+                capability=capability,
+                implementation=implementation,
+            )
+
         try:
             manifest = self.registry.get(
                 envelope.tool_id, envelope.tool_version
             )
         except ValueError as exc:
-            return self._finish(
+            return finish(
                 envelope,
                 None,
                 started,
@@ -160,7 +209,7 @@ class ToolDispatcher:
             )
 
         if manifest is None:
-            return self._finish(
+            return finish(
                 envelope,
                 None,
                 started,
@@ -177,11 +226,41 @@ class ToolDispatcher:
         requested_capability = envelope.capability
         if requested_capability is None and len(manifest.capabilities) == 1:
             requested_capability = manifest.capabilities[0]
-        if (
-            requested_capability is None
-            or requested_capability not in manifest.capabilities
-        ):
-            return self._finish(
+            canonical_capability = requested_capability
+            envelope = envelope.model_copy(update={"capability": canonical_capability})
+        elif requested_capability in manifest.capabilities:
+            canonical_capability = requested_capability
+        elif requested_capability and self._capability_alias_registry is not None:
+            capability_alias = requested_capability
+            try:
+                alias_binding, alias_capability = self._capability_alias_registry.resolve(
+                    requested_capability
+                )
+            except AliasRegistryError:
+                return finish(
+                    envelope, manifest, started, started_at,
+                    self._failure(
+                        envelope, "rejected", "capability_not_declared",
+                        "A capability solicitada não está declarada nem possui alias registrado.",
+                    ),
+                )
+            capability_alias = alias_binding.alias
+            capability_intent = alias_binding.intent
+            canonical_capability = alias_capability.capability_id
+            if canonical_capability not in manifest.capabilities:
+                return finish(
+                    envelope, manifest, started, started_at,
+                    self._failure(
+                        envelope, "rejected", "capability_not_declared",
+                        "O alias resolve para uma capability não declarada neste manifesto.",
+                    ),
+                )
+            requested_capability = canonical_capability
+            envelope = envelope.model_copy(update={"capability": canonical_capability})
+        else:
+            if requested_capability and self._capability_alias_registry is not None:
+                capability_alias = requested_capability
+            return finish(
                 envelope,
                 manifest,
                 started,
@@ -193,8 +272,43 @@ class ToolDispatcher:
                     "A requisição precisa indicar uma capability declarada no manifesto.",
                 ),
             )
+        # Fail-closed tool gateway (OpenBot P0, slice 2): when a gateway is
+        # attached, it decides before any handler runs. A dispatcher without
+        # an attached gateway keeps its current behaviour; a gateway with no
+        # policy denies every call. Any evaluation failure also denies.
+        # Lazy import: app.multiagent.__init__ is heavy and must not be
+        # pulled in by the toolbox at module import time. The import itself
+        # is inside the fail-closed try: if the gateway module cannot be
+        # loaded, the call is denied instead of proceeding ungated.
+        if self._gateway is not None:
+            try:
+                from app.multiagent.tool_gateway import evaluate_gateway_for_dispatch
+
+                gateway_decision = evaluate_gateway_for_dispatch(
+                    self._gateway, envelope.tool_id, risk_level=manifest.risk_level
+                )
+            except Exception as exc:  # noqa: BLE001 - fail closed on any gateway fault
+                gateway_decision = SimpleNamespace(
+                    allowed=False,
+                    reason="evaluation_error",
+                    detail=f"gateway unavailable: {exc}",
+                )
+            if not gateway_decision.allowed:
+                return finish(
+                    envelope,
+                    manifest,
+                    started,
+                    started_at,
+                    self._failure(
+                        envelope,
+                        "rejected",
+                        "gateway_denied",
+                        f"Tool gateway denied {envelope.tool_id}: "
+                        f"{gateway_decision.reason} ({gateway_decision.detail})",
+                    ),
+                )
         if not manifest.enabled:
-            return self._finish(
+            return finish(
                 envelope,
                 manifest,
                 started,
@@ -207,7 +321,7 @@ class ToolDispatcher:
             fnmatch.fnmatchcase(envelope.scope, pattern)
             for pattern in manifest.allowed_scopes
         ):
-            return self._finish(
+            return finish(
                 envelope,
                 manifest,
                 started,
@@ -224,7 +338,7 @@ class ToolDispatcher:
             manifest, envelope.arguments
         )
         if validation_error:
-            return self._finish(
+            return finish(
                 envelope,
                 manifest,
                 started,
@@ -234,8 +348,22 @@ class ToolDispatcher:
                 ),
             )
 
+        # Hooks-garantia pré-ação: convenções permanentes como
+        # checagem executável, depois de schema e antes de
+        # aprovação/autorização/execução. confirmed vem da referência
+        # de aprovação presente; o gate de approval abaixo continua
+        # exigindo a verificação completa — hook não substitui gate.
+        hook_context = None
+        if self._guarantee_hooks is not None:
+            hook_context, hook_failure = self._evaluate_guarantee_hooks(
+                envelope, manifest, phase="pre"
+            )
+            if hook_failure is not None:
+                return finish(
+                    envelope, manifest, started, started_at, hook_failure
+                )
         if manifest.risk_level != "read_only" and not envelope.approval_id:
-            return self._finish(
+            return finish(
                 envelope,
                 manifest,
                 started,
@@ -248,7 +376,7 @@ class ToolDispatcher:
                 ),
             )
         if manifest.requires_idempotency_key and not envelope.idempotency_key:
-            return self._finish(
+            return finish(
                 envelope,
                 manifest,
                 started,
@@ -319,7 +447,7 @@ class ToolDispatcher:
                     if completed is not None:
                         completed_digest, previous = completed
                         if completed_digest != idempotency_digest:
-                            return self._finish(
+                            return finish(
                                 envelope,
                                 manifest,
                                 started,
@@ -340,14 +468,14 @@ class ToolDispatcher:
                                 "request_id": envelope.request_id,
                             }
                         )
-                        return self._finish(
+                        return finish(
                             envelope, manifest, started, started_at, duplicate
                         )
 
                     inflight_digest = self._inflight.get(idempotency_ref)
                     if inflight_digest is not None:
                         if inflight_digest != idempotency_digest:
-                            return self._finish(
+                            return finish(
                                 envelope,
                                 manifest,
                                 started,
@@ -359,7 +487,7 @@ class ToolDispatcher:
                                     "A idempotency_key já está em uso com argumentos diferentes.",
                                 ),
                             )
-                        return self._finish(
+                        return finish(
                             envelope,
                             manifest,
                             started,
@@ -598,7 +726,29 @@ class ToolDispatcher:
                     self._inflight.pop(idempotency_ref, None)
 
         self._record_circuit_result(manifest, result, operation_started)
-        return self._finish(
+        # Hooks-garantia pós-ação: só sobre sucesso declarado. Block
+        # aqui não desfaz efeito já ocorrido; impede declarar a ação
+        # concluída e retém a saída até a convenção ser satisfeita.
+        if (
+            hook_context is not None
+            and result.success
+            and self._guarantee_hooks is not None
+        ):
+            _, hook_failure = self._evaluate_guarantee_hooks(
+                envelope,
+                manifest,
+                phase="post",
+                context=hook_context,
+                outcome={"success": True, "status": result.status},
+            )
+            if hook_failure is not None:
+                result = hook_failure
+                # O sucesso bloqueado no pós não pode voltar como
+                # duplicata idempotente numa repetição da mesma chave.
+                if idempotency_ref is not None:
+                    with self._lock:
+                        self._completed.pop(idempotency_ref, None)
+        return finish(
             envelope,
             manifest,
             started,
@@ -608,6 +758,73 @@ class ToolDispatcher:
             capability=requested_capability,
             implementation=implementation,
         )
+
+    def _evaluate_guarantee_hooks(
+        self,
+        envelope: ToolRequest,
+        manifest: ToolManifest,
+        *,
+        phase: str,
+        context: Any = None,
+        outcome: dict | None = None,
+    ) -> tuple[Any, ToolResult | None]:
+        """Avalia hooks-garantia; devolve (contexto, falha|None).
+
+        Qualquer falha de avaliação (registro malformado, import,
+        exceção fora do registro) vira rejeição fail-closed: hook que
+        quebra não libera a ação em silêncio.
+        """
+        try:
+            from app.domain.orchestration.guarantee_hooks import (
+                KIND_TOOL_CALL,
+                ActionContext,
+                HookDecision,
+            )
+
+            if context is None:
+                context = ActionContext(
+                    action=envelope.tool_id,
+                    kind=KIND_TOOL_CALL,
+                    risk=manifest.risk_level,
+                    arguments=dict(envelope.arguments or {}),
+                    confirmed=bool(envelope.approval_id),
+                    # Principal só é conhecido após autorização; não
+                    # rotular task_id como ator na trilha do hook.
+                    actor="",
+                )
+            if phase == "pre":
+                evaluation = self._guarantee_hooks.evaluate_pre(context)
+            else:
+                evaluation = self._guarantee_hooks.evaluate_post(
+                    context, outcome or {}
+                )
+            if evaluation.decision is HookDecision.ALLOW:
+                return context, None
+            if evaluation.decision is HookDecision.CONFIRM:
+                code = "hook_confirmation_required"
+                status = "rejected" if phase == "pre" else "failed"
+                message = (
+                    "Hooks-garantia exigem confirmação antes de "
+                    f"executar: {evaluation.summary()}"
+                )
+            else:
+                code = (
+                    "hook_blocked" if phase == "pre" else "hook_post_blocked"
+                )
+                status = "rejected" if phase == "pre" else "failed"
+                message = (
+                    "Hooks-garantia bloquearam a ação: "
+                    f"{evaluation.summary()}"
+                )
+            return context, self._failure(envelope, status, code, message)
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            return context, self._failure(
+                envelope,
+                "rejected" if phase == "pre" else "failed",
+                "hook_evaluation_failed",
+                "Avaliação de hooks-garantia falhou; ação bloqueada "
+                f"({type(exc).__name__}).",
+            )
 
     def _select_implementation(
         self,
@@ -862,12 +1079,15 @@ class ToolDispatcher:
     def _finish(
         self,
         request: ToolRequest,
-        manifest: Optional[ToolManifest],
+        manifest: ToolManifest | None,
         started: float,
         started_at: Any,
         result: ToolResult,
-        authorization_decision: Optional[ToolAuthorizationDecision] = None,
+        authorization_decision: ToolAuthorizationDecision | None = None,
         *,
+        capability_alias: str | None = None,
+        capability_intent: str | None = None,
+        capability_id: str | None = None,
         capability: Optional[str] = None,
         implementation: Optional[_SelectedImplementation] = None,
     ) -> ToolResult:
@@ -895,6 +1115,9 @@ class ToolDispatcher:
             request_id=request.request_id,
             correlation_id=request.correlation_id,
             tool_id=request.tool_id,
+            capability_alias=capability_alias,
+            capability_intent=capability_intent,
+            capability_id=capability_id,
             tool_version=manifest.version if manifest else None,
             provider=manifest.provider if manifest else None,
             capability=result.capability,

@@ -1,0 +1,14 @@
+# Artefatos de build e material local — nunca commitar
+build/
+*.apk
+*.idsig
+*.jar
+*.class
+*.dex
+*.p12
+*.jks
+*.keystore
+*.pass
+res/raw/laser_tls.p12
+assets/jarvis-input-helper.jar
+__pycache__/

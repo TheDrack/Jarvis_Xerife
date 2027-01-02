@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,13 @@ sys.path.insert(0, str(_REPO_ROOT))
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import TextContent
 
+from app.adapters.edge.set_of_marks import (
+    annotate_image,
+    build_marks,
+    marks_fingerprint,
+    resolve_mark,
+    verify_mark_still_valid,
+)
 from app.adapters.edge.visual_navigation_adapter import VisualNavigationAdapter
 from app.adapters.edge.background_window_input import click_window_background
 from app.adapters.edge.jarvis_agent_status import set_agent_cursor_target, tracked_action
@@ -471,20 +479,17 @@ def press_key(key: str) -> list[Any]:
     return _content(_observe_after_action({"success": True, "status": "key_pressed", "key": normalized}))
 
 
-@mcp.tool()
-@tracked_action("Lendo ÃƒÂ¡rvore de acessibilidade")
-def read_accessibility_tree(window_title_contains: str = "", max_elements: int = 120) -> dict[str, Any]:
-    """Read visible Windows UI Automation elements before resorting to pixel coordinates.
-
-    Requires optional pywinauto. Returns names, roles, automation IDs and screen rectangles.
-    """
+def _read_accessibility_windows(
+    window_title_contains: str = "", max_elements: int = 120
+) -> dict[str, Any]:
+    """Lê a árvore UIA no formato consumido por read_accessibility_tree e pelas marcas."""
     try:
         from pywinauto import Desktop
     except ImportError:
         return {
             "success": False,
             "status": "dependency_missing",
-            "message": "Instale pywinauto para leitura da ÃƒÂ¡rvore UI Automation.",
+            "message": "Instale pywinauto para leitura da árvore UI Automation.",
         }
 
     needle = window_title_contains.casefold().strip()
@@ -513,6 +518,119 @@ def read_accessibility_tree(window_title_contains: str = "", max_elements: int =
         except Exception:
             continue
     return {"success": True, "windows": windows}
+
+
+@mcp.tool()
+@tracked_action("Lendo árvore de acessibilidade")
+def read_accessibility_tree(window_title_contains: str = "", max_elements: int = 120) -> dict[str, Any]:
+    """Read visible Windows UI Automation elements before resorting to pixel coordinates.
+
+    Requires optional pywinauto. Returns names, roles, automation IDs and screen rectangles.
+    """
+    return _read_accessibility_windows(window_title_contains, max_elements)
+
+
+# Snapshot de marcas: uso único e validade curta. O modelo escolhe o número;
+# a execução reconfere a árvore fresca e falha fechado se o alvo mudou.
+_MARK_SNAPSHOT: dict[str, Any] = {}
+_MARK_SNAPSHOT_TTL_SECONDS = 30.0
+
+
+@mcp.tool(structured_output=False)
+@tracked_action("Observando tela com marcas numeradas")
+def observe_screen_marked(window_title_contains: str = "", max_marks: int = 60) -> list[Any]:
+    """Capture the desktop with numbered marks on real accessibility controls.
+
+    Each number is a UI Automation control (name/type/rectangle in the marks
+    list). Pick a number and call click_mark; only actionable marks (unique
+    name, enabled) can be clicked, semantically, never by raw coordinate.
+    """
+    tree = _read_accessibility_windows(window_title_contains, max_elements=300)
+    if not tree.get("success"):
+        return _content(tree)
+    image = navigator._capture()
+    marks = build_marks(
+        tree["windows"],
+        max_marks=max_marks,
+        viewport=(0, 0, image.width, image.height),
+    )
+    annotated = annotate_image(image, marks)
+    observation = navigator._save_observation(annotated)
+    _MARK_SNAPSHOT.clear()
+    _MARK_SNAPSHOT.update({
+        "marks": marks,
+        "fingerprint": marks_fingerprint(marks),
+        "window_title_contains": window_title_contains,
+        "created_monotonic": time.monotonic(),
+    })
+    return _content({
+        "success": True,
+        "status": "observed_marked",
+        "message": (
+            f"{len(marks)} marca(s) numerada(s); "
+            f"{sum(1 for m in marks if m['actionable'])} acionável(is). "
+            "Escolha um mark_id acionável e chame click_mark em até 30s."
+        ),
+        "marks": marks,
+        "fingerprint": _MARK_SNAPSHOT["fingerprint"],
+        **observation,
+    })
+
+
+@mcp.tool(structured_output=False)
+@tracked_action("Clicando marca numerada")
+def click_mark(mark_id: int, expected_name_after: str = "") -> list[Any]:
+    """Click the actionable mark chosen from the latest observe_screen_marked.
+
+    Fail-closed: expired/used snapshot, non-actionable mark, or a target that
+    moved, vanished or became ambiguous in a fresh accessibility read all
+    refuse the click and ask for a new observation. Execution is the semantic
+    accessibility click; raw coordinates are never used.
+    """
+    snapshot = dict(_MARK_SNAPSHOT)
+    _MARK_SNAPSHOT.clear()  # uso único, mesmo em falha
+    if not snapshot:
+        return _content({
+            "success": False,
+            "status": "no_mark_snapshot",
+            "message": "Observe com observe_screen_marked antes de clicar uma marca.",
+        })
+    age = time.monotonic() - float(snapshot.get("created_monotonic", 0))
+    if age > _MARK_SNAPSHOT_TTL_SECONDS:
+        return _content({
+            "success": False,
+            "status": "mark_snapshot_expired",
+            "message": "Snapshot de marcas expirado; observe novamente.",
+        })
+    mark, error = resolve_mark(snapshot["marks"], int(mark_id))
+    if mark is None:
+        return _content({
+            "success": False,
+            "status": error,
+            "message": "Marca inexistente ou não acionável; observe novamente e escolha outra.",
+        })
+    fresh = _read_accessibility_windows(
+        snapshot.get("window_title_contains", ""), max_elements=300
+    )
+    if not fresh.get("success"):
+        return _content(fresh)
+    valid, reason = verify_mark_still_valid(mark, fresh["windows"])
+    if not valid:
+        return _content({
+            "success": False,
+            "status": reason,
+            "message": "O alvo mudou desde a observação; observe novamente antes de clicar.",
+            "mark": mark,
+        })
+    _show_agent_target(mark["center"][0], mark["center"][1])
+    result = navigator.click_accessibility(
+        mark["name"],
+        mark["window_title"],
+        mark["control_type"],
+        expected_name_after,
+        2.0,
+    )
+    return _content({**result, "mark_id": mark["mark_id"], "mark_name": mark["name"]})
 
 
 # Read-only local network discovery tools; they never send active probes.

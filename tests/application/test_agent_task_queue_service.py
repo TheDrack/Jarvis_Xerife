@@ -228,3 +228,254 @@ def test_get_task_owner_returns_persisted_owner():
     }
 
     assert service.get_task_owner("task-42") == "owner-42"
+
+
+def test_owns_active_attempt_checks_agent_fence_and_live_lease():
+    service, connection = _ownership_service_with_connection()
+    connection.execute.return_value.scalar_one.return_value = True
+
+    owned = service.owns_active_attempt(
+        "task-1", "worker-1", "00000000-0000-0000-0000-000000000001"
+    )
+
+    statement = str(connection.execute.call_args.args[0]).lower()
+    params = connection.execute.call_args.args[1]
+    assert owned is True
+    assert "assigned_agent_id" in statement
+    assert "attempt_id" in statement
+    assert "lease_expires_at > now()" in statement
+    assert params == {
+        "task_id": "task-1", "agent_id": "worker-1",
+        "attempt_id": "00000000-0000-0000-0000-000000000001",
+    }
+
+
+def test_owns_active_attempt_returns_false_for_stale_attempt():
+    service, connection = _ownership_service_with_connection()
+    connection.execute.return_value.scalar_one.return_value = False
+
+    assert service.owns_active_attempt(
+        "task-1", "worker-1", "00000000-0000-0000-0000-000000000001"
+    ) is False
+
+
+def test_owns_active_attempt_rejects_empty_identity_before_database_call():
+    engine = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    service = AgentTaskQueueService(engine)
+    service.engine.connect = MagicMock(side_effect=AssertionError("DB must not be called"))
+
+    with pytest.raises(ValueError, match="task_id"):
+        service.owns_active_attempt("", "worker-1", "00000000-0000-0000-0000-000000000001")
+
+
+def test_renew_lease_uses_attempt_fence_and_requested_duration():
+    engine = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    service = AgentTaskQueueService(engine)
+    connection = MagicMock()
+    connection.execute.return_value.scalar_one.return_value = True
+    transaction = MagicMock()
+    transaction.__enter__.return_value = connection
+    engine.begin = MagicMock(return_value=transaction)
+
+    renewed = service.renew_lease(
+        "task-1", "worker-1", "00000000-0000-0000-0000-000000000001", 120
+    )
+
+    statement = str(connection.execute.call_args.args[0])
+    params = connection.execute.call_args.args[1]
+    assert renewed is True
+    assert "renew_jarvis_agent_task_lease" in statement
+    assert params == {
+        "task_id": "task-1", "agent_id": "worker-1",
+        "attempt_id": "00000000-0000-0000-0000-000000000001",
+        "lease_seconds": 120,
+    }
+
+
+def test_renew_lease_rejects_expired_or_stale_attempt():
+    engine = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    service = AgentTaskQueueService(engine)
+    connection = MagicMock()
+    connection.execute.return_value.scalar_one.return_value = False
+    transaction = MagicMock()
+    transaction.__enter__.return_value = connection
+    engine.begin = MagicMock(return_value=transaction)
+
+    assert service.renew_lease(
+        "task-1", "worker-1", "00000000-0000-0000-0000-000000000001"
+    ) is False
+
+
+def test_renew_lease_validates_duration_and_identifiers_before_database_call():
+    engine = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    service = AgentTaskQueueService(engine)
+    service.engine.begin = MagicMock(side_effect=AssertionError("DB must not be called"))
+
+    with pytest.raises(ValueError, match="lease_seconds"):
+        service.renew_lease("task-1", "worker-1", "attempt", 0)
+    with pytest.raises(ValueError, match="task_id"):
+        service.renew_lease(" ", "worker-1", "attempt", 90)
+
+
+# --- Queue observability (ADR-008 §5.7) -------------------------------------
+
+class _FakeMappings:
+    """Minimal stand-in for a SQLAlchemy MappingResult (iterable + .all())."""
+
+    def __init__(self, rows):
+        self._rows = rows
+
+    def __iter__(self):
+        return iter(self._rows)
+
+    def all(self):
+        return list(self._rows)
+
+
+class _FakeResult:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def mappings(self):
+        return _FakeMappings(self._rows)
+
+
+def _queue_health_service(rows):
+    """Service whose connection answers queue_health queries from `rows`.
+
+    `rows` maps a substring of the SQL statement to the list of row dicts
+    returned by ``mappings().all()`` for that query.
+    """
+    engine = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    service = AgentTaskQueueService(engine)
+    connection = MagicMock()
+
+    def _execute(statement, params=None):
+        text_statement = str(statement)
+        for marker, result_rows in rows.items():
+            if marker in text_statement:
+                return _FakeResult(result_rows)
+        raise AssertionError(f"unexpected queue_health query: {text_statement}")
+
+    connection.execute.side_effect = _execute
+    context = MagicMock()
+    context.__enter__.return_value = connection
+    engine.connect = MagicMock(return_value=context)
+    return service
+
+
+def test_queue_health_flags_orphaned_ready_task_without_eligible_worker(caplog):
+    service = _queue_health_service({
+        "group by status": [
+            {"status": "ready", "task_count": 1},
+        ],
+        "status = 'ready'": [
+            {
+                "task_id": "orphan-1",
+                "required_tools": ["repository_read"],
+                "age_seconds": 7200,
+            },
+        ],
+        "from public.jarvis_agents": [
+            {
+                "agent_id": "mini-1",
+                "available_tools": ["text_reasoning"],
+                "status": "available",
+                "active_tasks": 0,
+                "concurrency_limit": 1,
+            },
+        ],
+        "lease_expires_at <= now()": [],
+    })
+    with caplog.at_level("WARNING"):
+        snapshot = service.queue_health()
+
+    assert snapshot["ready_count"] == 1
+    assert snapshot["live_agents"] == 1
+    assert snapshot["ready_without_eligible_worker"] == ["orphan-1"]
+    assert snapshot["ready_without_eligible_count"] == 1
+    assert snapshot["orphaned_ready_count"] == 1
+    assert snapshot["orphaned_ready_tasks"][0]["task_id"] == "orphan-1"
+    assert snapshot["oldest_orphaned_ready_age_seconds"] == 7200
+    assert snapshot["stuck_count"] == 0
+    assert "orphan-1" in caplog.text
+
+
+def test_queue_health_does_not_flag_eligible_ready_task():
+    service = _queue_health_service({
+        "group by status": [
+            {"status": "ready", "task_count": 1},
+        ],
+        "status = 'ready'": [
+            {
+                "task_id": "task-1",
+                "required_tools": ["text_reasoning"],
+                "age_seconds": 7200,
+            },
+        ],
+        "from public.jarvis_agents": [
+            {
+                "agent_id": "mini-1",
+                "available_tools": '["text_reasoning"]',
+                "status": "available",
+                "active_tasks": 0,
+                "concurrency_limit": 1,
+            },
+        ],
+        "lease_expires_at <= now()": [],
+    })
+    snapshot = service.queue_health()
+
+    assert snapshot["ready_without_eligible_count"] == 0
+    assert snapshot["orphaned_ready_count"] == 0
+    assert snapshot["oldest_orphaned_ready_age_seconds"] is None
+
+
+def test_queue_health_flags_stuck_task_with_expired_lease(caplog):
+    service = _queue_health_service({
+        "group by status": [
+            {"status": "claimed", "task_count": 1},
+        ],
+        "status = 'ready'": [],
+        "from public.jarvis_agents": [],
+        "lease_expires_at <= now()": [
+            {
+                "task_id": "stuck-1",
+                "assigned_agent_id": "mini-1",
+                "lease_overdue_seconds": 600,
+            },
+        ],
+    })
+    with caplog.at_level("WARNING"):
+        snapshot = service.queue_health()
+
+    assert snapshot["stuck_count"] == 1
+    assert snapshot["stuck_tasks"][0]["task_id"] == "stuck-1"
+    assert snapshot["stuck_tasks"][0]["lease_overdue_seconds"] == 600
+    assert "stuck-1" in caplog.text
+
+
+def test_queue_health_rejects_non_postgres_engine():
+    engine = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+    service = AgentTaskQueueService(engine)
+    with pytest.raises(TaskQueueUnavailable):
+        service.queue_health()
+
+
+def test_claim_next_logs_recovered_expired_leases(caplog):
+    engine = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    service = AgentTaskQueueService(engine)
+    connection = MagicMock()
+    recover_result = MagicMock()
+    recover_result.scalar_one.return_value = 2
+    claim_result = MagicMock()
+    claim_result.mappings.return_value.first.return_value = None
+    connection.execute.side_effect = [recover_result, claim_result]
+    transaction = MagicMock()
+    transaction.__enter__.return_value = connection
+    engine.begin = MagicMock(return_value=transaction)
+
+    with caplog.at_level("WARNING"):
+        assert service.claim_next("mini-1") is None
+
+    assert "Recovered 2 agent task(s) with expired leases" in caplog.text

@@ -1,7 +1,24 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <uses-sdk tools:overrideLibrary="hev.socks5.tunnel" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Atualização interna de um toque (igual ao Remote): baixar o APK
+         da release oficial e abrir o instalador do Android, que pede a
+         confirmação final e a autorização por app. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Pagina de controle colada do Remote (31/12/2026): mesmas
+         permissoes do app Remote antigo, nada alem. Bluetooth so
+         quando ele pedir; botao e Wi-Fi direto primeiro. -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+    <uses-feature android:name="android.hardware.sensor.gyroscope" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- Usage Access remains a user-granted special app-op; this declaration does not grant it. -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
     <!-- Enables UID-to-package and app-label resolution across installed applications. -->
@@ -10,11 +27,23 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Só Android 8-9: gravar a resposta da âncora em Download via MediaStore.
+         No Android 10+ a coleção Downloads dispensa permissão. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Scanner QR do controle interno (migracao Remote->Mobile,
+         31/12/2026): pedida na hora de ler o QR do projetor,
+         negada declara motivo e o codigo digitado continua. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <!-- Android 11+: permite ao app enxergar o serviço de reconhecimento de voz. -->
     <queries>
         <intent>
@@ -25,6 +54,7 @@
         <package android:name="com.anthropic.claude" />
         <package android:name="com.google.android.apps.bard" />
         <package android:name="ai.x.grok" />
+        <package android:name="ai.qwenlm.chat.android" />
         <package android:name="ai.qwenlm.chat.android" />
         <package android:name="com.whatsapp" />
         <package android:name="com.Slack" />
@@ -37,8 +67,10 @@
     <application
         android:allowBackup="false"
         android:label="Jarvis Mobile"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:theme="@style/Theme.JarvisMobile"
         android:networkSecurityConfig="@xml/network_security_config"
         android:usesCleartextTraffic="true">
         <service
@@ -61,6 +93,19 @@
             android:name=".AccessibilityPairingActivity"
             android:exported="false"
             android:label="Jarvis Accessibility Pairing" />
+        <!-- Âncora de pareamento: exportada para a CLI do Termux lançar a
+             solicitação (extra grant_json); sem o extra, mostra a tela de
+             enrollment. A assinatura exige confirmação explícita do operador. -->
+        <activity
+            android:name=".PairingAnchorActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:label="Âncora de pareamento">
+            <intent-filter>
+                <action android:name="com.thedrack.jarvismobile.PAIRING_ANCHOR_REQUEST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
         <service
             android:name=".BridgeService"
             android:exported="false"
@@ -77,11 +122,88 @@
                 android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
                 android:value="false" />
         </service>
-        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
+        <!-- DOT: escuta local da wake word; microfone em primeiro plano
+             com notificação visível e ação de pausar. -->
+        <service
+            android:name=".DotService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+        <service
+            android:name=".DotTileService"
+            android:label="Jarvis DOT"
+            android:icon="@mipmap/ic_launcher"
+            android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".GamerTileService"
+            android:label="Jarvis Gamer"
+            android:icon="@mipmap/ic_launcher"
+            android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Rota provada pelo leitor de QR do Google (31/12/2026):
+                 QR do projetor -> link interno /remote/setup -> a
+                 pagina abre jarvisremote://connect. O Mobile registra
+                 o mesmo esquema (e o proprio jarvismobile) para
+                 receber dono/cliente no lugar do Remote antigo. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="jarvisremote" android:host="connect" />
+                <data android:scheme="jarvismobile" android:host="connect" />
+            </intent-filter>
         </activity>
+        <!-- Pagina especifica do controle: codigo do Remote colado
+             (RemotePageActivity), mesmo desenho/posicao/tamanho. -->
+        <activity
+            android:name=".remote.RemotePageActivity"
+            android:exported="false"
+            android:label="Controle remoto"
+            android:launchMode="singleTop"
+            android:screenOrientation="portrait"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <!-- Autorizacao no proprio Jarvis Mobile (02/01/2027): o
+             Remote separado foi descontinuado; a activity e interna
+             e so o proprio app chega aqui. -->
+        <activity
+            android:name=".remote.DeviceAuthorizeActivity"
+            android:exported="false"
+            android:label="Autorizar neste celular"
+            android:theme="@android:style/Theme.Material.Dialog.NoActionBar" />
+        <service
+            android:name=".remote.HidService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+        <service
+            android:name=".remote.VoiceService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+        <!-- Coletor de QR por foto: arquivo temporario no cache
+             privado para a camera gravar a foto; apagado apos a
+             leitura, sem upload. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="com.thedrack.jarvismobile.qrphoto"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/qr_photo_paths" />
+        </provider>
     </application>
 </manifest>

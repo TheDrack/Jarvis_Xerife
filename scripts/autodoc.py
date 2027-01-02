@@ -1,5 +1,6 @@
 import os
 import re
+import subprocess
 
 
 def extract_signatures(file_path):
@@ -18,6 +19,58 @@ def extract_signatures(file_path):
     return signatures
 
 
+# These trees are archives, generated/runtime state, local harness config,
+# dependencies, or documentation—not active source modules.
+EXCLUDE = {
+    ".git", ".github", ".agents", ".backups", "backups", "archive",
+    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+    ".venv", "venv", "node_modules", "dist", "build", "htmlcov",
+    "data", "docs", "tests", "scripts",
+}
+
+
+def _tracked_tree(root_dir):
+    """Return {relative_dir: [filenames]} for git-tracked files, or None.
+
+    The map is verified inside pull requests (the bot cannot push to the
+    protected main), so generation must be identical in CI and on a dirty
+    local checkout: untracked junk (htmlcov/, stray __pycache__ dirs) must
+    not change the output. Inventorying tracked files guarantees that.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "-C", root_dir, "ls-files", "-z"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    tree = {}
+    for rel in result.stdout.split("\0"):
+        if not rel or "/" not in rel:
+            continue
+        directory, _, filename = rel.rpartition("/")
+        tree.setdefault(directory, []).append(filename)
+        parts = directory.split("/")
+        for i in range(1, len(parts)):
+            tree.setdefault("/".join(parts[:i]), [])
+    return tree
+
+
+def _walked_tree(root_dir):
+    """Fallback inventory for checkouts without git metadata."""
+    tree = {}
+    for root, dirs, files in os.walk(root_dir):
+        dirs[:] = sorted(d for d in dirs if d not in EXCLUDE)
+        rel_path = os.path.relpath(root, root_dir).replace(os.sep, "/")
+        if rel_path == ".":
+            continue
+        tree[rel_path] = list(files)
+    return tree
+
+
 def generate_jarvis_graph(root_dir):
     """Generate a source-oriented directory map, excluding archives and runtime data."""
     header = "# Jarvis Xerife — mapa de módulos (gerado automaticamente)\n"
@@ -29,24 +82,17 @@ def generate_jarvis_graph(root_dir):
     header += "    classDef port fill:#1a1f25,stroke:#ffa500,color:#fff,stroke-dasharray: 5 5;\n"
     header += "    classDef support fill:#2d333b,stroke:#6c757d,color:#aaa;\n"
 
-    # These trees are archives, generated/runtime state, local harness config,
-    # dependencies, or documentation—not active source modules.
-    exclude = {
-        ".git", ".github", ".agents", ".backups", "backups", "archive",
-        "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
-        ".venv", "venv", "node_modules", "dist", "build",
-        "data", "docs", "tests", "scripts",
-    }
+    tree = _tracked_tree(root_dir)
+    if tree is None:
+        tree = _walked_tree(root_dir)
 
     body = ""
-    for root, dirs, files in os.walk(root_dir):
-        dirs[:] = sorted(d for d in dirs if d not in exclude)
-        rel_path = os.path.relpath(root, root_dir)
-        if rel_path == ".":
+    for rel_path in sorted(tree):
+        if any(part in EXCLUDE for part in rel_path.split("/")):
             continue
 
-        folder_name = os.path.basename(root)
-        node_id = rel_path.replace(os.sep, "_").replace(".", "_")
+        folder_name = rel_path.rpartition("/")[2]
+        node_id = rel_path.replace("/", "_").replace(".", "_")
         path_lower = rel_path.lower()
         if "core" in path_lower:
             style = "core"
@@ -58,9 +104,11 @@ def generate_jarvis_graph(root_dir):
             style = "support"
 
         contracts = []
-        for filename in sorted(files):
+        for filename in sorted(tree[rel_path]):
             if filename.endswith(".py") and filename != "__init__.py":
-                signatures = extract_signatures(os.path.join(root, filename))
+                signatures = extract_signatures(
+                    os.path.join(root_dir, rel_path, filename)
+                )
                 if signatures:
                     contracts.append(f"📄 {filename}: {', '.join(signatures)}")
 
@@ -71,9 +119,11 @@ def generate_jarvis_graph(root_dir):
         body += f'    {node_id}["{label}"]\n'
         body += f"    class {node_id} {style}\n"
 
-        parent_dir = os.path.dirname(rel_path)
-        if parent_dir and parent_dir != ".":
-            parent_id = parent_dir.replace(os.sep, "_").replace(".", "_")
+        parent_dir = rel_path.rpartition("/")[0]
+        if parent_dir and not any(
+            part in EXCLUDE for part in parent_dir.split("/")
+        ):
+            parent_id = parent_dir.replace("/", "_").replace(".", "_")
             body += f"    {parent_id} --> {node_id}\n"
 
     return header + body + "```\n"

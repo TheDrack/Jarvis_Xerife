@@ -72,7 +72,7 @@ O embrião mais próximo de roteamento por capacidade existe, mas **fora do cami
 Observações que precisam entrar no plano de refatoração:
 
 - **Duplicação ativa.** `CapabilityManager`, `CapabilityBlueprintService` e `CapabilityGapReporter` repetem a mesma geração de blueprint por regra (`if "memory" in name_lower: …`). O `CapabilityManager` ainda define `execute()` retornando `not_implemented` antes do `__init__` e é instanciado em `routers/utility.py`, `routers/evolution.py` e `core/llm_config.py` — ou seja, o caminho Nexus desses serviços entrega stub.
-- **Escala desconectada.** 12 manifests no registry contra **115 tools MCP** (102 decoradores `@mcp.tool` em `app/adapters/edge`, 13 em `app/adapters/infrastructure`). A imensa maioria da superfície real de capacidades não está catalogada nem passa por autorização do dispatcher.
+- **Escala desconectada.** 12 manifests no registry contra **117 tools MCP** (104 decoradores `@mcp.tool` em `app/adapters/edge`, 13 em `app/adapters/infrastructure`). O relatório source-only `MCP_CAPABILITY_COVERAGE.md` encontrou 3 tools ligadas a manifests e 114 ainda sem capability canônica; a maior parte da superfície real ainda não passa pelo dispatcher.
 - **Dispatcher com cobertura estreita.** `ToolDispatcher` é instanciado em apenas três pontos: `app/adapters/edge/prospecting_mcp_tools.py`, `app/communication/dispatcher.py` e `app/runtime/pipeline_runner.py`. A política é resolvida por nome (`tool_authorization_policy`, `dispatcher.py:562`) e o adapter por `nexus.resolve(manifest.adapter_id)` (`dispatcher.py:342`) — **um único adapter, sem alternativa por host**.
 - **Código morto executável.** `capabilities/classification.py` (raiz) tem `print()` e exemplo `JARVIS/SARA/ALEXA` no nível de módulo, duplicando o conceito de classificação.
 - **Documentação divergente.** `docs/skills-connectors/CATALOG.md` diz "dez ferramentas"; `CAPABILITY_INVENTORY.md` diz 12 (correto hoje: 12).
@@ -129,9 +129,9 @@ O que existe, portanto, cobre **execução** em quase todos os domínios e **adm
 
 **R3 — Fim da duplicação de blueprint.** `CapabilityManager`, `CapabilityBlueprintService` e `CapabilityGapReporter` passam a delegar a uma implementação única; remover `execute()` stub dos serviços que são casos de uso reais ou implementá-lo de forma explícita. *Aceite:* um único gerador de blueprint; testes existentes de `test_capability_manager.py` mantidos e verdes.
 
-**R4 — Integrar o alias registry.** Usá-lo na normalização de intenção → capability canônica, não como camada decorativa. *Aceite:* um caminho real resolve alias e registra audit com alias + ID canônico.
+**R4 — Integrar o alias registry.** **Concluído no branch `adr006-r4-r5`:** o caminho MCP Prospecto envia `cnpj.search`/`cnpj.lookup`; o `ToolDispatcher` resolve ambos para `prospecting.cnpj.read`, valida a declaração no manifesto e autoriza a capability canônica; registra alias, intenção e ID canônico no `ToolExecutionEvent`. O alias registry mantém apenas metadados; execução e política continuam no dispatcher e adapter. Testes de resolução, negação, mismatch de permissão e aprovação ativa cobrem o caminho.
 
-**R5 — Normalizar a superfície MCP.** Gerar, a partir dos 115 tools, um mapa `tool MCP → capability_id canônica → host`. Primeiro **somente leitura** (relatório de cobertura), sem reescrever os adapters. *Aceite:* relatório mostra quais capabilities têm 0, 1 ou N implementações por host, e quais tools ficam sem capability (dívida explícita).
+**R5 — Normalizar a superfície MCP.** **Concluído em modo somente leitura no branch `adr006-r4-r5`:** `scripts/audit_mcp_capability_coverage.py` gera `MCP_CAPABILITY_COVERAGE.md` por AST, sem importar/executar adapters. Inventário: 117 tools, 3 ligadas a manifests, 114 sem capability explícita; cobertura por host mostra 0/1/N adapters. Os 12 IDs de capability atuais ainda são `legacy_unprefixed` e precisam da migração para `capability:`. As 114 tools sem vínculo permanecem dívida explícita; nenhum adapter foi reescrito.
 
 **R6 — Remover código morto.** `capabilities/classification.py` (raiz). *Aceite:* nenhuma importação; nenhum efeito colateral em import.
 

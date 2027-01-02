@@ -84,6 +84,49 @@ val downloadHevAar = tasks.register("downloadHevAar") {
 
 tasks.named("preBuild").configure { dependsOn(downloadHevAar) }
 
+// openWakeWord "hey Jarvis": modelos baixados no build e verificados por
+// SHA-256 (mesmo padrão do Hev AAR), nunca versionados como binário.
+// Frontend Apache-2.0; classificador CC-BY-NC-SA-4.0 (não comercial).
+val owwAssetsDir = layout.buildDirectory.dir("generated/openwakeword-assets")
+val owwModels = mapOf(
+    "melspectrogram.onnx" to "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f",
+    "embedding_model.onnx" to "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f",
+    "hey_jarvis_v0.1.onnx" to "94a13cfe60075b132f6a472e7e462e8123ee70861bc3fb58434a73712ee0d2cb"
+)
+val downloadOpenWakeWordModels = tasks.register("downloadOpenWakeWordModels") {
+    val outDir = owwAssetsDir.get().dir("openwakeword").asFile
+    outputs.dir(outDir)
+    inputs.property("owwModels", owwModels.toString())
+    doLast {
+        fun sha256(file: File): String =
+            MessageDigest.getInstance("SHA-256")
+                .digest(file.readBytes()).joinToString("") { it.toUByte().toString(16).padStart(2, '0') }
+        outDir.mkdirs()
+        for ((name, expected) in owwModels) {
+            val target = File(outDir, name)
+            if (target.isFile && sha256(target) == expected) continue
+            val temporary = File(outDir, "$name.part")
+            val url = URL(
+                "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/$name"
+            )
+            val connection = url.openConnection().apply {
+                connectTimeout = 15_000
+                readTimeout = 60_000
+            }
+            connection.getInputStream().use { input ->
+                temporary.outputStream().use { output -> input.copyTo(output) }
+            }
+            check(sha256(temporary) == expected) {
+                "openWakeWord $name SHA-256 mismatch; refusing unverified model"
+            }
+            if (target.exists()) check(target.delete())
+            check(temporary.renameTo(target)) { "Cannot install verified $name" }
+        }
+    }
+}
+android.sourceSets.getByName("main").assets.srcDir(owwAssetsDir)
+tasks.named("preBuild").configure { dependsOn(downloadOpenWakeWordModels) }
+
 dependencies {
     implementation(files(hevAarFile))
     val composeBom = platform("androidx.compose:compose-bom:2025.04.01")
@@ -91,6 +134,10 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Scanner QR do controle (migracao Remote->Mobile, 31/12/2026):
+    // mesma versao vendorizada no Remote (Apache-2.0), sem ML Kit.
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
     implementation("com.google.android.gms:play-services-auth:21.3.0")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")

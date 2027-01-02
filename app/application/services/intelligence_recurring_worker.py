@@ -12,6 +12,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Callable
 from uuid import uuid4
 
@@ -60,6 +61,7 @@ class IntelligenceRecurringWorker:
         collector: Callable[..., Any] = collect_live_intelligence,
         config: IntelligenceWorkerConfig | None = None,
         worker_id: str | None = None,
+        world_model_ingestion: Any | None = None,
     ) -> None:
         self.store = store
         self.history_repository = history_repository
@@ -68,6 +70,9 @@ class IntelligenceRecurringWorker:
         self.worker_id = (worker_id or str(uuid4())).strip()
         if not self.worker_id:
             raise ValueError("worker_id must not be empty")
+        # Optional C1 World Model ingestion; None keeps the historical
+        # behaviour byte-for-byte (fail-closed by composition).
+        self.world_model_ingestion = world_model_ingestion
 
     def run_once(self) -> dict[str, Any]:
         """Collect and persist one report, or skip when another instance owns the lease."""
@@ -102,8 +107,16 @@ class IntelligenceRecurringWorker:
             self.history_repository.persist(report)
             if lease_lost.is_set():
                 # The append-only upserts are idempotent; a new owner may safely replay.
+                # No World Model ingestion from a worker that lost the lease.
                 return {"status": "lease_lost_after_persist", "persisted": True}
+            world_model_metrics = self._ingest_world_model(report)
             metrics = self.store.get_history_metrics()
+            if world_model_metrics is not None and isinstance(metrics, dict):
+                # The record-run RPC persists history_metrics (JSONB) but
+                # does not read a top-level world_model key, so the
+                # counters must ride inside history_metrics to survive.
+                # The top-level result key below is kept for callers.
+                metrics = {**metrics, "world_model": world_model_metrics}
             duration_ms = round((time.monotonic() - started) * 1000)
             result = {
                 "status": "completed",
@@ -113,6 +126,8 @@ class IntelligenceRecurringWorker:
                 "history_metrics": metrics,
                 "retention_observation_days": self.config.retention_observation_days,
             }
+            if world_model_metrics is not None:
+                result["world_model"] = world_model_metrics
             self.store.record_run(self.worker_id, {
                 **result,
                 "started_at_epoch": started_at,
@@ -152,6 +167,52 @@ class IntelligenceRecurringWorker:
             except Exception:
                 # The database lease expires automatically if release cannot reach Supabase.
                 logger.warning("Could not release intelligence worker lease; expiry will recover it")
+
+    def _ingest_world_model(self, report: Any) -> dict[str, Any] | None:
+        """Ingest observations into the World Model after history persisted.
+
+        USGS/EONET arrive as events, not observations (Gate 2b), so they
+        are converted here -- inside the already-flag-gated ingestion
+        step, never in the collector/report/history path. Conversion
+        grants nothing: SourceScopePolicy still quarantines every source
+        that is not allowlisted. A failure here never invalidates the
+        already-persisted history cycle: it is recorded as a sanitized
+        error code in the metrics and the cycle completes. Returns None
+        when ingestion is not composed, preserving the historical
+        result shape.
+        """
+        if self.world_model_ingestion is None:
+            return None
+        try:
+            from app.domain.intelligence.event_observations import (
+                convert_events_to_observations,
+            )
+
+            converted = convert_events_to_observations(
+                getattr(report, "events", ()) or ()
+            )
+            metrics = self.world_model_ingestion.ingest(
+                [*report.observations, *converted],
+                now=datetime.now(timezone.utc),
+            )
+            if isinstance(metrics, dict):
+                return {
+                    **metrics,
+                    "event_observations_converted": len(converted),
+                }
+            return metrics
+        except Exception as exc:  # history already persisted; isolate failure
+            logger.warning(
+                "World Model ingestion failed after history persist (%s)",
+                type(exc).__name__,
+            )
+            return {
+                "world_model_error_code": (
+                    "PERSISTENCE_ERROR"
+                    if exc.__class__.__name__.endswith("PersistenceError")
+                    else "INGESTION_ERROR"
+                )
+            }
 
     def _renew_lease_loop(
         self, stop_event: threading.Event, lease_lost: threading.Event
@@ -206,6 +267,7 @@ def start_configured_intelligence_worker():
         store=SupabaseIntelligenceWorkerStore(client),
         history_repository=SupabaseIntelligenceHistoryAdapter(client),
         config=config,
+        world_model_ingestion=_build_world_model_ingestion(),
     )
     stop_event = threading.Event()
     thread = threading.Thread(
@@ -217,3 +279,106 @@ def start_configured_intelligence_worker():
     thread.start()
     logger.info("Universal Intelligence recurring worker started (interval=%ss)", config.interval_seconds)
     return thread, stop_event
+
+
+def _build_world_model_ingestion():
+    """Compose C1 World Model ingestion only when explicitly enabled.
+
+    Fail-closed: without JARVIS_WORLD_MODEL_INGESTION_ENABLED=true and a
+    non-empty JARVIS_WORLD_MODEL_GLOBAL_SOURCES allowlist (comma-separated
+    public source_ids, e.g. "usgs_earthquakes,nasa_eonet"), returns None
+    and the worker behaves exactly as before. The policy is built
+    server-side: allowlisted sources are classified GLOBAL/PUBLIC with
+    projection allowed; every other source quarantines by default.
+    USGS/EONET events reach ingestion through the Gate 2b event-to-
+    observation converter in ``_ingest_world_model``; allowlisting an
+    ``osiris_*`` observation source is not audited as global/public
+    (see docs/WORLD_MODEL_SOURCE_AUDIT_GATE2B.md).
+
+    Optional env: JARVIS_WORLD_MODEL_GLOBAL_SCOPE_ID (default "global"),
+    JARVIS_WORLD_MODEL_RETENTION_POLICY_ID (default
+    "world-model-global-90d"), JARVIS_WORLD_MODEL_SENSITIVITY_CLASS
+    (default "public"), JARVIS_WORLD_MODEL_PROJECTOR_ID (default
+    "world-model"), JARVIS_WORLD_MODEL_PROJECTOR_VERSION (default "v1").
+    """
+    enabled = (
+        os.getenv("JARVIS_WORLD_MODEL_INGESTION_ENABLED", "false")
+        .strip()
+        .casefold()
+        == "true"
+    )
+    if not enabled:
+        return None
+    sources = tuple(
+        item.strip()
+        for item in os.getenv("JARVIS_WORLD_MODEL_GLOBAL_SOURCES", "").split(",")
+        if item.strip()
+    )
+    if not sources:
+        logger.warning(
+            "World Model ingestion enabled but "
+            "JARVIS_WORLD_MODEL_GLOBAL_SOURCES is empty; ingestion disabled"
+        )
+        return None
+    try:
+        from app.adapters.infrastructure.intelligence.supabase_world_model_repository import (
+            SupabaseWorldModelRepository,
+        )
+        from app.application.services.world_model_ingestion import (
+            WorldModelIngestionService,
+        )
+        from app.domain.intelligence.source_scope_policy import (
+            ScopeClass,
+            SourceScopeDefinition,
+            SourceScopePolicy,
+            VisibilityClass,
+        )
+        from app.domain.intelligence.world_model import WorldModelProjector
+
+        repository = SupabaseWorldModelRepository.from_server_admin_client()
+        policy = SourceScopePolicy(
+            policy_id="jarvis.world-model-ingestion",
+            policy_version="v1",
+            sources=tuple(
+                SourceScopeDefinition(
+                    source_id=source_id,
+                    scope_class=ScopeClass.GLOBAL,
+                    visibility=VisibilityClass.PUBLIC,
+                    projection_allowed=True,
+                    retention_policy_id=os.getenv(
+                        "JARVIS_WORLD_MODEL_RETENTION_POLICY_ID",
+                        "world-model-global-90d",
+                    ).strip(),
+                    sensitivity_class=os.getenv(
+                        "JARVIS_WORLD_MODEL_SENSITIVITY_CLASS", "public"
+                    ).strip(),
+                )
+                for source_id in sources
+            ),
+            global_scope_id=os.getenv(
+                "JARVIS_WORLD_MODEL_GLOBAL_SCOPE_ID", "global"
+            ).strip(),
+            valid_from=datetime.now(timezone.utc),
+        )
+        projector = WorldModelProjector(
+            projector_id=os.getenv(
+                "JARVIS_WORLD_MODEL_PROJECTOR_ID", "world-model"
+            ).strip(),
+            projector_version=os.getenv(
+                "JARVIS_WORLD_MODEL_PROJECTOR_VERSION", "v1"
+            ).strip(),
+        )
+        ingestion = WorldModelIngestionService(
+            repository=repository, projector=projector, policy=policy
+        )
+    except Exception as exc:
+        logger.warning(
+            "World Model ingestion not composed (%s); worker continues "
+            "without it",
+            type(exc).__name__,
+        )
+        return None
+    logger.info(
+        "World Model ingestion enabled for %d global source(s)", len(sources)
+    )
+    return ingestion

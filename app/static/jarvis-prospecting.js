@@ -2,7 +2,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const escapeHtml=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
-const state={query:null,cursor:null,items:[],busy:false,view:'list',mapRenderId:0};
+const state={query:null,cursor:null,items:[],busy:false,view:'list',mapRenderId:0,collectionTimer:null,nearby:null,nearbyRadiusKm:5,lastMapData:null};
 const token=()=>sessionStorage.getItem('jarvis_local_access')||'';
 async function request(path){
  const headers={'Accept':'application/json'};
@@ -49,6 +49,43 @@ function render(data){
  $('prospectingSourceNote').textContent='FONTE '+(data.source_id||'--')+' · COLETA '+(data.collected_at?new Date(data.collected_at).toLocaleString('pt-BR'):'--')+' · '+(data.scanned_rows??0)+' LINHAS EXAMINADAS';
 }
 function buildQuery(query,cursor,includeGeocoding=false){
+function formatDuration(seconds){
+ const value=Math.max(0,Number(seconds)||0);
+ if(value<60)return value.toFixed(1)+' s';
+ const minutes=Math.floor(value/60),rest=Math.round(value%60);
+ return minutes+' min '+rest+' s';
+}
+async function refreshCollectionStatus(){
+ try{
+  const data=await request('/api/prospecting/collection-status');
+  const stateLabel={not_started:'AGUARDANDO COLETA',running:'EM EXECUÇÃO',completed:'CONCLUÍDA',failed:'FALHA',interrupted:'INTERROMPIDA'}[data.state]||String(data.state||'DESCONHECIDO').toUpperCase();
+  $('collectionState').textContent=stateLabel;
+  const current=data.current_stage;
+  const currentLabel=current?(current.stage+' · '+current.item):'ETAPA ATUAL · --';
+  $('collectionStage').textContent=currentLabel;
+  let progress=0;
+  if(current&&Number(current.total_bytes)>0)progress=Math.min(100,100*Number(current.bytes_done||0)/Number(current.total_bytes));
+  $('collectionProgressBar').style.width=progress+'%';
+  const stages=Array.isArray(data.stages)?data.stages:[];
+  const last=stages.length?stages[stages.length-1]:null;
+  const totalSeconds=stages.reduce((sum,stage)=>sum+(Number(stage.duration_seconds)||0),0);
+  $('collectionMetrics').innerHTML='<span>ETAPAS <b>'+stages.length+'</b></span><span>TEMPO ACUMULADO <b>'+escapeHtml(formatDuration(totalSeconds))+'</b></span><span>ÚLTIMA ETAPA <b>'+escapeHtml(last?formatDuration(last.duration_seconds):'--')+'</b></span>';
+  const recent=stages.slice(-14).reverse();
+  $('collectionStageList').innerHTML=recent.length?recent.map(stage=>'<div class="collection-stage"><span>'+escapeHtml(stage.stage+' · '+stage.item)+'</span><span>'+escapeHtml(formatDuration(stage.duration_seconds))+(Number.isFinite(Number(stage.rows))?' · '+Number(stage.rows).toLocaleString('pt-BR')+' linhas':'')+(stage.status==='already_present'?' · CACHE':'')+'</span></div>').join(''):'<span class="prospecting-empty">Nenhuma etapa concluída nesta execução.</span>';
+ }catch(error){
+  $('collectionState').textContent='TELEMETRIA INDISPONÍVEL';
+  $('collectionStage').textContent=error.message;
+ }
+}
+function startCollectionPolling(){
+ if(state.collectionTimer)clearInterval(state.collectionTimer);
+ refreshCollectionStatus();
+ state.collectionTimer=setInterval(()=>{if($('prospectingWindow').classList.contains('show'))refreshCollectionStatus();},5000);
+}
+function stopCollectionPolling(){
+ if(state.collectionTimer)clearInterval(state.collectionTimer);
+ state.collectionTimer=null;
+}
  const params=new URLSearchParams();
  params.set('uf',query.uf);
  query.cnaePrefixes.forEach(value=>params.append('cnae_prefixes',value));
@@ -84,7 +121,9 @@ function renderMapSelection(cluster){
  const marker=cluster.members[0];
  const coordinate=marker.coordinate;
  const accuracy=coordinate.accuracy_m==null?'não informada':coordinate.accuracy_m+' m';
- node.textContent=[
+ node.replaceChildren();
+ const details=document.createElement('div');
+ details.textContent=[
   marker.name,
   marker.cnpj?'CNPJ '+marker.cnpj:'',
   [marker.city,marker.state].filter(Boolean).join(' / '),
@@ -93,9 +132,86 @@ function renderMapSelection(cluster){
   marker.provider,
   marker.formattedAddress,
  ].filter(Boolean).join('\\n');
+ node.appendChild(details);
+ const centerButton=document.createElement('button');
+ centerButton.type='button';
+ centerButton.className='mini prospecting-nearby-center-button';
+ centerButton.textContent='EMPRESAS AO REDOR DESTA';
+ centerButton.addEventListener('click',()=>setNearbyCenter(
+  coordinate.latitude,coordinate.longitude,marker.name));
+ node.appendChild(centerButton);
+}
+function setNearbyCenter(latitude,longitude,label){
+ state.nearby={latitude:Number(latitude),longitude:Number(longitude),label:label||''};
+ if(state.lastMapData)void renderMap(state.lastMapData);
+ renderNearbyList();
+}
+function clearNearby(){
+ state.nearby=null;
+ renderNearbyList();
+ if(state.lastMapData)void renderMap(state.lastMapData);
+}
+function renderNearbyList(){
+ const list=$('prospectingNearbyList');
+ const hint=$('prospectingNearbyHint');
+ const clear=$('prospectingNearbyClear');
+ if(!list)return;
+ if(clear)clear.hidden=!state.nearby;
+ if(!state.nearby){
+  list.replaceChildren();
+  if(hint)hint.textContent='EMPRESAS AO REDOR · clique no mapa ou selecione uma empresa e use como centro';
+  return;
+ }
+ const renderer=window.JarvisProspectingMap;
+ if(!renderer||typeof renderer.companiesNear!=='function'){
+  list.textContent='Módulo de mapa do Prospecto indisponível.';
+  return;
+ }
+ const center=state.nearby;
+ const radius=state.nearbyRadiusKm;
+ const entries=renderer.companiesNear(state.items,center.latitude,center.longitude,radius);
+ const withCoordinates=state.items.filter(company=>{
+  const item=company.geocoding;
+  return item&&(item.status==='success'||item.status==='partial')&&item.coordinate;
+ }).length;
+ if(hint){
+  hint.textContent='EMPRESAS AO REDOR DE '+(center.label||'PONTO ESCOLHIDO')+
+   ' · '+entries.length+' DENTRO DE '+renderer.formatDistanceKm(radius)+
+   ' · '+withCoordinates+'/'+state.items.length+' COM COORDENADAS';
+ }
+ list.replaceChildren();
+ if(!entries.length){
+  const empty=document.createElement('div');
+  empty.className='prospecting-nearby-empty';
+  empty.textContent=withCoordinates
+   ?'Nenhuma empresa com coordenada dentro do raio. Aumente o raio ou escolha outro ponto.'
+   :'Nenhuma empresa desta página tem coordenada em cache; a busca ao redor usa somente coordenadas existentes.';
+  list.appendChild(empty);
+  return;
+ }
+ entries.forEach(entry=>{
+  const button=document.createElement('button');
+  button.type='button';
+  button.className='prospecting-nearby-item'+(entry.approximate?' is-approximate':'');
+  const main=document.createElement('span');
+  main.textContent=entry.name+(entry.cnpj?' · '+entry.cnpj:'');
+  const meta=document.createElement('small');
+  meta.textContent=renderer.formatDistanceKm(entry.distanceKm)+' · '+
+   renderer.precisionLabel(entry.precision)+
+   ([entry.city,entry.state].filter(Boolean).length
+    ?' · '+[entry.city,entry.state].filter(Boolean).join('/')
+    :'');
+  button.append(main,meta);
+  button.addEventListener('click',()=>{
+   const markers=renderer.buildCompanyMarkers([entry.company]);
+   if(markers.length)renderMapSelection({count:1,members:markers});
+  });
+  list.appendChild(button);
+ });
 }
 async function renderMap(data){
  const sequence=++state.mapRenderId;
+ state.lastMapData=data;
  const summary=data.geocoding_summary||{};
  const mapped=state.items.filter(company=>{
   const item=company.geocoding;
@@ -112,8 +228,16 @@ async function renderMap(data){
  try{
   const renderer=window.JarvisProspectingMap;
   if(!renderer||typeof renderer.render!=='function')throw new Error('Módulo de mapa do Prospecto indisponível.');
-  await renderer.render($('prospectingMapCanvas'),state.items,renderMapSelection);
+  await renderer.render($('prospectingMapCanvas'),state.items,renderMapSelection,{
+   nearby:state.nearby?{
+    latitude:state.nearby.latitude,
+    longitude:state.nearby.longitude,
+    radiusKm:state.nearbyRadiusKm,
+   }:null,
+   onMapClick:(latitude,longitude)=>setNearbyCenter(latitude,longitude,''),
+  });
   if(sequence!==state.mapRenderId)return;
+  renderNearbyList();
  }catch(error){
   if(sequence!==state.mapRenderId)return;
   const canvas=$('prospectingMapCanvas');
@@ -135,6 +259,8 @@ async function search(next=false){
   state.query={uf,cnaePrefixes,municipalities,onlyActive:$('prospectingOnlyActive').checked,includeSecondaryCnae:$('prospectingSecondary').checked,limit:50};
   state.cursor=null;
   state.items=[];
+  state.nearby=null;
+  renderNearbyList();
  }
  if(!state.query)return;
  state.busy=true;
@@ -163,10 +289,12 @@ function wire(){
  if(!button||!windowNode)return;
  button.addEventListener('click',()=>{
   windowNode.classList.add('show');
+  startCollectionPolling();
   $('prospectingUf').focus();
  });
- $('prospectingClose').addEventListener('click',()=>windowNode.classList.remove('show'));
- windowNode.addEventListener('click',event=>{if(event.target===windowNode)windowNode.classList.remove('show');});
+ $('prospectingClose').addEventListener('click',()=>{windowNode.classList.remove('show');stopCollectionPolling();});
+ $('collectionRefresh').addEventListener('click',refreshCollectionStatus);
+ windowNode.addEventListener('click',event=>{if(event.target===windowNode){windowNode.classList.remove('show');stopCollectionPolling();}});
  $('prospectingForm').addEventListener('submit',event=>{event.preventDefault();search(false);});
  $('prospectingNext').addEventListener('click',()=>search(true));
  $('prospectingMapToggle').addEventListener('click',()=>{
@@ -174,11 +302,30 @@ function wire(){
   state.view=state.view==='map'?'list':'map';
   state.cursor=null;
   state.items=[];
+  state.nearby=null;
   state.mapRenderId+=1;
   $('prospectingMapSelection').textContent='Selecione um ponto para consultar a empresa e a precisão da coordenada.';
+  renderNearbyList();
   search(false);
  });
- document.addEventListener('keydown',event=>{if(event.key==='Escape'&&windowNode.classList.contains('show'))windowNode.classList.remove('show');});
+ const radiusInput=$('prospectingNearbyRadius');
+ if(radiusInput){
+  radiusInput.addEventListener('change',()=>{
+   // Accept pt-BR decimal comma ("2,5") as well as dot.
+   const value=Number(String(radiusInput.value).trim().replace(',','.'));
+   if(!Number.isFinite(value)||value<=0){
+    radiusInput.value=String(state.nearbyRadiusKm);
+    return;
+   }
+   state.nearbyRadiusKm=Math.min(200,Math.max(0.1,value));
+   radiusInput.value=String(state.nearbyRadiusKm);
+   if(state.nearby&&state.lastMapData)void renderMap(state.lastMapData);
+   renderNearbyList();
+  });
+ }
+ const clearButton=$('prospectingNearbyClear');
+ if(clearButton)clearButton.addEventListener('click',clearNearby);
+ document.addEventListener('keydown',event=>{if(event.key==='Escape'&&windowNode.classList.contains('show')){windowNode.classList.remove('show');stopCollectionPolling();}});
  $('prospectingResults').addEventListener('click',async event=>{
   const button=event.target.closest('[data-copy-cnpj]');
   if(!button)return;

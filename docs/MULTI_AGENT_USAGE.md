@@ -10,7 +10,31 @@ falhas e diagnóstico. O desenho da fila está em
 
 - **API Jarvis** (`main.py`) expõe `/v1/agents/heartbeat`, `/v1/agent-tasks`,
   `/v1/agent-tasks/claim-next`, `/v1/agent-tasks/{task_id}/finish`,
-  `/v1/agent-tasks/{task_id}/release` e `/v1/routines`.
+  `/v1/agent-tasks/{task_id}/release`, `/v1/routines` e o ledger de mensagens
+  entre agentes `/v1/agent-messages` (ADR-009, Fase 1: publicar, listar por
+  polling, ler e superseder; ADR-010, Fase 2: identidade por agente via
+  token de worker com grants `agent_message.publish`/`agent_message.read`,
+  polling com cursor opaco `next_cursor`, e camada MCP fina
+  `app/adapters/edge/jarvis_ledger_mcp.py` com 4 ferramentas).
+  O ledger aceita JWT de usuário **ou** token de worker
+  (`X-Jarvis-Worker-Token`); com worker, `sender_agent` é forçado ao
+  `agent_id` do token e a leitura é restrita a mensagens para ele,
+  broadcast, ou enviadas por ele. JWT não pode publicar como `muse` ou
+  `chatgpt`. O owner do ledger para workers é
+  `JARVIS_LEDGER_WORKER_OWNER_ID` (ver ADR-010) e as credenciais precisam
+  ser reemitidas com os grants do ledger; tokens antigos não ganham os
+  grants automaticamente. O runbook passo a passo para o operador está
+  em [communication/AGENT_CREDENTIALS_RUNBOOK.md](communication/AGENT_CREDENTIALS_RUNBOOK.md).
+- **Webhook do GitHub → ledger (ADR-011, Fase 3):** `POST /v1/github/webhook`
+  aceita `issue_comment` e `pull_request_review_comment` com `action`
+  `created` e publica o comentário no ledger como `github:<login>`
+  (broadcast, `REVIEW` em PR e `QUESTION` em issue comum). Assinatura
+  HMAC obrigatória (`GITHUB_WEBHOOK_SECRET`); dedup durável pela chave
+  de idempotência `github-webhook:<delivery>`; sem ledger configurado,
+  comentário mapeável devolve 503 para o GitHub tentar de novo. Nada do
+  payload é executado. O webhook precisa ser criado no GitHub
+  (ver ADR-011 §5 e o runbook de credenciais); sem ele, os comentários
+  não fluem sozinhos.
 - **Fila no PostgreSQL**: as funções SQL são a fonte de verdade da atribuição
   (`FOR UPDATE SKIP LOCKED`, lease/fencing e limite de tentativas).
 - **Workers**: o processo da API inicia N threads supervisionadas quando
@@ -53,6 +77,7 @@ Aplique nesta ordem, no banco compartilhado. Nada é aplicado automaticamente pe
 | `20261107183000_agent_worker_credentials.sql` | credenciais opacas por agente, hash-only, grants de capability, expiração, revogação e ACL service-role-only |
 | `20261108120000_agent_task_ownership.sql` | `owner_id` e `created_by` em tarefas e rotinas; registros legados permanecem NULL |
 | `20261108193000_durable_tool_approvals.sql` | aprovações duráveis de intenção exata, single-use e ACL service-role-only; ainda sem API/policy de produção |
+| `20261208130000_agent_message_ledger.sql` | `jarvis_agent_message_ledger`: ledger append-only de mensagens entre agentes (ADR-009, Fase 1); tabela distinta da fila legada `jarvis_agent_messages` |
 
 ```bash
 # Somente em ambiente descartável/staging, após revisar a sequência e o diff:
@@ -99,6 +124,7 @@ Nomes e presença; nunca valores em log, commit ou chat.
 | Variável | Padrão | Limite |
 |---|---|---|
 | `JARVIS_AGENT_ID` | `mini-freellmapi-1` | base das identidades |
+| `JARVIS_AGENT_ENVIRONMENT` | `local` | ambiente anunciado no heartbeat (ex.: `termux-android`) |
 | `JARVIS_MINI_AGENT_WORKERS` | `1` | 1–8; valores inválidos são limitados e registrados |
 | `JARVIS_TASK_QUEUE_LEASE_SECONDS` | `90` | 10–3600 |
 
@@ -129,6 +155,28 @@ python scripts\\manage_agent_worker_credentials.py revoke --agent-id mini-freell
 
 O grant inicial é somente `text_reasoning`. A CLI não aceita capabilities fora da allowlist.
 Provisionar credenciais não aplica migration nem altera variáveis de produção.
+
+## 2.2 Configuração declarativa do agente
+
+Cada agente pode ser um registro YAML (ou JSON) validado, em vez de só
+variáveis de ambiente. O worker lê o registro do seu `agent_id` na
+inicialização e aplica provedor, modelo, instruções de papel e ferramentas
+declaradas; mudar o papel é editar o arquivo e reiniciar o worker, sem
+alterar código nem fazer redeploy. Sem arquivo de config, o worker se
+comporta exatamente como antes, só com variáveis de ambiente.
+
+Onde o worker procura, nesta ordem: o arquivo de
+`JARVIS_AGENT_CONFIG_FILE`; o diretório de `JARVIS_AGENT_CONFIG_DIR`;
+`~/.config/jarvis/agents/<agent-id>.yaml` (o override local no Termux);
+`<repo>/config/agents/<agent-id>.yaml` (padrões do repositório). Veja
+`config/agents/README.md` e o exemplo `config/agents/example-agent.yaml`.
+
+Regras: nunca ponha credenciais no arquivo (campos desconhecidos como
+`api_key` ou `token` são rejeitados na validação); `granted_tools` e
+`permissions` são o que o worker declara localmente — a elegibilidade e a
+autorização continuam do lado do servidor, pelo registro provisionado da
+credencial do worker e pelo ToolDispatcher; as instruções do papel são
+anexadas ao escopo fixo de segurança do worker, nunca o substituem.
 
 ## 3. Subir API e workers
 
