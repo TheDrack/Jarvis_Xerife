@@ -11,3 +11,25 @@ def test_rejects_arbitrary():
     bad2 = {"commands": [{"id": "x", "frases": ["x"],
                           "acao": "remote_key", "tecla": "power"}]}
     assert validate_pack(bad2)
+
+def _automation(step):
+    return {"commands": [{"id": "x", "frases": ["x"],
+                          "acao": "automation", "passos": [step]}]}
+
+def test_automation_steps_validate_fields():
+    assert validate_pack(_automation(
+        {"acao": "remote_key", "tecla": "power"}))
+    assert validate_pack(_automation(
+        {"acao": "volume_set", "percent": 101}))
+    assert validate_pack(_automation(
+        {"acao": "volume_set", "percent": True}))
+    assert validate_pack(_automation(
+        {"acao": "speak", "texto": ""}))
+    assert validate_pack(_automation(
+        {"acao": "automation", "passos": []}))
+    assert validate_pack(_automation(
+        {"acao": "remote_key", "tecla": "home"})) == []
+    assert validate_pack(_automation(
+        {"acao": "volume_set", "percent": 40})) == []
+    assert validate_pack(_automation(
+        {"acao": "speak", "texto": "Pronto"})) == []

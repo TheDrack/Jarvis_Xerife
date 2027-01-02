@@ -24,24 +24,40 @@ def validate_pack(payload: dict) -> list[str]:
         if not isinstance(frases, list) or not frases or any(
                 not isinstance(f, str) or not f or len(f) > 80 for f in frases):
             errors.append(f"{cid}: frases inválidas")
-        if acao not in ALLOWED_ACTIONS:
-            errors.append(f"{cid}: ação fora do enum: {acao}"); continue
-        if acao == "remote_key" and c.get("tecla") not in ALLOWED_KEYS:
-            errors.append(f"{cid}: tecla fora da allowlist")
-        if acao == "volume_set" and not (isinstance(c.get("percent"), int)
-                                         and 0 <= c["percent"] <= 100):
-            errors.append(f"{cid}: percent inválido")
-        if acao == "speak" and not (isinstance(c.get("texto"), str)
-                                    and 0 < len(c["texto"]) <= 200):
-            errors.append(f"{cid}: texto inválido")
-        if acao == "automation":
-            passos = c.get("passos")
-            if not isinstance(passos, list) or not passos or len(passos) > 8:
-                errors.append(f"{cid}: passos 1..8")
-            else:
-                for p in passos:
-                    if p.get("acao") not in ALLOWED_ACTIONS - {"automation"}:
-                        errors.append(f"{cid}: passo fora do enum")
+        errors.extend(_action_errors(cid, c, allow_automation=True))
+    return errors
+
+def _action_errors(label, c, allow_automation):
+    if not isinstance(c, dict):
+        return [f"{label}: passo fora do enum"]
+    acao = c.get("acao")
+    if acao not in ALLOWED_ACTIONS or (not allow_automation
+                                       and acao == "automation"):
+        if allow_automation:
+            return [f"{label}: ação fora do enum: {acao}"]
+        return [f"{label}: passo fora do enum"]
+    errors = []
+    if acao == "remote_key":
+        if not (isinstance(c.get("tecla"), str)
+                and c["tecla"] in ALLOWED_KEYS):
+            errors.append(f"{label}: tecla fora da allowlist")
+    elif acao == "volume_set":
+        pct = c.get("percent")
+        if not (isinstance(pct, int) and not isinstance(pct, bool)
+                and 0 <= pct <= 100):
+            errors.append(f"{label}: percent inválido")
+    elif acao == "speak":
+        if not (isinstance(c.get("texto"), str)
+                and 0 < len(c["texto"]) <= 200):
+            errors.append(f"{label}: texto inválido")
+    elif acao == "automation":
+        passos = c.get("passos")
+        if not isinstance(passos, list) or not passos or len(passos) > 8:
+            errors.append(f"{label}: passos 1..8")
+        else:
+            for j, p in enumerate(passos):
+                errors.extend(_action_errors(
+                    f"{label}: passo {j + 1}", p, allow_automation=False))
     return errors
 
 SEED_V1 = {"commands": [

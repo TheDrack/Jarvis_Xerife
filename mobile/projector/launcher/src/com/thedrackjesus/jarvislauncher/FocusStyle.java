@@ -11,9 +11,10 @@ import android.widget.Button;
 import android.widget.TextView;
 
 /**
- * Unmistakable D-pad focus for the top-right Jarvis popup box only. The user reported having to guess which button was
- * selected, so focus is never a subtle tint again: bright yellow fill,
- * thick white border and black bold text, colour only.
+ * Unmistakable D-pad focus shared by the Launcher and the corner box.
+ * The user reported having to guess which button was selected, so focus
+ * is never a subtle tint again: bright yellow fill, thick white border
+ * and black bold text, colour only.
  * Unfocused controls stay dark blue with white text.
  */
 final class FocusStyle {
@@ -21,9 +22,8 @@ final class FocusStyle {
     static final int FOCUSED_BORDER = Color.WHITE;
     static final int FOCUSED_TEXT = Color.BLACK;
     static final int PRESSED_FILL = Color.rgb(0, 200, 255);
-    static final int IDLE_FILL = Color.rgb(18, 34, 60);
-    static final int IDLE_BORDER = Color.rgb(90, 130, 180);
-    static final float FOCUSED_SCALE = 1.04f;
+    static final int IDLE_FILL = Color.rgb(15, 29, 52);
+    static final int IDLE_BORDER = Color.rgb(52, 92, 140);
 
     private FocusStyle() {}
 
@@ -36,7 +36,7 @@ final class FocusStyle {
                                     int strokeDp) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(fill);
-        d.setCornerRadius(dp(ctx, 10));
+        d.setCornerRadius(dp(ctx, 12));
         d.setStroke(dp(ctx, strokeDp), stroke);
         return d;
     }
