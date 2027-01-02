@@ -1234,3 +1234,155 @@ def test_fact_links_source_chain_columns_roundtrip_and_constraint(fact_links_e2e
                     "true, now(), now(), 'chain:bad', 'declared')"
                 )
             )
+
+
+def test_fact_links_sensitive_identity_hmac_gate_and_rotation(fact_links_e2e):
+    """WM-FACT-LINKS-IDENTITY-HMAC-WIRING-01 on disposable PostgreSQL.
+
+    Sensitive identifiers persist only as HMAC canonical keys with an
+    explicit key version; a store without key material denies the
+    batch and writes nothing; replay is a duplicate; old-key
+    retirement requires the complete re-hash proof read from storage.
+    Test keys only -- no production secret.
+    """
+    from app.adapters.infrastructure.intelligence.supabase_fact_links_store import (
+        SupabaseFactLinksStore,
+    )
+    from app.application.services.fact_links_identity import (
+        HmacKeyMaterial,
+        IdentityDeniedError,
+        resolve_sensitive_identity,
+    )
+    from app.domain.intelligence.fact_links import (
+        Assertion,
+        AssertionValue,
+        SourceClass,
+        SourceRecord,
+    )
+
+    engine, unkeyed_store = fact_links_e2e
+    now = datetime(2027, 1, 2, 12, 0, tzinfo=timezone.utc)
+    scope = "global:public-news"
+    raw_ids = ("11122233344", "55566677788")
+    key_v1 = HmacKeyMaterial(key=b"e2e-test-key-v1", version="v1")
+    key_v2 = HmacKeyMaterial(key=b"e2e-test-key-v2", version="v2")
+    official = SourceRecord(
+        source_id="src:example.gov.br",
+        domain="example.gov.br",
+        source_class=SourceClass.OFFICIAL,
+        first_seen_at=now,
+        last_seen_at=now,
+        quarantined=False,
+    )
+
+    def _assertion(raw: str, key: str) -> Assertion:
+        return Assertion(
+            scope_id=scope,
+            entity_id=f"official-id:{raw}",
+            predicate="status",
+            value=AssertionValue(text="active"),
+            valid_from=now,
+            observed_at=now,
+            source_id=official.source_id,
+            evidence_ref=f"news-observation:{key}",
+            projector_id="identity-hmac-e2e",
+            projector_version="1",
+            idempotency_key=key,
+        )
+
+    assertions = tuple(
+        _assertion(raw, f"sensitive-{index}")
+        for index, raw in enumerate(raw_ids)
+    )
+
+    # Missing HMAC key fails closed: denied, and no row in any table.
+    with pytest.raises(IdentityDeniedError):
+        unkeyed_store.persist_ingestion(
+            sources=(official,),
+            assertions=assertions,
+            scope_id=scope,
+            now=now,
+        )
+    assert all(count == 0 for count in _fact_links_counts(engine).values())
+
+    keyed_store = SupabaseFactLinksStore(
+        unkeyed_store._client, hmac_key_material=key_v1
+    )
+    first = keyed_store.persist_ingestion(
+        sources=(official,),
+        assertions=assertions,
+        scope_id=scope,
+        now=now,
+    )
+    assert first["assertions"] == 2
+
+    # Stored rows carry only canonical keys with explicit version.
+    with engine.connect() as conn:
+        entity_ids = sorted(
+            row[0]
+            for row in conn.execute(
+                text(
+                    "select entity_id from public.world_assertions "
+                    "where scope_id = :scope"
+                ),
+                {"scope": scope},
+            )
+        )
+    expected_v1 = sorted(
+        resolve_sensitive_identity(
+            scope_id=scope,
+            namespace="official-id",
+            normalized_value=raw,
+            key_material=key_v1,
+        ).canonical_key
+        for raw in raw_ids
+    )
+    assert entity_ids == expected_v1
+    for raw in raw_ids:
+        assert all(raw not in entity_id for entity_id in entity_ids)
+    loaded = keyed_store.load_assertions(scope)
+    assert all(
+        a.confidence.identity_match_confidence.value == 1.0 for a in loaded
+    )
+
+    # Idempotent replay of the plaintext batch inserts nothing new.
+    replay = keyed_store.persist_ingestion(
+        sources=(official,),
+        assertions=assertions,
+        scope_id=scope,
+        now=now,
+    )
+    assert replay["assertions"] == 0
+
+    # Rotation: partial re-hash denies retirement; complete proof,
+    # with the expected set read from storage, allows it.
+    rehash_map = {
+        resolve_sensitive_identity(
+            scope_id=scope,
+            namespace="official-id",
+            normalized_value=raw,
+            key_material=key_v1,
+        ).canonical_key: resolve_sensitive_identity(
+            scope_id=scope,
+            namespace="official-id",
+            normalized_value=raw,
+            key_material=key_v2,
+        ).canonical_key
+        for raw in raw_ids
+    }
+    partial = dict(list(rehash_map.items())[:1])
+    with pytest.raises(IdentityDeniedError):
+        keyed_store.verify_hmac_rotation(
+            scope,
+            old_key_version="v1",
+            new_key_version="v2",
+            rehash_map=partial,
+        )
+    proof = keyed_store.verify_hmac_rotation(
+        scope,
+        old_key_version="v1",
+        new_key_version="v2",
+        rehash_map=rehash_map,
+    )
+    assert proof.retire_old_key_allowed is True
+    assert proof.expected_count == 2 and proof.missing_count == 0
