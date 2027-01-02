@@ -140,7 +140,10 @@ def prove_dpad(base, owner_token):
     print("remote_key up HTTP", st, "ok=", r.get("ok"),
           "rota=", r.get("execution_route"),
           "inject_ms=", r.get("inject_ms"), "em %.0f ms" % (dt * 1000))
-    st, s, dt = call(base, "GET", "/status", token=owner_token)
+    # /status completo e lento no HY320 (estoura o limite de leitura);
+    # lite=1 traz os mesmos campos de versao/update/helper.
+    st, s, dt = call(base, "GET", "/status?lite=1", token=owner_token,
+                     timeout=30)
     # button_trace_tail e string de linhas, nao lista: len()
     # contava caracteres e bt[-1] era o ultimo caractere.
     bt = s.get("button_trace_tail") or ""
@@ -170,14 +173,17 @@ def main():
         print("modo cliente: dono direto nao se aplica; entrega escopada.")
         return 1
     token = getpass.getpass("Token da Home (nao aparece): ").strip()
-    st, s, dt = call(base, "GET", "/status", token=token)
+    st, s, dt = call(base, "GET", "/status?lite=1", token=token,
+                     timeout=30)
     print("status dono HTTP", st, "em %.0f ms" % (dt * 1000))
     if st != 200:
         print("erro:", s.get("error"))
         return 1
     for k in ("version_name", "version", "product_mode",
               "maintenance_route_live", "input_helper_alive",
-              "input_helper_last_error"):
+              "input_helper_last_error", "device_owner",
+              "launcher_update_status", "launcher_update_available",
+              "launcher_update_busy"):
         if k in s:
             print(k, "=", s[k])
     st, r, dt = call(base, "POST", "/pair/device/enroll", {
