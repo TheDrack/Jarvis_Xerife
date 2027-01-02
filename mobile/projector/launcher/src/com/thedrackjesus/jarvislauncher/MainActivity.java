@@ -987,13 +987,12 @@ public class MainActivity extends Activity {
         LinearLayout actionBar = new LinearLayout(this);
         actionBar.setOrientation(LinearLayout.HORIZONTAL);
         actionBar.setGravity(Gravity.CENTER_VERTICAL);
-        Button filesShortcut = actionButton("\u2261 Atalhos", new View.OnClickListener() {
+        actionBar.addView(actionButton("\u2261 Atalhos", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 OverlayHud.toggle(MainActivity.this);
             }
-        }, false);
-        actionBar.addView(filesShortcut);
+        }, false));
 
         transmitButton = actionButton(transmitLabel(),
                 new View.OnClickListener() {
@@ -1004,7 +1003,7 @@ public class MainActivity extends Activity {
         }, false);
         actionBar.addView(transmitButton);
 
-        Button qrButton = actionButton("\uD83D\uDCF7 Conectar celular",
+        actionBar.addView(actionButton("\uD83D\uDCF7 Conectar celular",
                 new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1012,8 +1011,7 @@ public class MainActivity extends Activity {
                 connectQrScopedOnly = false;
                 showScreen("connect_phone");
             }
-        }, false);
-        actionBar.addView(qrButton);
+        }, false));
 
         // Atualização automática (31/12/2026): botão visível na
         // Home, alcançável com o controle físico (D-pad + OK).
@@ -1163,7 +1161,13 @@ public class MainActivity extends Activity {
     private Button actionButton(String label, View.OnClickListener listener,
                                 boolean last) {
         Button b = footerButton(label, listener);
-        b.setTextSize(16);
+        // Até duas linhas: o rótulo de atualização com versão não cabe
+        // em uma linha na largura igual dos quatro botões.
+        b.setTextSize(15);
+        b.setSingleLine(false);
+        b.setMaxLines(2);
+        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        b.setPadding(dp(8), dp(4), dp(8), dp(4));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 0, dp(46), 1f);
         if (!last) lp.rightMargin = dp(8);
@@ -1227,11 +1231,7 @@ public class MainActivity extends Activity {
     }
 
     private GradientDrawable rounded(int fill, int stroke, int strokeDp) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(fill);
-        d.setCornerRadius(dp(10));
-        d.setStroke(dp(strokeDp), stroke);
-        return d;
+        return FocusStyle.rounded(this, fill, stroke, strokeDp);
     }
 
     // -------------------------------------------------------------- behavior

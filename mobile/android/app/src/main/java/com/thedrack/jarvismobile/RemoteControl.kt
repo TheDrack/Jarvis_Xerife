@@ -401,4 +401,3 @@ object JarvisSettingsBar {
         )
     )
 }
-
