@@ -62,6 +62,11 @@ class DotService : Service() {
     private var pendingSensitive: Pair<String, Long>? = null
     @Volatile private var turnStartedAt: Long = 0L
     @Volatile private var pendingTalk = false
+    // Assistente virtual movel (02/01/2027).
+    @Volatile private var followUpChain = 0
+    @Volatile private var followUpActive = false
+    @Volatile private var recordingMacro: String? = null
+    private val recordedSteps = mutableListOf<String>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -252,9 +257,15 @@ class DotService : Service() {
         return offset
     }
 
-    private fun onWake() {
+    private fun onWake(fromFollowUp: Boolean = false) {
         capturing = true
         turnStartedAt = System.currentTimeMillis()
+        if (!fromFollowUp) {
+            followUpChain = 0
+            followUpActive = false
+        } else {
+            followUpActive = true
+        }
         // Sinal sonoro curto: ele sabe que foi ouvido sem olhar a tela.
         runCatching {
             ToneGenerator(AudioManager.STREAM_MUSIC, 60)
@@ -308,7 +319,17 @@ class DotService : Service() {
             }
             return
         }
-        when (val intent = DotParser.parse(heard)) {
+        // Conversa continua: "para" ou "nao" encerra sem cair no cerebro.
+        if (followUpActive && DotParser.isRefusal(heard)) {
+            finishTurn(heard, "conversa encerrada", "Certo.", agent = "local", outcome = "recusado")
+            return
+        }
+        if (handleAssistantMeta(heard)) return
+        // Memoria local: apelidos e comandos ensinados trocam antes do parser.
+        val expanded = VoiceMemory.applyAliases(
+            heard, AssistantStore(this).aliases()
+        )
+        when (val intent = DotParser.parse(expanded)) {
             is DotIntent.Volume -> {
                 val answer = applyVolume(intent)
                 finishTurn(
@@ -354,6 +375,7 @@ class DotService : Service() {
                     "mídia no projetor + volume local ($volumeAnswer)"
                 )
             }
+            DotIntent.Status -> statusOnProjector(heard)
             is DotIntent.Agent ->
                 // Voz única: frase que o parser do Controle reconhece
                 // executa pelo mesmo caminho LAN dele, sem Render.
@@ -369,6 +391,121 @@ class DotService : Service() {
                 } else {
                     askAgent(intent.text, heard, "agente")
                 }
+        }
+    }
+
+    /**
+     * Comandos do assistente local (02/01/2027): memoria, macros e
+     * boletim nao precisam do cerebro. True = ja tratou o turno.
+     */
+    private fun handleAssistantMeta(heard: String): Boolean {
+        val store = AssistantStore(this)
+        val creating = recordingMacro
+        if (creating != null) {
+            if (VoiceMacros.parseRecordStop(heard)) {
+                val steps = recordedSteps.toList()
+                recordingMacro = null
+                recordedSteps.clear()
+                if (steps.isEmpty()) {
+                    finishTurn(heard, "macro vazia", "Nenhum passo gravado; nada foi salvo.", agent = "local", outcome = "falhou")
+                } else {
+                    store.saveMacro(creating, steps)
+                    finishTurn(heard, "macro $creating", "$creating salvo com ${steps.size} passos.", agent = "local")
+                }
+                return true
+            }
+            if (!VoiceMacros.isSafeStep(heard)) {
+                finishTurn(heard, "passo sensivel recusado", "Esse passo e sensivel e nao entra em macro.", agent = "local", outcome = "recusado")
+                return true
+            }
+            if (recordedSteps.size >= VoiceMacros.MAX_STEPS) {
+                finishTurn(heard, "macro cheia", "A macro ja tem o maximo de passos. Diga fim da gravacao.", agent = "local", outcome = "falhou")
+                return true
+            }
+            recordedSteps.add(DotParser.stripWakePrefix(heard))
+            finishTurn(heard, "passo ${recordedSteps.size}", "Passo ${recordedSteps.size} gravado.", agent = "local")
+            return true
+        }
+        VoiceMacros.parseRecordStart(heard)?.let { name ->
+            recordingMacro = name
+            recordedSteps.clear()
+            finishTurn(heard, "gravar $name", "Gravando $name. Diga os comandos. Para terminar, diga fim da gravacao.", agent = "local")
+            return true
+        }
+        when (val edit = VoiceMemory.parseEdit(heard)) {
+            is VoiceMemoryEdit.Remember -> {
+                store.rememberAlias(edit.alias, edit.value)
+                store.removeUnknown(edit.alias)
+                finishTurn(heard, "memoria local", "Guardei: ${edit.alias} e ${edit.value}.", agent = "local")
+                return true
+            }
+            is VoiceMemoryEdit.Forget -> {
+                store.forgetAlias(edit.alias)
+                finishTurn(heard, "memoria local", "Esqueci ${edit.alias}.", agent = "local")
+                return true
+            }
+            null -> {}
+        }
+        val macro = VoiceMacros.match(heard, store.macros())
+        if (macro != null) {
+            runMacro(macro, heard)
+            return true
+        }
+        return false
+    }
+
+    /** Executa os passos da macro em ordem; para no primeiro que falhar. */
+    private fun runMacro(macro: VoiceMacro, heard: String) {
+        io.execute {
+            val client = DotProjectorClient(this)
+            var executed = 0
+            var failure: String? = null
+            for ((index, step) in macro.steps.withIndex()) {
+                val outcome = runCatching { client.voiceCommand(step) }.getOrElse {
+                    DotProjectorContract.Outcome.Failed("falha inesperada no canal com o projetor")
+                }
+                when (outcome) {
+                    is DotProjectorContract.Outcome.Executed -> executed += 1
+                    DotProjectorContract.Outcome.NotRecognized -> {
+                        failure = "Passo ${index + 1} nao reconhecido pelo projetor."
+                        break
+                    }
+                    is DotProjectorContract.Outcome.Failed -> {
+                        failure = "Passo ${index + 1} nao executou: ${outcome.reason}"
+                        break
+                    }
+                }
+            }
+            val answer = failure ?: "Feito: ${macro.name} com $executed passos."
+            main.post {
+                finishTurn(
+                    heard, "macro ${macro.name}", answer,
+                    agent = "macro",
+                    outcome = if (failure == null) "ok" else "falhou",
+                    postcondition = if (failure == null) "projetor executou $executed passos" else null
+                )
+            }
+        }
+    }
+
+    /** Boletim rapido: pareamento e prova de canal, falado curto. */
+    private fun statusOnProjector(heard: String) {
+        io.execute {
+            val client = DotProjectorClient(this)
+            val any = client.isAnyPaired()
+            val dot = client.isPaired()
+            val remote = client.isRemotePaired()
+            val channel = if (any) runCatching { client.testChannel() }
+                .getOrDefault("canal sem prova agora") else "sem pareamento"
+            val answer = VoiceBrief.status(any, dot, remote, channel)
+            main.post {
+                finishTurn(
+                    heard, "boletim do projetor", answer,
+                    agent = "local",
+                    outcome = if (VoiceBrief.channelProven(channel)) "ok" else "falhou",
+                    postcondition = answer
+                )
+            }
         }
     }
 
@@ -475,6 +612,9 @@ class DotService : Service() {
                             )
                         }
                     } else {
+                        // Aprendizado local: guarda a frase para o usuario
+                        // ensinar como apelido/comando no painel DOT.
+                        AssistantStore(this).addUnknown(text)
                         askAgent(text, heard, understood, mediaRequested = true)
                     }
                 is DotProjectorContract.Outcome.Failed -> {
@@ -607,11 +747,34 @@ class DotService : Service() {
         if (heard.isNotBlank() || understood.isNotBlank()) {
             store.append(heard, understood, answer)
         }
-        speak(answer)
+        // Resposta curta e falada primeiro; o texto completo fica no
+        // registro e na notificacao.
+        val spoken = DotOutcome.shortReply(answer)
+        speak(spoken)
         capturing = false
         // Transcrição visível na notificação única.
         UnifiedVoice.noteTranscript(heard, understood, answer)
         notify("Ouvindo \"Hey Jarvis\" — nenhum áudio sai do celular")
+        val wasFollowUp = followUpActive
+        followUpActive = false
+        // Continuar a conversa sem repetir Hey Jarvis, com teto de turnos.
+        val assistant = AssistantStore(this)
+        val keepRecording = recordingMacro != null && outcome == "ok"
+        if (running && !paused && assistant.followUpEnabled() &&
+            (keepRecording || VoiceFollowUp.shouldContinue(
+                true, followUpChain, outcome
+            ))
+        ) {
+            followUpChain = if (keepRecording) 0 else followUpChain + 1
+            val chainAt = followUpChain
+            main.postDelayed({
+                if (running && !paused && !capturing && followUpChain == chainAt) {
+                    onWake(fromFollowUp = true)
+                }
+            }, VoiceFollowUp.delayFor(spoken))
+        } else if (wasFollowUp) {
+            followUpChain = 0
+        }
         if (!store.consentGiven() || DotContract.isPrivate(heard)) return
         if (heard.isBlank() && understood.isBlank()) return
         val clientRecordId = java.util.UUID.randomUUID().toString()
