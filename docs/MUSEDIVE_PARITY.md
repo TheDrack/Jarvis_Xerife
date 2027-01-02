@@ -109,4 +109,4 @@ divulgação, venda, etc... a gente entrega o escopado".
   recusa automação; a lista do dono é a trava exata.
 - Avatar flutuante exige acessibilidade ativa no celular; sem ela, o
   tile do DOT e a notificação Falar/Pausar/Parar continuam valendo.
-- Nada aqui aposenta o Remote separado nem muda o Wi-Fi.
+- O Remote separado foi descontinuado em 02/01/2027; nada aqui muda o Wi-Fi.

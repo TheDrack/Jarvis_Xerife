@@ -1,5 +1,5 @@
 # DOT do Jarvis no celular — desenho e estado (29/12/2026)
-> **Superação parcial (30/12/2026):** o controle remoto deixou de ser app fechado à parte por decisão do Comandante — vira módulo dentro do Jarvis Mobile, e o Remote separado só aposenta com o módulo interno 100% funcional e provado. Ver `docs/REMOTE_NO_MOBILE.md`. O restante deste desenho segue valendo.
+> **Superação parcial (30/12/2026):** o controle remoto deixou de ser app fechado à parte por decisão do Comandante — vira módulo dentro do Jarvis Mobile. O Remote separado foi descontinuado em 02/01/2027 assim que o controle interno ficou pronto. Ver `docs/REMOTE_NO_MOBILE.md`. O restante deste desenho segue valendo.
 
 
 Pedido do Comandante: celular como DOT, nó de controle rápido do projetor e

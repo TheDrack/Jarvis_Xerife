@@ -72,7 +72,6 @@ class DotProjectorContractTest {
         val payload = org.json.JSONObject(DotProjectorContract.pairClaimPayload("123456"))
         assertEquals("dot", payload.getString("function"))
         assertEquals("Celular", payload.getString("device_name"))
-        assertTrue(DotProjectorContract.AUTHORIZE_ACTION.endsWith("AUTHORIZE_DEVICE_FUNCTION"))
     }
 
     @Test
@@ -158,5 +157,32 @@ class DotProjectorContractTest {
         )
         assertEquals("falhou", verdict.outcome)
         assertTrue(verdict.answer.contains("não está pareado"))
+    }
+
+    @Test
+    fun enrollPayloadCarriesFunctionAndDevice() {
+        val dot = org.json.JSONObject(
+            DotProjectorContract.enrollPayload("dot", "dev_1")
+        )
+        assertEquals("dot", dot.getString("function"))
+        assertEquals("dev_1", dot.getString("paired_device_id"))
+        assertEquals("Celular", dot.getString("device_name"))
+        // Sem dispositivo conhecido, a chave nao vai vazia.
+        val remote = org.json.JSONObject(
+            DotProjectorContract.enrollPayload("remote")
+        )
+        assertEquals("remote", remote.getString("function"))
+        assertFalse(remote.has("paired_device_id"))
+    }
+
+    @Test
+    fun channelFailureNamesWhoAndCode() {
+        assertNull(DotProjectorContract.channelFailureReason(200, "controle"))
+        val denied = DotProjectorContract.channelFailureReason(403, "controle")!!
+        assertTrue(denied.contains("controle"))
+        assertTrue(denied.contains("403"))
+        assertTrue(denied.contains("revogada"))
+        val other = DotProjectorContract.channelFailureReason(500, "DOT")!!
+        assertTrue(other.contains("500"))
     }
 }
