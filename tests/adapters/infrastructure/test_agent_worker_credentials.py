@@ -296,3 +296,48 @@ def test_issue_rejects_unattested_ledger_capabilities():
         assert "unsupported worker capabilities" in str(exc)
     else:
         raise AssertionError("unattested ledger capabilities must not be provisioned")
+
+
+def test_authenticate_accepts_operator_generated_token_without_prefix():
+    """Hash-only issuance: operator generates token_urlsafe(48) on his
+    device, only the SHA-256 hash is stored. The stored credential
+    must authenticate even though the token has no jarvisw_ prefix
+    (Grok authorize page rejected a correct token, 27/12/2026)."""
+    import hashlib
+    import secrets
+
+    engine, store = _store()
+    token = secrets.token_urlsafe(48)
+    assert not token.startswith("jarvisw_")
+    now = datetime.now(timezone.utc)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "insert into jarvis_agents (agent_id, runtime_version, status,"
+                " available_tools, model_provider) values ('grok', 'provisioned',"
+                " 'offline', '[\"agent_message.read\"]', 'android_app:grok')"
+            )
+        )
+        connection.execute(
+            text(
+                "insert into jarvis_agent_credentials (credential_id, agent_id,"
+                " principal_id, token_hash, available_tools, created_at, expires_at)"
+                " values ('cred-grok', 'grok', 'worker:grok', :token_hash,"
+                " '[\"agent_message.read\"]', :now, :expires)"
+            ),
+            {
+                "token_hash": hashlib.sha256(token.encode("utf-8")).hexdigest(),
+                "now": now,
+                "expires": now + timedelta(days=90),
+            },
+        )
+
+    principal = store.authenticate(token)
+    assert principal is not None
+    assert principal.agent_id == "grok"
+    assert principal.principal_id == "worker:grok"
+    assert principal.available_tools == ("agent_message.read",)
+    # Wrong bare token and weak formats stay refused.
+    assert store.authenticate(secrets.token_urlsafe(48)) is None
+    assert store.authenticate("short-token") is None
+    assert store.authenticate("x" * 64 + "!") is None

@@ -851,6 +851,9 @@ def test_integral_rebuild_reproduces_same_ids_and_active_projection(pg_e2e):
 FACT_LINKS_MIGRATION = (
     "supabase/migrations/20261226193000_fact_links_persistence.sql"
 )
+FACT_LINKS_CHAIN_MIGRATION = (
+    "supabase/migrations/20261227140000_fact_links_source_chain.sql"
+)
 FACT_LINKS_TABLES = (
     "world_link_evaluations",
     "world_relations",
@@ -867,8 +870,14 @@ def fact_links_e2e(pg_e2e):
 
     engine, _adapter = pg_e2e
     sql = pathlib.Path(FACT_LINKS_MIGRATION).read_text(encoding="utf-8")
+    chain_sql = pathlib.Path(FACT_LINKS_CHAIN_MIGRATION).read_text(
+        encoding="utf-8"
+    )
     with engine.begin() as conn:
         conn.exec_driver_sql(sql)
+        # Source-chain columns (owner gate pending in production;
+        # disposable proof here, same pattern as slice 3).
+        conn.exec_driver_sql(chain_sql)
         conn.execute(
             text(
                 "TRUNCATE public.world_link_evaluations, "
@@ -1113,8 +1122,10 @@ def test_fact_links_change_event_relation_and_evaluation_persist(fact_links_e2e)
         e.change_event_id for e in expected.change_events
     ]
     assert rebuilt.current_state == expected.current_state
-    vigente = rebuilt.current_state[0].vigente_assertion_id
-    assert vigente == assertions[1].assertion_id
+    # Decision 27/12/2026: both active, incompatible values =
+    # contradiction, no silent winner by newer valid_from.
+    assert rebuilt.current_state[0].vigente_assertion_id is None
+    assert rebuilt.current_state[0].contradicted is True
 
 
 def test_fact_links_grants_fail_closed(fact_links_e2e):
@@ -1153,3 +1164,73 @@ def test_fact_links_grants_fail_closed(fact_links_e2e):
             with conn.begin_nested():
                 conn.execute(text("set local role service_role"))
                 conn.execute(text("delete from public.world_sources"))
+
+
+def test_fact_links_source_chain_columns_roundtrip_and_constraint(fact_links_e2e):
+    """Chain columns persist declared/unknown and the DB enforces
+    consistency, not only the domain contract (Claude test f)."""
+    from app.application.services.news_fact_ingestion import (
+        ChainPolicyEntry,
+        NewsFactIngestor,
+        SourceChainPolicy,
+    )
+    from app.domain.intelligence.fact_links import ChainStatus
+
+    engine, store = fact_links_e2e
+    now = datetime(2026, 12, 27, 13, 0, tzinfo=timezone.utc)
+    policy = SourceChainPolicy(
+        version="2",
+        entries={
+            "agenciaestado.com.br": ChainPolicyEntry(
+                chain_id="chain:agencia-estado",
+                evidence_ref="ledger:claude-source-chain-review-2026-12-27",
+            )
+        },
+    )
+    ingestor = NewsFactIngestor(chain_policy=policy)
+    ingestor.ingest_items(
+        [
+            (
+                "economia",
+                {
+                    "title": "Ibovespa sobe 1,24% hoje",
+                    "source": "Agência Estado",
+                    "url": "https://agenciaestado.com.br/a",
+                },
+            ),
+            (
+                "economia",
+                {
+                    "title": "Dólar cai 0,50% hoje",
+                    "source": "Desconhecido",
+                    "url": "https://desconhecido.example/b",
+                },
+            ),
+        ],
+        observed_at=now,
+    )
+    store.upsert_sources(ingestor.sources)
+    loaded = {s.domain: s for s in store.load_sources()}
+    declared = loaded["agenciaestado.com.br"]
+    assert declared.chain_id == "chain:agencia-estado"
+    assert declared.chain_status is ChainStatus.DECLARED
+    assert declared.chain_version == "2"
+    unknown = loaded["desconhecido.example"]
+    assert unknown.chain_id is None
+    assert unknown.chain_status is ChainStatus.UNKNOWN
+
+    # Declared without method/version is refused by the database.
+    import pytest as _pytest
+    from sqlalchemy.exc import IntegrityError
+
+    with _pytest.raises(IntegrityError):
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "insert into public.world_sources "
+                    "(source_id, domain, source_class, quarantined, "
+                    "first_seen_at, last_seen_at, chain_id, chain_status) "
+                    "values ('src:bad.example', 'bad.example', 'unknown', "
+                    "true, now(), now(), 'chain:bad', 'declared')"
+                )
+            )

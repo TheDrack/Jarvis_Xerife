@@ -49,7 +49,7 @@ cd remote   && ./build.sh   # roda os testes JVM e gera jarvis-laser-hid.apk
 
 ## Regras que o código já segue (não regredir)
 
-- Sem acessibilidade: navegação por comandos internos/injeção direta.
+- Comandos internos/injeção direta são o canal principal. Acessibilidade não é proibição (correção do Comandante, 30/12/2026): o Launcher declara serviço próprio como canal adicional com gates do dono (app proibido/sensível nunca lido nem tocado, kill-switch, confirmação sensível por digest, trace sem conteúdo, Stop real), habilitado pelo helper shell com componente fixo e read-back — ver `docs/MUSEDIVE_PARITY.md`. Prova física pendente com o projetor ligado; se a build recusar, comandos internos seguem principais.
 - Botão do Remote é datagrama UDP duplicado com dedupe `sid+seq` no
   Launcher (exactly-once); moves são latest-wins; clique usa a
   posição exibida do ponteiro, não estimativa do celular.
@@ -148,3 +148,54 @@ de 26/12/2026 não alcançou o Termux (conexão fechada pelo outro lado).
      touchpad, laser) antes de declarar a fatia funcionando.
 - **Próximas fatias** (não implementadas): wake word local leve,
   Voice ID fail-closed e loop Pilot.
+
+## Atualização automática do Launcher (31/12/2026)
+
+Requisito do Comandante: *"o launcher precisa do botão de
+atualização automática, se vc não consegue acessar diretamente"*.
+Baixar APK na mão no projetor não é caminho.
+
+- **Botão visível na Home** do Launcher ("Atualização automática",
+  no cabeçalho, alcançável com D-pad + OK do controle físico) e em
+  Ferramentas. Um OK verifica; havendo versão nova, baixa, confere
+  e instala. Sem digitar URL.
+- **Fonte assinada/verificável**, igual ao canal do Mobile:
+  releases `launcher-build-<versionCode>` de
+  `TheDrack/Jarvis_Xerife` com `jarvis-launcher.apk` +
+  `jarvis-launcher-update.json` (manifesto: package, versionCode,
+  versionName, sha256, url canônica). O digest sha256 da API do
+  GitHub, o manifesto e o arquivo baixado têm que bater; pacote,
+  versionCode maior que o instalado e mesma assinatura do
+  instalado são conferidos antes de instalar. Downgrade, hash
+  errado, assinatura diferente, draft/prerelease e URL fora do
+  padrão são recusados com o motivo exato no banner da Home.
+- **Ao ligar**, verifica no máximo a cada 6h e só avisa no banner
+  da Home — nunca traz a Home pra frente nem tira vídeo da tela.
+  Instala sozinha só em modo dono ou com credencial maintenance
+  viva **e** como Device Owner (silencioso); sem Device Owner o
+  Android pediria confirmação na tela, então só avisa. Cliente
+  confirma com um OK no botão (mais a confirmação oficial do
+  Android quando não é Device Owner).
+- **Rollback**: antes de instalar, guarda cópia do APK instalado
+  (`files/updates/jarvis-launcher-previous-<build>.apk`). A versão
+  nova tem 10 min para provar health (Home de pé + serviço LAN);
+  provou, confirma no banner; não provou ou o instalador recusou,
+  declara o erro exato e oferece "Voltar ao Launcher anterior" em
+  Ferramentas. Downgrade sem Device Owner pode ser recusado pelo
+  Android — nesse caso a volta é pela rota de dono
+  (maintenance/Termux, `pm install -d`), que a atualização nunca
+  fecha (não toca token, clientes, modo dono/cliente).
+- **Espelho no Mobile**: com credencial de dono neste celular
+  (token do QR em modo dono), a Home do Mobile mostra
+  "Atualização do projetor" (instalar/verificar/voltar). As ações
+  LAN `launcher_update_check/install/rollback` exigem escopo
+  maintenance no Launcher; cliente escopado remote é recusado.
+- **Publicar** uma versão nova: `build.sh` (assina com a chave fora
+  do repo) e `mobile/projector/tools/publish-launcher-release.sh`
+  (gera o manifesto e cria a release via `gh` autenticado onde a
+  chave vive). CI não publica: APK com outra chave seria recusado
+  pelo Launcher instalado, por desenho. Republicar a mesma tag é
+  recusado pelo script — sobe-se o versionCode.
+- Lógica pura em `LauncherUpdate.java` (teste JVM
+  `LauncherUpdateTest`, roda no `build.sh` e no pytest de
+  contrato); rede/disco/instalador em `LauncherUpdater.java`.

@@ -58,6 +58,9 @@ final class State {
     private static final String KEY_PROJ_OX = "projector_offset_x";
     private static final String KEY_PROJ_OY = "projector_offset_y";
     private static final String KEY_PROJ_BRIGHT = "projector_brightness";
+    private static final String KEY_PRODUCT_MODE = "product_mode";
+    private static final String KEY_RECOVERY_REQUEST_TS =
+            "pair_recovery_request_ts";
     // Unambiguous alphabet (no 0/O, 1/I/L) so the token can be read off the projector screen.
     private static final String ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
     private static final int TOKEN_LENGTH = 12; // ~59 bits, plus per-IP rate limiting
@@ -68,10 +71,56 @@ final class State {
         return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    /** Token generated on first use, stored only on the device, shown on the HUD. */
+    /**
+     * Modo dono x cliente (31/12/2026). Resolvido uma vez e
+     * gravado: aparelho que ja tinha token permanente antes
+     * desta versao (o do Comandante) fica dono, sem mudar nada;
+     * aparelho novo nasce cliente, o padrao de entrega. A
+     * resolucao acontece antes de gerar token novo, para uma
+     * instalacao fresca nunca nascer dona por acidente.
+     */
+    static synchronized String productMode(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        String stored = p.getString(KEY_PRODUCT_MODE, null);
+        if (ProductMode.isValid(stored)) return stored;
+        String existing = p.getString(KEY_TOKEN, null);
+        String mode = ProductMode.resolve(stored,
+                existing != null && existing.length() >= 8);
+        p.edit().putString(KEY_PRODUCT_MODE, mode).commit();
+        return mode;
+    }
+
+    static boolean isOwnerMode(Context ctx) {
+        return ProductMode.isOwner(productMode(ctx));
+    }
+
+    /**
+     * Grava transicao de modo. So a tela fisica do projetor
+     * chama isto, apos o desafio de presenca de ProductMode;
+     * nao existe rota LAN para transicao.
+     */
+    static synchronized void setProductMode(Context ctx, String mode) {
+        if (!ProductMode.isValid(mode)) return;
+        prefs(ctx).edit().putString(KEY_PRODUCT_MODE, mode).commit();
+        log(ctx, "product_mode_changed mode=" + mode
+                + " via=physical_screen");
+    }
+
+    static long recoveryRequestTs(Context ctx) {
+        return prefs(ctx).getLong(KEY_RECOVERY_REQUEST_TS, 0L);
+    }
+
+    static void setRecoveryRequestTs(Context ctx, long ts) {
+        prefs(ctx).edit().putLong(KEY_RECOVERY_REQUEST_TS, ts).commit();
+    }
+
+    /** Token generated on first use, stored only on the device. */
     static synchronized String token(Context ctx) {
         String t = prefs(ctx).getString(KEY_TOKEN, null);
         if (t == null || t.length() < 8) {
+            // Resolve o modo ANTES de gerar: instalacao fresca
+            // nasce cliente; token novo nao vira prova de dono.
+            productMode(ctx);
             t = generate();
             prefs(ctx).edit().putString(KEY_TOKEN, t).apply();
         }
@@ -607,6 +656,137 @@ final class State {
                 .putBoolean("tutorial_offered", true)
                 .putLong("tutorial_updated_ts", System.currentTimeMillis())
                 .commit();
+    }
+
+    // --- Acessibilidade (paridade MuseDive, 30/12/2026) ---
+    // Politica do dono + trace sem conteudo de tela. Nenhum texto de
+    // tela, texto digitado, pacote ou coordenada entra no trace.
+
+    static java.util.Set<String> a11yBlockedPackages(Context ctx) {
+        return AccessibilityGuard.parsePackageList(
+                prefs(ctx).getString("a11y_blocked_packages", ""));
+    }
+
+    static java.util.Set<String> a11yKillSwitchPackages(Context ctx) {
+        return AccessibilityGuard.parsePackageList(
+                prefs(ctx).getString("a11y_kill_switch_packages", ""));
+    }
+
+    static void setA11yBlockedPackages(Context ctx, String raw) {
+        prefs(ctx).edit().putString("a11y_blocked_packages",
+                joinPackages(AccessibilityGuard.parsePackageList(raw))).commit();
+    }
+
+    static void setA11yKillSwitchPackages(Context ctx, String raw) {
+        prefs(ctx).edit().putString("a11y_kill_switch_packages",
+                joinPackages(AccessibilityGuard.parsePackageList(raw))).commit();
+    }
+
+    private static String joinPackages(java.util.Set<String> packages) {
+        java.util.List<String> sorted = new java.util.ArrayList<String>(packages);
+        java.util.Collections.sort(sorted);
+        StringBuilder sb = new StringBuilder();
+        for (String pkg : sorted) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(pkg);
+        }
+        return sb.toString();
+    }
+
+    static boolean a11yPaused(Context ctx) {
+        return prefs(ctx).getBoolean("a11y_paused", false);
+    }
+
+    static void setA11yPaused(Context ctx, boolean paused) {
+        prefs(ctx).edit().putBoolean("a11y_paused", paused).commit();
+    }
+
+    static synchronized void a11yTrace(Context ctx, String command,
+                                       String result, long durationMs) {
+        String line = AccessibilityGuard.traceLine(
+                System.currentTimeMillis(), command, result, durationMs);
+        String old = prefs(ctx).getString("a11y_trace", "");
+        String next = old.isEmpty() ? line : old + "\n" + line;
+        String[] lines = next.split("\n");
+        if (lines.length > 100) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = lines.length - 100; i < lines.length; i++) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(lines[i]);
+            }
+            next = sb.toString();
+        }
+        prefs(ctx).edit().putString("a11y_trace", next).commit();
+    }
+
+    // Historico de tentativas de botao (31/12/2026): o D-pad nao
+    // funcionava e nao havia rastro. Cada aperto registra comando,
+    // canal, resultado, erro exato e latencia. Sem token, sem texto
+    // digitado, sem coordenada.
+    static synchronized void buttonTrace(Context ctx, String command,
+                                         String channel, String result,
+                                         String error, long durationMs) {
+        String line = System.currentTimeMillis()
+                + " button=" + safeTrace(command)
+                + " channel=" + safeTrace(channel)
+                + " result=" + safeTrace(result)
+                + " error=" + safeTrace(error)
+                + " ms=" + durationMs;
+        String old = prefs(ctx).getString("button_trace", "");
+        String next = old.isEmpty() ? line : old + "\n" + line;
+        String[] lines = next.split("\n");
+        if (lines.length > 200) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = lines.length - 200; i < lines.length; i++) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(lines[i]);
+            }
+            next = sb.toString();
+        }
+        prefs(ctx).edit().putString("button_trace", next).commit();
+    }
+
+    private static String safeTrace(String s) {
+        if (s == null || s.isEmpty()) return "-";
+        return s.replaceAll("[\\s\\p{Cntrl}]", "_");
+    }
+
+    static String buttonTraceTail(Context ctx, int maxLines) {
+        String all = prefs(ctx).getString("button_trace", "");
+        if (all.isEmpty()) return "";
+        String[] lines = all.split("\n");
+        int from = Math.max(0, lines.length - Math.max(1, Math.min(maxLines, 200)));
+        StringBuilder sb = new StringBuilder();
+        for (int i = from; i < lines.length; i++) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(lines[i]);
+        }
+        return sb.toString();
+    }
+
+    static String a11yTraceTail(Context ctx, int maxLines) {
+        String all = prefs(ctx).getString("a11y_trace", "");
+        if (all.isEmpty()) return "";
+        String[] lines = all.split("\n");
+        int from = Math.max(0, lines.length - Math.max(1, Math.min(maxLines, 100)));
+        StringBuilder sb = new StringBuilder();
+        for (int i = from; i < lines.length; i++) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(lines[i]);
+        }
+        return sb.toString();
+    }
+
+    // Freio global do agente (auditoria MuseDive): estado persistido
+    // consultado antes de input/captura/fala. O servico continua vivo
+    // (watchdog obedece ao estado), mas nenhum comando age ate o dono
+    // religar explicitamente.
+    static boolean agentPaused(Context ctx) {
+        return prefs(ctx).getBoolean("agent_paused", false);
+    }
+
+    static void setAgentPaused(Context ctx, boolean paused) {
+        prefs(ctx).edit().putBoolean("agent_paused", paused).commit();
     }
 
     private static String safe(String s) {

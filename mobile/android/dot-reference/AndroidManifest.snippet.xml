@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- REFERENCIA PORTAVEL: trecho para fundir no AndroidManifest do Jarvis
+     Mobile ao portar. Nao compilado/instalado neste pacote.
+     Sem root, sem acessibilidade (nenhum AccessibilityService aqui).
+     Gates dele nas telas do sistema: RECORD_AUDIO (runtime), acesso a
+     politica de Nao Perturbe, usage access, bateria livre + autostart
+     (HyperOS). Nada disso e concedido por codigo. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- DOT: wake word + STT local -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Modo Gamer: locks + Nao Perturbe exceto ligacoes -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- So para auto-off ao sair do jogo; sem ele, manual/timeout. -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+
+    <application>
+        <!-- DOT: foreground service tipo microfone, notificacao visivel
+             com pausa. Exported=false: so o proprio Mobile inicia. -->
+        <service
+            android:name=".dot.reference.DotService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <!-- Modo Gamer: tile de um toque liga/restaura. -->
+        <service
+            android:name=".dot.reference.GamerTileService"
+            android:exported="true"
+            android:label="Modo Gamer"
+            android:icon="@drawable/ic_gamer_tile"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+        </service>
+    </application>
+</manifest>

@@ -161,7 +161,37 @@ public final class VoiceCommandTest {
         kind(VoiceCommand.Kind.MUSICAS_BOAS, "toca musicas boas");
         kind(VoiceCommand.Kind.PLAY_MEDIA,
                 "quero ouvir Galinha Pintadinha");
+        kind(VoiceCommand.Kind.NEXT, "proximo video");
+        kind(VoiceCommand.Kind.NEXT, "seguinte");
+        kind(VoiceCommand.Kind.PREV, "video anterior");
+        kind(VoiceCommand.Kind.PREV, "anterior");
         kind(VoiceCommand.Kind.NONE, "por favor");
+
+        // Power/Sleep: frase distinta, blank reversivel, mudo intacto.
+        kind(VoiceCommand.Kind.POWER_OFF, "desliga no power");
+        kind(VoiceCommand.Kind.POWER_OFF, "desliga pelo power");
+        kind(VoiceCommand.Kind.POWER_OFF, "desliga o projetor no power");
+        kind(VoiceCommand.Kind.POWER_OFF, "aperta o power");
+        kind(VoiceCommand.Kind.SCREEN_BLANK, "desliga");
+        kind(VoiceCommand.Kind.SCREEN_BLANK, "desliga o projetor");
+        kind(VoiceCommand.Kind.SCREEN_BLANK, "apaga a tela");
+        kind(VoiceCommand.Kind.SCREEN_WAKE, "liga o projetor");
+        kind(VoiceCommand.Kind.SCREEN_WAKE, "liga a tela");
+        kind(VoiceCommand.Kind.VOLUME_MUTE, "desliga o som");
+
+        // Historico de voz do Remote (26-30/12/2026).
+        kind(VoiceCommand.Kind.RESUME, "aperte o play");
+        kind(VoiceCommand.Kind.RESUME, "aperta o play");
+        kind(VoiceCommand.Kind.PAUSE, "aperte o pause");
+        kind(VoiceCommand.Kind.PROFILE_ADULT,
+                "abre no meu perfil sai do YouTube Kids");
+        kind(VoiceCommand.Kind.PROFILE_ADULT, "sai do YouTube Kids");
+        kind(VoiceCommand.Kind.PROFILE_ADULT, "coloca no meu perfil");
+        kind(VoiceCommand.Kind.PROFILE_KIDS, "troca pro perfil kids");
+        kind(VoiceCommand.Kind.PROFILE_PICKER, "quem esta assistindo");
+        kind(VoiceCommand.Kind.PLAY_MEDIA,
+                "Abrir Galinha Pintadinha no YouTube");
+        kind(VoiceCommand.Kind.POWER_OFF, "desligar no power");
 
         System.out.println("VoiceCommandTest OK (" + checks + " checks)");
     }

@@ -373,7 +373,17 @@ public class MainActivity extends Activity {
     private TextView pendingView;
     private GridView grid;
     private Button transmitButton;
+    private Button updateButton;
     private String connectPhoneReturn = "settings";
+    // QR so com codigo escopado (primeiro uso automatico e
+    // recuperacao), mesmo em modo dono: chave-mestra no QR so
+    // quando a tela e aberta manualmente na frente do aparelho.
+    private boolean connectQrScopedOnly = false;
+    // Desafio fisico de transicao de modo (dono x cliente).
+    private String modeChallengeCode = "";
+    private long modeChallengeTs = 0L;
+    private int modeChallengeAttempts = 0;
+    private String modeChallengeEntered = "";
     private boolean captureReturnToPrevious;
     private View homeView;
     private String currentScreen = "home";
@@ -440,6 +450,16 @@ public class MainActivity extends Activity {
             }, 350L);
         } else if (requested != null && !"home".equals(requested)) {
             showScreen(requested);
+        } else if (ProductMode.autoShowConnectScreen(
+                AgentAccess.livePairedClients(this))) {
+            // Primeiro uso sem controle (31/12/2026): sem nenhum
+            // cliente pareado, ninguem tem como apertar botao
+            // para abrir o QR. O projetor mostra a tela de
+            // conexao sozinho; pareou, sai sozinho. Com cliente
+            // pareado, QR segue so sob demanda, nunca fixo.
+            connectPhoneReturn = "home";
+            connectQrScopedOnly = true;
+            showScreen("connect_phone");
         } else if (!State.tutorialOffered(this)
                 && State.approvalKind(this).isEmpty()) {
             // Primeira abertura: oferece o tutorial uma única vez.
@@ -536,6 +556,10 @@ public class MainActivity extends Activity {
         instance = this;
         foreground = true;
         LauncherService.start(this);
+        // Health pós-atualização: Home de pé + serviço LAN iniciado
+        // provam a versão nova; sem isso dentro da janela, a volta
+        // ao APK anterior é oferecida (nunca silenciosa).
+        LauncherUpdater.markHealthOk(this);
         reloadApps();
         if ("approved_official_open".equals(State.approvalStatus(this))
                 && "uninstall".equals(State.approvalKind(this))) {
@@ -957,6 +981,7 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 connectPhoneReturn = "home";
+                connectQrScopedOnly = false;
                 showScreen("connect_phone");
             }
         });
@@ -966,6 +991,29 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         qrLp.leftMargin = dp(10);
         header.addView(qrButton, qrLp);
+
+        // Atualização automática (31/12/2026): botão visível na
+        // Home, alcançável com o controle físico (D-pad + OK).
+        // Um OK verifica; havendo versão nova, baixa, confere
+        // assinatura/SHA-256 e instala. Sem digitar URL, sem
+        // baixar APK na mão.
+        updateButton = footerButton(
+                LauncherUpdate.buttonLabel(LauncherUpdater.offer(this),
+                        LauncherUpdater.currentVersionCode(this),
+                        LauncherUpdater.isBusy()),
+                new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                onUpdateButtonClicked();
+            }
+        });
+        updateButton.setTextSize(18);
+        LinearLayout.LayoutParams updateLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        updateLp.leftMargin = dp(10);
+        header.addView(updateButton, updateLp);
 
         LinearLayout clockBox = new LinearLayout(this);
         clockBox.setOrientation(LinearLayout.VERTICAL);
@@ -1198,7 +1246,9 @@ public class MainActivity extends Activity {
             StringBuilder sb = new StringBuilder();
             sb.append("LAN http://").append(LanServer.localIp()).append(':')
                     .append(LanServer.PORT)
-                    .append("   token: ").append(State.token(this))
+                    .append(State.isOwnerMode(this)
+                            ? "   token: " + State.token(this)
+                            : "   modo cliente")
                     .append("   Home padrão: ")
                     .append(isDefaultHome() ? "sim" : "não")
                     .append("   apps: ").append(apps.size());
@@ -1225,6 +1275,12 @@ public class MainActivity extends Activity {
         statusView.setText(cachedFullStatus + "   Transmissão: "
                 + (CaptureManager.isActive() ? "ATIVA" : "desligada"));
         if (transmitButton != null) transmitButton.setText(transmitLabel());
+        if (updateButton != null) {
+            updateButton.setText(LauncherUpdate.buttonLabel(
+                    LauncherUpdater.offer(this),
+                    LauncherUpdater.currentVersionCode(this),
+                    LauncherUpdater.isBusy()));
+        }
 
         String message = State.message(this);
         if (message == null || message.isEmpty()) {
@@ -1242,6 +1298,50 @@ public class MainActivity extends Activity {
                     + "  •  OK aqui abre o cartão Aprovar/Recusar");
             pendingView.setVisibility(View.VISIBLE);
         }
+    }
+
+    /**
+     * Um OK no botão Atualização automática: se já há versão nova
+     * conhecida, baixa/confere/instala; senão verifica a release e
+     * declara o estado no banner da Home. Cliente confirma com
+     * este OK; dono/manutenção + Device Owner instala sozinho na
+     * verificação ao ligar (LauncherUpdater).
+     */
+    private void onUpdateButtonClicked() {
+        LauncherUpdate.Offer offer = LauncherUpdater.offer(this);
+        int current = LauncherUpdater.currentVersionCode(this);
+        LauncherUpdater.Listener listener =
+                new LauncherUpdater.Listener() {
+            @Override public void onUpdateState(final String status) {
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        State.setMessage(MainActivity.this, status);
+                        refreshHeader();
+                    }
+                });
+            }
+        };
+        if (LauncherUpdate.isNewer(offer, current)) {
+            LauncherUpdater.installAsync(this, listener);
+        } else {
+            LauncherUpdater.checkAsync(this, true, listener);
+        }
+        refreshHeader();
+    }
+
+    private void onRollbackClicked() {
+        LauncherUpdater.rollbackAsync(this,
+                new LauncherUpdater.Listener() {
+            @Override public void onUpdateState(final String status) {
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        State.setMessage(MainActivity.this, status);
+                        detail(status);
+                        refreshHeader();
+                    }
+                });
+            }
+        });
     }
 
     /**
@@ -1384,6 +1484,12 @@ public class MainActivity extends Activity {
             View connect = buildConnectPhoneScreen();
             setContentView(connect);
             applyProjectorTransform(connect);
+            return;
+        }
+        if ("mode_transition".equals(screen)) {
+            View mode = buildModeTransitionScreen();
+            setContentView(mode);
+            applyProjectorTransform(mode);
             return;
         }
         if ("approval".equals(screen)) {
@@ -1607,6 +1713,178 @@ public class MainActivity extends Activity {
     }
 
     /**
+     * Recuperacao sem controle fisico: pedido vindo da LAN pelo
+     * app que descobriu o projetor. Jarvis em frente: tela de
+     * conexao cheia. Outro app em frente (video): codigo na box
+     * do canto, sem tirar o video da tela. O codigo so existe
+     * nesta tela; a LAN nunca o recebe.
+     */
+    static boolean showConnectForRecovery(final Context ctx,
+            final String pairCode) {
+        final MainActivity activity = instance;
+        if (activity != null && foreground) {
+            activity.runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    activity.connectPhoneReturn = "home";
+                    activity.connectQrScopedOnly = true;
+                    activity.showScreen("connect_phone");
+                }
+            });
+            return true;
+        }
+        State.setMessage(ctx, "Pareamento pedido pelo celular. "
+                + "Codigo: " + DevicePairing.groupedCode(pairCode)
+                + " (vale 5 minutos). Digite no app ou leia o QR "
+                + "em Conectar celular.");
+        return OverlayHud.show(ctx);
+    }
+
+    /**
+     * Transicao dono x cliente so com presenca fisica: codigo
+     * mostrado nesta tela, digitado nela com o controle fisico
+     * (teclado numerico navegavel por D-pad), uso unico, 5 min,
+     * 3 tentativas. Nao existe rota LAN para isto e cliente
+     * escopado nunca se promove. Ao trocar, o token permanente
+     * gira: a chave-mestra antiga morre na transicao.
+     */
+    private View buildModeTransitionScreen() {
+        final String from = State.productMode(this);
+        final String to = ProductMode.isOwner(from)
+                ? ProductMode.CLIENT : ProductMode.OWNER;
+        modeChallengeCode = String.format("%06d",
+                new java.security.SecureRandom().nextInt(1000000));
+        modeChallengeTs = System.currentTimeMillis();
+        modeChallengeAttempts = 0;
+        modeChallengeEntered = "";
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setGravity(Gravity.CENTER);
+        root.setBackgroundColor(Color.rgb(7, 13, 26));
+        root.setPadding(dp(28), dp(18), dp(28), dp(18));
+
+        TextView title = new TextView(this);
+        title.setText("Trocar para modo " + ProductMode.label(to) + "?");
+        title.setTextSize(32);
+        title.setTextColor(Color.rgb(0, 200, 255));
+        title.setTypeface(title.getTypeface(),
+                android.graphics.Typeface.BOLD);
+        root.addView(title);
+
+        TextView body = new TextView(this);
+        body.setText(ProductMode.isOwner(to)
+                ? "Modo dono liga a chave-mestra: terminal, "
+                        + "arquivos, instalacao e captura pela rede."
+                : "Modo cliente desliga a chave-mestra: so "
+                        + "controle escopado entra pela rede, sem "
+                        + "terminal, arquivos, instalacao ou captura.");
+        body.setTextSize(19);
+        body.setTextColor(Color.WHITE);
+        body.setPadding(0, dp(12), 0, dp(8));
+        root.addView(body);
+
+        TextView codeView = new TextView(this);
+        codeView.setText(DevicePairing.groupedCode(modeChallengeCode));
+        codeView.setTextSize(56);
+        codeView.setTextColor(Color.rgb(255, 214, 90));
+        codeView.setTypeface(codeView.getTypeface(),
+                android.graphics.Typeface.BOLD);
+        root.addView(codeView);
+
+        final TextView enteredView = new TextView(this);
+        enteredView.setText("Digite o codigo acima com o controle: ______");
+        enteredView.setTextSize(22);
+        enteredView.setTextColor(Color.WHITE);
+        enteredView.setPadding(0, dp(8), 0, dp(12));
+        root.addView(enteredView);
+
+        final TextView status = new TextView(this);
+        status.setTextSize(18);
+        status.setTextColor(Color.rgb(255, 214, 90));
+        root.addView(status);
+
+        String[] rows = {"123", "456", "789", "C0<"};
+        for (String row : rows) {
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            line.setGravity(Gravity.CENTER);
+            for (int i = 0; i < row.length(); i++) {
+                final String key = row.substring(i, i + 1);
+                Button b = footerButton(
+                        "C".equals(key) ? "Cancelar"
+                                : "<".equals(key) ? "Apagar" : key,
+                        new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if ("C".equals(key)) {
+                            modeChallengeCode = "";
+                            showScreen("hud");
+                            return;
+                        }
+                        if ("<".equals(key)) {
+                            if (!modeChallengeEntered.isEmpty()) {
+                                modeChallengeEntered =
+                                        modeChallengeEntered.substring(0,
+                                                modeChallengeEntered
+                                                        .length() - 1);
+                            }
+                        } else if (modeChallengeEntered.length() < 6) {
+                            modeChallengeEntered += key;
+                        }
+                        StringBuilder mask = new StringBuilder();
+                        for (int j = 0; j < 6; j++) {
+                            mask.append(j < modeChallengeEntered.length()
+                                    ? modeChallengeEntered.charAt(j)
+                                    : '_');
+                        }
+                        enteredView.setText("Codigo digitado: " + mask);
+                        if (modeChallengeEntered.length() == 6) {
+                            boolean ok = ProductMode.transitionAllowed(
+                                    from, to, modeChallengeCode,
+                                    modeChallengeEntered,
+                                    modeChallengeTs,
+                                    System.currentTimeMillis(),
+                                    modeChallengeAttempts);
+                            if (ok) {
+                                modeChallengeCode = "";
+                                State.rotateToken(MainActivity.this);
+                                State.setProductMode(
+                                        MainActivity.this, to);
+                                toast("Modo "
+                                        + ProductMode.label(to)
+                                        + " ativo");
+                                showScreen("hud");
+                            } else {
+                                modeChallengeAttempts++;
+                                modeChallengeEntered = "";
+                                enteredView.setText(
+                                        "Digite o codigo acima com o "
+                                                + "controle: ______");
+                                status.setText(modeChallengeAttempts
+                                        >= ProductMode
+                                                .TRANSITION_MAX_ATTEMPTS
+                                        ? "Tentativas esgotadas. "
+                                                + "Volte e abra de novo."
+                                        : "Codigo nao confere. "
+                                                + "Tente de novo.");
+                                if (modeChallengeAttempts
+                                        >= ProductMode
+                                                .TRANSITION_MAX_ATTEMPTS) {
+                                    modeChallengeCode = "";
+                                }
+                            }
+                        }
+                    }
+                });
+                b.setTextSize(24);
+                b.setPadding(dp(26), dp(14), dp(26), dp(14));
+                line.addView(b);
+            }
+            root.addView(line);
+        }
+        return root;
+    }
+
+    /**
      * v4.70 "Conectar celular (QR Code)", single scan: big
      * dynamic QR generated when this screen opens, carrying the
      * current IP and current permanent token (owner decision
@@ -1619,8 +1897,30 @@ public class MainActivity extends Activity {
     private View buildConnectPhoneScreen() {
         final long openedAt = System.currentTimeMillis();
         final String qrIp = LanServer.localIp();
-        String url = ConnectQrPayload.build(qrIp, LanServer.PORT,
-                State.token(this));
+        // Um toque da Home (decisao 29/12/2026, "muito complexo"):
+        // esta tela ja gera e mostra o codigo do DOT/Mobile bem
+        // grande, sem as cinco telas ate Configuracoes. O QR do
+        // Remote continua ao lado; pareamento sem codigo segue
+        // valendo quando as versoes estao alinhadas.
+        String pairCode = "";
+        long pairExpiresAt = 0L;
+        try {
+            org.json.JSONObject pr = AgentAccess.startPhonePairing(this);
+            pairCode = pr.optString("pairing_code");
+            pairExpiresAt = pr.optLong("expires_at", 0L);
+        } catch (Exception ignored) {
+        }
+        final long pairExp = pairExpiresAt;
+        final boolean clientMode = !State.isOwnerMode(this)
+                || connectQrScopedOnly;
+        // Dono: QR com a chave-mestra atual, como sempre.
+        // Cliente: QR so com o codigo de uso unico; quem le
+        // recebe cliente escopado, nunca a chave-mestra.
+        String url = clientMode
+                ? ConnectQrPayload.buildClient(qrIp, LanServer.PORT,
+                        pairCode)
+                : ConnectQrPayload.build(qrIp, LanServer.PORT,
+                        State.token(this));
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.HORIZONTAL);
@@ -1667,6 +1967,22 @@ public class MainActivity extends Activity {
         body.setTextColor(Color.WHITE);
         body.setPadding(0, dp(14), 0, dp(10));
         right.addView(body);
+        TextView pairTitle = new TextView(this);
+        pairTitle.setText("Jarvis Mobile / DOT — digite este código "
+                + "no painel Projetor do Mobile:");
+        pairTitle.setTextSize(19);
+        pairTitle.setTextColor(Color.rgb(160, 185, 215));
+        pairTitle.setPadding(0, dp(8), 0, 0);
+        right.addView(pairTitle);
+        final TextView pairCodeView = new TextView(this);
+        pairCodeView.setText(pairCode.isEmpty()
+                ? "código indisponível — toque em Atualizar"
+                : DevicePairing.groupedCode(pairCode));
+        pairCodeView.setTextSize(64);
+        pairCodeView.setTextColor(Color.rgb(255, 214, 90));
+        pairCodeView.setTypeface(pairCodeView.getTypeface(),
+                android.graphics.Typeface.BOLD);
+        right.addView(pairCodeView);
         final TextView status = new TextView(this);
         status.setTextSize(18);
         status.setTextColor(Color.rgb(255, 214, 90));
@@ -1678,7 +1994,7 @@ public class MainActivity extends Activity {
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         buttons.setPadding(0, dp(18), 0, 0);
-        Button again = footerButton("Atualizar QR Code",
+        Button again = footerButton("Atualizar QR e código",
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         showScreen("connect_phone");
@@ -1706,10 +2022,45 @@ public class MainActivity extends Activity {
         final Runnable watcher = new Runnable() {
             @Override public void run() {
                 if (!"connect_phone".equals(currentScreen)) return;
+                if (AgentAccess.functionPairedSince(MainActivity.this,
+                        DevicePairing.FUNCTION_DOT, openedAt)) {
+                    status.setTextColor(Color.rgb(120, 255, 170));
+                    status.setText("✓ DOT pareado! Fale \"Hey Jarvis\" "
+                            + "perto do celular.");
+                    pairCodeView.setText("✓");
+                    handler.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            if ("connect_phone".equals(currentScreen)) {
+                                showScreen(connectPhoneReturn);
+                            }
+                        }
+                    }, 2500L);
+                    return;
+                }
+                if (pairExp > 0L && System.currentTimeMillis() > pairExp) {
+                    // Renovacao automatica: sem controle fisico,
+                    // ninguem apertaria Atualizar. Codigo novo e
+                    // QR novo na tela, sem toque.
+                    showScreen("connect_phone");
+                    return;
+                }
+                if (pairExp > 0L) {
+                    status.setText("Esperando o celular… código vale "
+                            + DevicePairing.remainingLabel(pairExp,
+                                    System.currentTimeMillis())
+                            + ". Mesmo Wi-Fi, sem digitar endereço.");
+                }
                 if (AgentAccess.remoteLastConnectedAtMs() >= openedAt) {
                     status.setTextColor(Color.rgb(120, 255, 170));
                     status.setText("✓ Celular conectado! "
                             + "O controle já funciona no celular.");
+                    handler.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            if ("connect_phone".equals(currentScreen)) {
+                                showScreen(connectPhoneReturn);
+                            }
+                        }
+                    }, 2500L);
                     return;
                 }
                 if (!qrIp.equals(LanServer.localIp())) {
@@ -2327,6 +2678,7 @@ public class MainActivity extends Activity {
                     new ItemAction() {
                         public void run() {
                             connectPhoneReturn = "settings";
+                            connectQrScopedOnly = false;
                             showScreen("connect_phone");
                         }
                     });
@@ -2628,9 +2980,23 @@ public class MainActivity extends Activity {
                                     + "sem transição ou processo interrompido.");
                         }
                     });
-            addItem(list, "Token LAN", State.token(this) + "  •  revogável abaixo", new ItemAction() {
-                public void run() { detail("Token só na LAN doméstica; não exponha a porta."); }
-            });
+            if (State.isOwnerMode(this)) {
+                addItem(list, "Token LAN", State.token(this) + "  •  revogável abaixo", new ItemAction() {
+                    public void run() { detail("Token só na LAN doméstica; não exponha a porta."); }
+                });
+            } else {
+                addItem(list, "Token LAN", "desligado no modo cliente", new ItemAction() {
+                    public void run() { detail("No modo cliente só cliente escopado entra pela rede. Voltar a dono exige presença física nesta tela."); }
+                });
+            }
+            addItem(list, "Modo do aparelho: "
+                    + ProductMode.label(State.productMode(this)),
+                    State.isOwnerMode(this)
+                            ? "Dono: chave-mestra, terminal e arquivos. Toque para entregar como cliente."
+                            : "Cliente: só controle escopado. Toque para voltar a dono com presença física.",
+                    new ItemAction() {
+                        public void run() { showScreen("mode_transition"); }
+                    });
             addItem(list, "Conectar outra IA", "Gera código de pareamento de 5 minutos", new ItemAction() {
                 public void run() {
                     try {
@@ -2641,6 +3007,10 @@ public class MainActivity extends Activity {
             });
             addItem(list, "Novo token LAN", "O antigo para de valer na hora", new ItemAction() {
                 public void run() {
+                    if (!State.isOwnerMode(MainActivity.this)) {
+                        detail("Modo cliente: token permanente desligado.");
+                        return;
+                    }
                     State.rotateToken(MainActivity.this);
                     detail("Token trocado.");
                     showScreen("hud");
@@ -3721,6 +4091,29 @@ public class MainActivity extends Activity {
     }
 
     private void fillTools(LinearLayout list) {
+        addItem(list, LauncherUpdate.buttonLabel(
+                        LauncherUpdater.offer(this),
+                        LauncherUpdater.currentVersionCode(this),
+                        LauncherUpdater.isBusy()),
+                LauncherUpdater.status(this),
+                new ItemAction() {
+                    public void run() { onUpdateButtonClicked(); }
+                });
+        if (LauncherUpdater.previousVersionCode(this) > 0) {
+            addItem(list, "Voltar ao Launcher anterior (build "
+                            + LauncherUpdater.previousVersionCode(this)
+                            + ")",
+                    LauncherUpdater.rollbackOffered(this)
+                            ? "A versão nova não provou health: um OK "
+                                    + "volta ao APK anterior guardado"
+                            : "APK anterior guardado no aparelho; um "
+                                    + "OK tenta voltar (downgrade sem "
+                                    + "Device Owner pode ser recusado "
+                                    + "pelo Android, com o erro exato)",
+                    new ItemAction() {
+                        public void run() { onRollbackClicked(); }
+                    });
+        }
         addItem(list, "Atalhos / box do canto: "
                         + (OverlayHud.isShowing() ? "aberta"
                         : OverlayHud.isHandleShowing() ? "alça \u2261 J visível" : "desligada"),

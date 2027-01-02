@@ -1,6 +1,6 @@
 # ADR-007 — World Model: identidade canônica e projeção temporal
 
-- **Status:** Accepted — aprovação arquitetural explícita registrada em 2026-12-06; implementação incremental pendente
+- **Status:** Accepted — aprovação arquitetural explícita registrada em 2026-12-06; critério-alvo C1-WORLD-MODEL fechado como `verified` em 2026-12-26 (seção 13), sem reabertura de gate. Camadas seguintes (assertions/change events/estado atual, HMAC) são critérios próprios, não pendência deste ADR
 - **Data:** 2026-11-24
 - **Depende de:** ADR-002 e ADR-004
 - **Pré-requisito do roadmap:** C0-CAPABILITY-MAP, C0-GAPS-RECORDED e C0-NO-NAME-BASED-COMPLETION (verified em `docs/STATUS.md`)
@@ -9,7 +9,7 @@
 
 ## 1. Contexto e estado comprovado
 
-O ledger de docs/STATUS.md registra os três critérios C0 como verified no commit 9ad37374465c25a40f9bf3ceb51fa9889622aae9, com os três checks correspondentes. Na main atual, C1-WORLD-MODEL é o próximo critério pendente. Este ADR propõe o contrato que falta; não declara C1 concluído.
+O ledger de docs/STATUS.md registra os três critérios C0 como verified no commit 9ad37374465c25a40f9bf3ceb51fa9889622aae9, com os três checks correspondentes. Na main da época (2026-11-24), C1-WORLD-MODEL era o próximo critério pendente. Este ADR propôs o contrato que faltava; o fechamento posterior do C1 está registrado na seção 13 (2026-12-26) e no ledger de critérios de `docs/STATUS.md`.
 
 Há componentes reutilizáveis, mas nenhum deles isoladamente satisfaz o contrato de C1:
 
@@ -370,3 +370,47 @@ mesma origem; (3) persistência com prova em descartável; (4) clusters +
 julgador determinístico e desconexão com cobertura; (5) reputação de
 fonte aprendida; (6) extração/proposta por LLM atrás de flag; (7)
 consulta de ligações na ferramenta dos agentes.
+
+### Fatia 4 — decisões de 2026-12-27 (revisão adversarial do Claude)
+
+- **Método de confiança (desenho aprovado em 2026-12-27):**
+  `identity_match_confidence` pelo método `identity-namespace-match`
+  v1 — 1,0 só com identificador oficial único em namespace da
+  allowlist versionada; nome/posição/score é candidato com `null`;
+  identificador sensível só via HMAC com segredo versionado, sem
+  chave ativa é `null` e nada persiste em claro; rotação de chave
+  com re-hash auditado em lote, chave antiga só aposenta após prova.
+  `assertion_confidence` pelo método
+  `assertion-independent-corroboration` v1 — quarentena não
+  contribui, contraprova sustentante derruba para `null` com
+  evidências preservadas, identidade `null` não herda confiança.
+  Limiar de `supported`: duas origens independentes com
+  independência por cadeia de fonte (mesma agência/agregador conta
+  uma origem só; cadeia não declarada pesa metade no valor).
+  Produtor deixa as duas dimensões `null`; o julgador computa.
+- **Conflito temporal é contradição:** assertions ativas incompatíveis
+  com `valid_from` diferentes geram `contradicted` com as duas
+  evidências preservadas, sem vencedor silencioso (projetor v2).
+- **Origens no próximo gate de DDL:** migration
+  `20261227090000_fact_links_origins.sql` preparada, não aplicada;
+  produção continua gate separado, junto de `20261226193000`.
+- Correções A/C/F/G: sustaining com conjunto completo de fontes e
+  projeção sobre todas as assertions armazenadas; quórum só com
+  origens `can_sustain`; título curto não colapsa por tokens;
+  `touched_sources` persiste `items_seen`.
+
+- **Cadeia de origem completa (2026-12-27):** mapa curado por
+  evidência, começando vazio, sem inferir pelo domínio; entrada só
+  com `evidence_ref` e versão de política
+  (`curated-evidence-chain-map`). Ingestão atribui
+  `chain_id/chain_status/chain_method/chain_version` na observação,
+  antes do agrupamento de origem, e no registro dinâmico da fonte;
+  evidência tardia promove `unknown -> declared`, política vazia
+  nunca apaga cadeia declarada. Cadeia desconhecida reduz peso,
+  é nomeada pelo julgador e nunca sustenta `supported` sozinha
+  (F1, PR #988), sem excluir a fonte da contagem de evidência.
+  Migration `20261227140000_fact_links_source_chain.sql` preparada
+  e provada em descartável, não aplicada; produção e flag seguem
+  gate separado, junto das migrations anteriores. Reescrita de
+  agência com similaridade abaixo de 0,8 não agrupada como mesma
+  origem é limitação declarada (teste g, xfail estrito).

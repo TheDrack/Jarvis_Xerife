@@ -47,7 +47,13 @@ final class LanServer {
     static final int PORT = 18765;
     static final int TLS_PORT = 18767;
     static final int UDP_PORT = 18766;
-    private static final int MAX_BODY = 8192;
+    // 64 KiB: o companion_diagnostic legitimo do Remote carrega
+    // historico de uso (milhares de chars) + status/stats; com o
+    // teto antigo de 8 KiB ele tomava 413 body_too_large sempre
+    // que o historico enchia, justo no diagnostico automatico da
+    // queda do HID (30/12/2026). Continua limitado e LAN-only;
+    // upload e audio de voz tem tetos proprios fora daqui.
+    private static final int MAX_BODY = 64 * 1024;
     private static final long MAX_UPLOAD = 96L * 1024 * 1024;
     private static final long STARTED_TS = System.currentTimeMillis();
     private static final int MAX_MESSAGE = 280;
@@ -101,7 +107,11 @@ final class LanServer {
             pendingMove = new java.util.concurrent.atomic.AtomicReference<Runnable>();
     private volatile long helperLastAckTs;
     private volatile long helperLastInjectMs = -1;
+    // Power verdadeiro: repeticao na janela nao injeta duas vezes
+    // (segundo POWER religaria/desligaria de novo sem ele pedir).
+    private volatile long lastPowerOffMs;
     private volatile boolean helperAlive;
+    private volatile String helperLastError = "";
     private java.net.DatagramSocket helperSocket;
     private java.net.DatagramSocket helperHoverSocket;
     private final java.util.LinkedHashSet<String> udpSeen =
@@ -340,7 +350,7 @@ final class LanServer {
                 return;
             }
             String presentedUdp = req.optString("token", "");
-            if (!State.tokenMatches(appContext, presentedUdp)) {
+            if (!ownerAuth(presentedUdp)) {
                 // Phone tokens from the QR claim (scope "remote")
                 // drive buttons/mouse/laser over UDP exactly like
                 // the owner token; AI scopes without remote cannot.
@@ -356,6 +366,16 @@ final class LanServer {
                     || "laser_move".equals(action)
                     || "ping".equals(action);
             if (!allowed) return;
+            // Freio global: pausado, botao/laser UDP nao age (ping e
+            // descoberta continuam para o dono religar).
+            if (State.agentPaused(appContext)
+                    && !"ping".equals(action)) {
+                State.buttonTrace(appContext, action, "udp",
+                        "failed", "agent_paused", 0);
+                sendUdpResult(ss, pkt, req.optLong("seq", -1L),
+                        false, "agent_paused");
+                return;
+            }
             String sid = req.optString("sid", "");
             long seq = req.optLong("seq", -1L);
             boolean move = "remote_move".equals(action)
@@ -391,17 +411,31 @@ final class LanServer {
                     lastLaserSession = sid; lastLaserSeq = seq;
                 }
             }
-            sendUdpAck(ss, pkt, seq);
-            if ("ping".equals(action)) return;
+            if ("ping".equals(action)) {
+                sendUdpAck(ss, pkt, seq);
+                return;
+            }
+            // ACK so depois de executar, com o resultado real:
+            // antes o OK saia na chegada e o erro de injecao
+            // (helper morto) era descartado em silencio -- o
+            // projetor "recebia mas nao executava" sem rastro.
+            final long udpSeq = seq;
             final Runnable task = new Runnable() {
                 @Override public void run() {
+                    long started = System.currentTimeMillis();
+                    boolean ok = false;
+                    String error = "";
                     try {
                         if (action.startsWith("remote_")) {
-                            remoteAction(action, req);
+                            JSONObject r = remoteAction(action, req, "udp");
+                            ok = r.optBoolean("ok", false);
+                            error = r.optString("error", "");
                         } else if ("laser_show".equals(action)) {
                             LaserCursor.show(appContext);
+                            ok = true;
                         } else if ("laser_hide".equals(action)) {
                             LaserCursor.hide(appContext);
+                            ok = true;
                         } else if ("laser_move".equals(action)) {
                             LaserCursor.move(appContext,
                                     req.optDouble("x", 0.5),
@@ -409,9 +443,23 @@ final class LanServer {
                                     req.optDouble("smooth", 20.0));
                             helperHover(LaserCursor.pixelX(),
                                     LaserCursor.pixelY());
+                            ok = true;
                         }
-                        udpExecuted++;
-                    } catch (Exception ignored) {}
+                    } catch (Exception e) {
+                        error = "exception_" + e.getClass().getSimpleName();
+                    }
+                    if (ok) udpExecuted++;
+                    if (!action.endsWith("_move")) {
+                        State.buttonTrace(appContext,
+                                action + ":" + req.optString("key", ""),
+                                "udp", ok ? "ok" : "failed",
+                                ok ? "" : (error.isEmpty()
+                                        ? "execution_failed" : error),
+                                System.currentTimeMillis() - started);
+                    }
+                    sendUdpResult(ss, pkt, udpSeq, ok,
+                            ok ? "" : (error.isEmpty()
+                                    ? "execution_failed" : error));
                 }
             };
             if (move) {
@@ -435,6 +483,18 @@ final class LanServer {
                     }
                 });
             }
+        } catch (Exception ignored) {}
+    }
+
+    private void sendUdpResult(java.net.DatagramSocket ss,
+            java.net.DatagramPacket pkt, long seq,
+            boolean ok, String error) {
+        try {
+            String msg = ok ? ("OK " + seq)
+                    : ("ERR " + seq + " " + error);
+            byte[] ack = msg.getBytes(StandardCharsets.UTF_8);
+            ss.send(new java.net.DatagramPacket(ack, ack.length,
+                    pkt.getAddress(), pkt.getPort()));
         } catch (Exception ignored) {}
     }
 
@@ -599,6 +659,9 @@ final class LanServer {
                 ok.put("agent", "embedded");
                 ok.put("device_id", AgentAccess.deviceId(appContext));
                 ok.put("pairing", true);
+                ok.put("product_mode", State.productMode(appContext));
+                ok.put("paired_clients",
+                        AgentAccess.livePairedClients(appContext));
                 respond(socket, 200, ok);
                 return keep;
             }
@@ -613,22 +676,65 @@ final class LanServer {
             // credential by itself on first open: no second QR
             // read, nothing typed. The token is never logged.
             if ("GET".equals(method) && "/remote/setup".equals(path)) {
+                // Modo dono: t = chave-mestra atual (como sempre).
+                // Modo cliente: c = codigo de pareamento de uso
+                // unico; a chave-mestra nao vale nem aqui.
                 String t = parseQuery(query).get("t");
-                boolean valid = State.tokenMatches(appContext, t);
+                String c = parseQuery(query).get("c");
+                // Codigo escopado vale nos dois modos (primeiro
+                // uso/recuperacao em modo dono tambem so entrega
+                // escopado); chave-mestra so em modo dono.
+                boolean codeValid =
+                        AgentAccess.pairCodeValid(appContext, c);
+                boolean clientMode = codeValid
+                        || !State.isOwnerMode(appContext);
+                boolean valid = codeValid || ownerAuth(t);
                 if (valid) {
-                    AgentAccess.beginPendingRemote(ip);
+                    AgentAccess.beginPendingRemote(ip, clientMode);
                 } else if (rateLimited(authFails, ip,
                         AUTH_FAIL_LIMIT_PER_MIN)) {
                     respond(socket, 429, error("rate_limited"));
                     return keep;
                 }
-                respondHtml(socket, setupHtml(t, valid));
+                respondHtml(socket, setupHtml(
+                        clientMode ? c : t, valid, clientMode));
+                return keep;
+            }
+            // Recuperacao sem controle fisico (31/12/2026): o app
+            // descobre o projetor e pede pareamento. O codigo
+            // aparece SO na tela do projetor (tela de conexao ou
+            // box do canto); a resposta nao carrega codigo nem
+            // credencial. Quem digita/escaneia prova presenca.
+            // Rate limit global: nao vira popup permanente.
+            if ("POST".equals(method)
+                    && "/pair/show-connect".equals(path)) {
+                long nowMs = System.currentTimeMillis();
+                if (!ProductMode.recoveryRequestAllowed(
+                        State.recoveryRequestTs(appContext), nowMs)) {
+                    respond(socket, 429, error("rate_limited"));
+                    return keep;
+                }
+                State.setRecoveryRequestTs(appContext, nowMs);
+                org.json.JSONObject pr =
+                        AgentAccess.startPhonePairing(appContext);
+                boolean shown = MainActivity.showConnectForRecovery(
+                        appContext, pr.optString("pairing_code", ""));
+                State.log(appContext,
+                        "pair_recovery_requested shown=" + shown);
+                JSONObject ok = new JSONObject();
+                ok.put("ok", true);
+                ok.put("shown_on_projector", shown);
+                ok.put("product_mode", State.productMode(appContext));
+                ok.put("expires_at", pr.optLong("expires_at", 0L));
+                respond(socket, 200, ok);
                 return keep;
             }
             if ("GET".equals(method)
                     && "/remote/setup/apk".equals(path)) {
                 String t = parseQuery(query).get("t");
-                if (!State.tokenMatches(appContext, t)
+                String c = parseQuery(query).get("c");
+                if (!ownerAuth(t)
+                        && !AgentAccess.pairCodeValid(appContext, c)
                         && !AgentAccess.pendingRemoteValidFor(ip)) {
                     if (rateLimited(authFails, ip,
                             AUTH_FAIL_LIMIT_PER_MIN)) {
@@ -662,12 +768,22 @@ final class LanServer {
                 String presented0 = headers.get("x-jarvis-token");
                 java.util.Set<String> sc0 = presented0 == null ? null
                         : AgentAccess.scopesFor(appContext, presented0);
-                if (!State.tokenMatches(appContext, presented0)
+                if (!ownerAuth(presented0)
                         && (sc0 == null || !sc0.contains("remote"))) {
                     respond(socket, 401, error("unauthorized"));
                     return keep;
                 }
                 AgentAccess.markRemoteConnected(ip);
+                // Migracao pareamento por dispositivo: Remote ja
+                // pareado vira funcao remote do celular, sem trocar
+                // credencial nem quebrar botao. Falha aqui nao derruba
+                // a conexao (rollback = comportamento antigo).
+                try {
+                    if (ownerAuth(presented0)) {
+                        AgentAccess.registerOwnerDevice(appContext,
+                                "Celular", "remote");
+                    }
+                } catch (Exception ignored) { }
                 State.log(appContext,
                         "remote_phone_connected via=deep_link");
                 JSONObject okc = new JSONObject();
@@ -700,10 +816,14 @@ final class LanServer {
                     return keep;
                 }
                 JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
-                JSONObject r = AgentAccess.claim(appContext, req.optString("code", ""), req.optString("name", "AI client"));
+                JSONObject r = AgentAccess.claim(appContext, req.optString("code", ""),
+                        req.optString("name", "AI client"),
+                        req.optString("function", null),
+                        req.optString("paired_device_id", null),
+                        req.optString("device_name", null));
                 respond(socket, r.optBoolean("ok") ? 200 : 401, r); return keep;
             }
-            boolean owner = State.tokenMatches(appContext, presented);
+            boolean owner = ownerAuth(presented);
             java.util.Set<String> scopes = owner ? null : AgentAccess.scopesFor(appContext, presented);
             if (!owner && scopes == null) {
                 if (rateLimited(authFails, ip, AUTH_FAIL_LIMIT_PER_MIN)) {
@@ -721,14 +841,18 @@ final class LanServer {
                     probe = new JSONObject(body.isEmpty() ? "{}" : body);
                     need = AgentAccess.scopeForAction(probe.optString("action", ""));
                 }
-                if (!AgentAccess.allowed(scopes, need)) { respond(socket, 403, error("scope_denied:" + need)); return keep; }
+            if (!AgentAccess.allowed(scopes, need)) { respond(socket, 403, error("scope_denied:" + need)); return keep; }
                 // Sensitive scope (capture/power) from a paired AI:
                 // the call must carry a single-use approval bound to
                 // the exact digest of its arguments (issued by the
                 // owner via /pair/approve). Changed argument = other
                 // digest = denied. Owner token and the phone remote
                 // (navigate/open/status/message) never reach here.
-                if (DigestApproval.isSensitiveScope(need)) {
+                boolean powerExempt = "power".equals(need) && probe != null
+                        && DevicePairing.powerDigestExempt(
+                                AgentAccess.functionFor(appContext, presented),
+                                probe.optString("action", ""));
+                if (DigestApproval.isSensitiveScope(need) && !powerExempt) {
                     String action;
                     java.util.Map<String, Object> arguments;
                     String approvalId = headers.get("x-jarvis-approval");
@@ -752,6 +876,16 @@ final class LanServer {
                         return keep;
                     }
                 }
+            }
+            if (State.agentPaused(appContext)
+                    && (path.startsWith("/capture")
+                    || path.equals("/stream.mjpg")
+                    || path.equals("/viewer")
+                    || path.startsWith("/laser")
+                    || (path.startsWith("/voice/")
+                    && !path.equals("/voice/presence")))) {
+                respond(socket, 409, error("agent_paused"));
+                return keep;
             }
             if ("POST".equals(method) && "/pair/start".equals(path)) {
                 JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
@@ -777,11 +911,40 @@ final class LanServer {
                 JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
                 JSONObject o = new JSONObject(); o.put("ok", AgentAccess.revoke(appContext, req.optString("client_id", "")));
                 respond(socket, 200, o);
+            } else if ("POST".equals(method) && "/pair/device/register".equals(path)) {
+                JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
+                JSONObject r = AgentAccess.registerOwnerDevice(appContext,
+                        req.optString("device_name", "Celular"),
+                        req.optString("function", "remote"));
+                respond(socket, r.optBoolean("ok") ? 200 : 400, r);
+            } else if ("POST".equals(method) && "/pair/device/enroll".equals(path)) {
+                // Funcao nova autorizada por quem ja esta pareado
+                // neste dispositivo: sem codigo de 6 digitos.
+                JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
+                JSONObject r = AgentAccess.enrollFunction(appContext, owner,
+                        presented,
+                        req.optString("paired_device_id", null),
+                        req.optString("device_name", "Celular"),
+                        req.optString("function", null),
+                        req.optString("name", null));
+                respond(socket, r.optBoolean("ok") ? 200 : 403, r);
+            } else if ("GET".equals(method) && "/pair/devices".equals(path)) {
+                respond(socket, 200, AgentAccess.listDevices(appContext));
+            } else if ("POST".equals(method) && "/pair/device/revoke".equals(path)) {
+                JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
+                JSONObject o = new JSONObject();
+                o.put("ok", AgentAccess.revokeDevice(appContext,
+                        req.optString("paired_device_id", "")));
+                respond(socket, 200, o);
             } else if ("GET".equals(method) && "/laser/ws".equals(path)) {
                 laserWebSocket(socket, in, headers);
                 return false;
             } else if ("GET".equals(method) && "/status".equals(path)) {
                 respond(socket, 200, status(query.contains("lite=1")));
+            } else if ("GET".equals(method) && "/command-pack".equals(path)) {
+                // Pack de comandos servido na LAN, sem Render: leitura
+                // de cliente pareado (escopo status), hash no corpo.
+                respond(socket, 200, CommandPackStore.active(appContext));
             } else if ("GET".equals(method) && "/apps".equals(path)) {
                 respond(socket, 200, apps(query.contains("lite=1")));
             } else if ("GET".equals(method) && "/remote/version".equals(path)) {
@@ -929,7 +1092,24 @@ final class LanServer {
                     && "/voice/audio".equals(path)) {
                 voiceAudio(socket, in, headers, lenHeader);
             } else if ("POST".equals(method) && "/cmd".equals(path)) {
-                respond(socket, 200, command(body, owner, scopes));
+                // Trace da rota de dono: acao de maintenance grava
+                // resultado e latencia, sem argumentos nem token.
+                boolean maint = scopes != null
+                        && scopes.contains("maintenance");
+                long t0 = System.currentTimeMillis();
+                JSONObject r = command(body, owner, scopes, presented);
+                if (maint) {
+                    try {
+                        String act = new JSONObject(
+                                body.isEmpty() ? "{}" : body)
+                                .optString("action", "");
+                        AgentAccess.recordMaintenanceTrace(appContext,
+                                act, r.optBoolean("ok"),
+                                r.optString("error", ""),
+                                System.currentTimeMillis() - t0);
+                    } catch (Exception ignored) { }
+                }
+                respond(socket, 200, r);
             } else {
                 respond(socket, 404, error("not_found"));
             }
@@ -1108,6 +1288,18 @@ final class LanServer {
         o.put("udp_remote_port", UDP_PORT);
         o.put("udp_remote_packets", udpPackets);
         o.put("udp_remote_executed", udpExecuted);
+        // Status nao mente por flag velha (31/12/2026): helper
+        // vivo pelo watchdog constava morto porque a flag so
+        // mudava num helperSend. Sem ACK recente, ping vivo.
+        if (!helperAlive || System.currentTimeMillis()
+                - helperLastAckTs > 15000L) {
+            boolean pong = InputHelperBootstrap.pingHelper(appContext);
+            helperAlive = pong;
+            if (pong) {
+                helperLastAckTs = System.currentTimeMillis();
+                helperLastError = "";
+            }
+        }
         o.put("input_helper_alive", helperAlive);
         o.put("input_helper_last_ack_ts", helperLastAckTs);
         o.put("input_helper_last_inject_ms", helperLastInjectMs);
@@ -1116,7 +1308,37 @@ final class LanServer {
                 State.helperBootstrapTs(appContext));
         o.put("input_helper_bootstrap_attempts",
                 State.helperBootstrapAttempts(appContext));
+        o.put("input_helper_bootstrap_sent",
+                InputHelperBootstrap.lastSent());
+        o.put("input_helper_bootstrap_alive",
+                InputHelperBootstrap.lastAlive());
+        o.put("input_helper_bootstrap_key_ok",
+                InputHelperBootstrap.lastKeyOk());
         o.put("input_helper_auth", true);
+        o.put("input_helper_last_error", helperLastError);
+        o.put("button_trace_tail", State.buttonTraceTail(appContext, 30));
+        o.put("maintenance_route_live",
+                AgentAccess.liveMaintenanceClient(appContext));
+        o.put("launcher_update_status",
+                LauncherUpdater.status(appContext));
+        o.put("launcher_update_busy", LauncherUpdater.isBusy());
+        LauncherUpdate.Offer updateOffer =
+                LauncherUpdater.offer(appContext);
+        o.put("launcher_update_available", LauncherUpdate.isNewer(
+                updateOffer,
+                LauncherUpdater.currentVersionCode(appContext)));
+        if (updateOffer != null) {
+            o.put("launcher_offer_version_code",
+                    updateOffer.versionCode);
+            o.put("launcher_offer_version_name",
+                    updateOffer.versionName);
+        }
+        o.put("launcher_rollback_offered",
+                LauncherUpdater.rollbackOffered(appContext));
+        o.put("launcher_previous_version_code",
+                LauncherUpdater.previousVersionCode(appContext));
+        o.put("maintenance_trace_tail",
+                AgentAccess.maintenanceTraceTail(appContext, 30));
         try {
             o.put("adb_pubkey", AdbAuth.adbPublicKey(appContext));
         } catch (Exception ignored) {}
@@ -1172,6 +1394,9 @@ final class LanServer {
         boolean deviceAdmin = Tools.isDeviceAdmin(appContext);
         o.put("device_owner", Tools.isDeviceOwner(appContext));
         o.put("device_admin", deviceAdmin);
+        o.put("product_mode", State.productMode(appContext));
+        o.put("paired_clients",
+                AgentAccess.livePairedClients(appContext));
         o.put("interactive", Tools.isInteractive(appContext));
         // Standby/wake: v4.21 blank overlay + brightness 0 (no
         // lockNow, which desynchronised the ChipTrip lamp MCU);
@@ -1226,6 +1451,16 @@ final class LanServer {
         o.put("account_types", accountTypes);
         try { o.put("bluetooth", BluetoothControl.status(appContext)); }
         catch (Exception e) { o.put("bluetooth_error", e.getClass().getSimpleName()); }
+        o.put("agent_paused", State.agentPaused(appContext));
+        o.put("capture_session_expires_ts",
+                CaptureManager.sessionExpiresTs());
+        o.put("a11y_connected", JarvisAccessibilityService.isConnected());
+        o.put("a11y_paused", State.a11yPaused(appContext));
+        o.put("a11y_blocked_packages_count",
+                State.a11yBlockedPackages(appContext).size());
+        o.put("a11y_kill_switch_packages_count",
+                State.a11yKillSwitchPackages(appContext).size());
+        o.put("a11y_screenshot_retention", "none_returned_only");
         if (lite) return o;
         o.put("projector", ProjectorTools.statusJson(appContext));
         java.util.List<AppCatalog.AppEntry> catalog =
@@ -1288,14 +1523,61 @@ final class LanServer {
     }
 
     private JSONObject command(String body, boolean callerOwner,
-            java.util.Set<String> scopes) throws Exception {
+            java.util.Set<String> scopes, String presented)
+            throws Exception {
         JSONObject req = new JSONObject(body.isEmpty() ? "{}" : body);
         String action = req.optString("action", "");
         State.log(appContext, "cmd " + action);
         JSONObject out = new JSONObject();
         out.put("action", action);
 
-        if ("ping".equals(action)) {
+        if ("agent_pause".equals(action) || "agent_stop".equals(action)) {
+            State.setAgentPaused(appContext, true);
+            CaptureManager.stop();
+            VoiceSpeaker.stop(appContext);
+            JarvisAccessibilityService.stopAutomation(appContext);
+            State.log(appContext, action + " by_command");
+            out.put("ok", true);
+            out.put("agent_paused", true);
+            out.put("capture_active", CaptureManager.isActive());
+        } else if ("agent_resume".equals(action)) {
+            State.setAgentPaused(appContext, false);
+            State.setA11yPaused(appContext, false);
+            State.log(appContext, "agent_resume by_command");
+            out.put("ok", true);
+            out.put("agent_paused", false);
+        } else if ("agent_status".equals(action)) {
+            out.put("ok", true);
+            out.put("agent_paused", State.agentPaused(appContext));
+            out.put("capture_active", CaptureManager.isActive());
+            out.put("capture_session_expires_ts",
+                    CaptureManager.sessionExpiresTs());
+            out.put("a11y_connected",
+                    JarvisAccessibilityService.isConnected());
+            out.put("a11y_paused", State.a11yPaused(appContext));
+        } else if (State.agentPaused(appContext)
+                && !"ping".equals(action)
+                && !"capture_stop".equals(action)
+                && !"voice_stop".equals(action)
+                && !"a11y_stop".equals(action)
+                && !"a11y_pause".equals(action)
+                && !"a11y_status".equals(action)) {
+            // Freio global: nada de input/captura/fala/abrir app ate
+            // agent_resume explicito. Status/ping/paradas continuam.
+            out.put("ok", false);
+            out.put("error", "agent_paused");
+            out.put("agent_paused", true);
+        } else if ("command_pack_update".equals(action)) {
+            // Escrita do pack so maintenance/admin (scopeForAction):
+            // valida esquema+hash e so aceita versao maior.
+            String err = CommandPackStore.update(appContext,
+                req.optInt("version", 0), req.optJSONObject("payload"),
+                req.optString("payload_sha256", ""));
+            out.put("ok", err == null);
+            if (err != null) out.put("error", err);
+            out.put("pack_version",
+                CommandPackStore.active(appContext).optInt("version", 0));
+        } else if ("ping".equals(action)) {
             out.put("ok", true);
             out.put("pong", true);
         } else if ("open_app".equals(action)) {
@@ -1665,6 +1947,58 @@ final class LanServer {
                 out.put("wifi_lock_held", PowerControl.wifiLockHeld());
                 if (!executed) out.put("error", result);
             }
+        } else if ("power_off".equals(action)) {
+            // Power verdadeiro (Comandante, 30/12/2026): distinto do
+            // standby blank. Escopo power, confirm=true explicito,
+            // dry nunca desliga, repeticao na janela nao reinjeta.
+            // Religar pode pedir botao fisico: quem chama avisa antes.
+            boolean dry = req.optBoolean("dry", false);
+            boolean confirm = req.optBoolean("confirm", false);
+            out.put("dry", dry);
+            out.put("confirm_required", true);
+            out.put("power_state", State.powerState(appContext));
+            if (dry) {
+                out.put("ok", true);
+                out.put("executed", false);
+                out.put("would_power_off", true);
+                State.log(appContext, "power_off dry");
+            } else if (!confirm) {
+                out.put("ok", false);
+                out.put("executed", false);
+                out.put("error", "confirmation_required");
+                State.log(appContext, "power_off refused confirmation_required");
+            } else if (System.currentTimeMillis() - lastPowerOffMs < 10000L) {
+                out.put("ok", false);
+                out.put("executed", false);
+                out.put("error", "power_off_recently_sent");
+                State.log(appContext, "power_off refused recently_sent");
+            } else {
+                boolean sent = helperSend("KEY 26");
+                if (!sent) sent = InputHelperBootstrap.adbReserve(
+                        appContext, "input keyevent 26");
+                if (sent) lastPowerOffMs = System.currentTimeMillis();
+                out.put("ok", sent);
+                out.put("executed", sent);
+                out.put("keycode", 26);
+                out.put("inject_ms", helperLastInjectMs);
+                if (!sent) out.put("error", "key_injection_failed");
+                State.log(appContext, "power_off sent=" + sent);
+            }
+        } else if ("screen_toggle".equals(action)) {
+            // Sleep do controle: blank reversivel liga/desliga pelo
+            // estado real (overlay), nunca lockNow/POWER.
+            boolean blanked = BlankOverlay.isShowing();
+            String result = blanked
+                    ? PowerControl.wake(appContext, "lan-screen-toggle")
+                    : PowerControl.standby(appContext, "lan-screen-toggle");
+            boolean executed = "ok".equals(result);
+            out.put("ok", executed);
+            out.put("executed", executed);
+            out.put("screen", blanked ? "on" : "blank");
+            out.put("power_state", State.powerState(appContext));
+            if (!executed) out.put("error", result);
+            State.log(appContext, "screen_toggle blanked=" + blanked
+                    + " result=" + result);
         } else if ("key".equals(action)) {
             int code = JarvisIme.keyCodeFor(req.optString("key", ""));
             boolean sent = code > 0 && JarvisIme.sendKey(code);
@@ -1696,7 +2030,7 @@ final class LanServer {
                 || "voice_status".equals(action)
                 || "voice_state".equals(action)
                 || "voice_command".equals(action)) {
-            JSONObject v = voiceAction(action, req, callerOwner, scopes);
+            JSONObject v = voiceAction(action, req, callerOwner, scopes, presented);
             java.util.Iterator<String> vk = v.keys();
             while (vk.hasNext()) { String k = vk.next(); out.put(k, v.opt(k)); }
         } else if ("ad_skip_status".equals(action)
@@ -1714,6 +2048,13 @@ final class LanServer {
             while (adKeys.hasNext()) {
                 String k = adKeys.next();
                 out.put(k, adSkip.opt(k));
+            }
+        } else if (action.startsWith("a11y_")) {
+            JSONObject a11y = a11yCommand(action, req, callerOwner, presented);
+            java.util.Iterator<String> a11yKeys = a11y.keys();
+            while (a11yKeys.hasNext()) {
+                String k = a11yKeys.next();
+                out.put(k, a11y.opt(k));
             }
         } else if ("capture_status".equals(action)) {
             out.put("ok", true);
@@ -1755,6 +2096,13 @@ final class LanServer {
                 out.put("package", pkg);
                 out.put("label", app.label);
             }
+        } else if ("install_session".equals(action)
+                && !req.optBoolean("confirm", false)) {
+            // Instalar silencioso como Device Owner exige confirmacao
+            // explicita alem dos hashes obrigatorios por arquivo.
+            out.put("ok", false);
+            out.put("error", "confirmation_required");
+            out.put("executed", false);
         } else if ("install_session".equals(action)) {
             // Restore path (v4.5): base + splits in one PackageInstaller
             // session. Hashes are mandatory per file; as Device Owner the
@@ -1827,6 +2175,52 @@ final class LanServer {
                 out.put("executed", false);
                 if (!opened) out.put("error", "launcher_not_foreground");
             }
+        } else if ("launcher_update_check".equals(action)
+                || "launcher_update_install".equals(action)
+                || "launcher_update_rollback".equals(action)
+                || "launcher_update_status".equals(action)) {
+            // Atualização automática espelhada no Mobile (31/12/2026):
+            // escopo maintenance (dono/manutenção); cliente escopado
+            // remote é recusado pelo AgentAccess antes de chegar
+            // aqui. O projetor verifica/baixa/confere/instala
+            // sozinho — ninguém baixa APK na mão nem digita URL.
+            if ("launcher_update_check".equals(action)) {
+                LauncherUpdater.checkAsync(appContext, true, null);
+            } else if ("launcher_update_install".equals(action)) {
+                LauncherUpdate.Offer offer =
+                        LauncherUpdater.offer(appContext);
+                if (LauncherUpdate.isNewer(offer,
+                        LauncherUpdater.currentVersionCode(appContext))) {
+                    LauncherUpdater.installAsync(appContext, null);
+                } else {
+                    // Sem oferta conhecida: verifica primeiro; a
+                    // instalação é o próximo toque já informado.
+                    LauncherUpdater.checkAsync(appContext, true, null);
+                }
+            } else if ("launcher_update_rollback".equals(action)) {
+                LauncherUpdater.rollbackAsync(appContext, null);
+            }
+            LauncherUpdate.Offer offer =
+                    LauncherUpdater.offer(appContext);
+            out.put("ok", true);
+            out.put("executed", !"launcher_update_status".equals(action));
+            out.put("update_status", LauncherUpdater.status(appContext));
+            out.put("update_busy", LauncherUpdater.isBusy());
+            out.put("launcher_version_code",
+                    LauncherUpdater.currentVersionCode(appContext));
+            out.put("launcher_version_name",
+                    LauncherUpdater.currentVersionName(appContext));
+            out.put("update_available", LauncherUpdate.isNewer(offer,
+                    LauncherUpdater.currentVersionCode(appContext)));
+            if (offer != null) {
+                out.put("offer_version_code", offer.versionCode);
+                out.put("offer_version_name", offer.versionName);
+            }
+            out.put("rollback_offered",
+                    LauncherUpdater.rollbackOffered(appContext));
+            out.put("previous_version_code",
+                    LauncherUpdater.previousVersionCode(appContext));
+            out.put("device_owner", Tools.isDeviceOwner(appContext));
         } else if ("update_jarvis".equals(action)) {
             File apk = findFile("jarvis-launcher.apk");
             String expectedSha = req.optString("sha256", "");
@@ -1940,6 +2334,31 @@ final class LanServer {
             out.put("system_brightness_written", wrote);
             out.put("jarvis_brought_front", shown);
             out.put("hardware_controls", "manufacturer_app_only_no_public_android_api");
+        } else if ("helper_selftest".equals(action)) {
+            // Prova de injecao no escopo maintenance, sem mover
+            // foco e sem alargar escopo: ping + KEY 0 pelo helper,
+            // inject_ms real do ACK e trace da tentativa.
+            long t0 = System.currentTimeMillis();
+            boolean pong = InputHelperBootstrap.pingHelper(appContext);
+            boolean keyOk = pong && helperSend("KEY 0");
+            out.put("ok", pong && keyOk);
+            out.put("ping_ok", pong);
+            out.put("key_ok", keyOk);
+            out.put("execution_route",
+                    HelperHealth.routeName(keyOk, false, ""));
+            out.put("inject_ms",
+                    HelperHealth.honestInjectMs(keyOk,
+                            helperLastInjectMs));
+            out.put("input_helper_alive", helperAlive);
+            if (!(pong && keyOk)) {
+                out.put("error", "helper_selftest_failed");
+                out.put("helper_error", helperLastError);
+                InputHelperBootstrap.kick(appContext);
+            }
+            State.buttonTrace(appContext, "helper_selftest",
+                    "maintenance", (pong && keyOk) ? "ok" : "failed",
+                    (pong && keyOk) ? "" : "helper_selftest_failed",
+                    System.currentTimeMillis() - t0);
         } else if (action.startsWith("companion_")) {
             // v4.27 dual channel: phone companion coordinates over
             // Wi-Fi (re-pair at the right moment, diagnostics) while
@@ -1995,6 +2414,14 @@ final class LanServer {
             }
             if (!out.has("ok")) out.put("ok", true);
             out.put("bluetooth_action", bt);
+        } else if ("cleanup_approved".equals(action)
+                && !req.optBoolean("confirm", false)) {
+            // Apagar exige confirmacao explicita com a lista exata:
+            // primeira chamada so declara o que seria removido.
+            out.put("ok", false);
+            out.put("error", "confirmation_required");
+            out.put("executed", false);
+            out.put("names", req.optJSONArray("names"));
         } else if ("cleanup_approved".equals(action)) {
             // Only named installer/temp files in Download/inbox + own cache.
             JSONArray names = req.optJSONArray("names");
@@ -2075,7 +2502,10 @@ final class LanServer {
                     "voice_state", "voice_command", "volume_set",
                     "ad_skip_status", "ad_skip_enable", "ad_skip_disable",
                     "uninstall_request", "install_apk", "install_session",
-                    "update_jarvis", "open_settings",
+                    "update_jarvis", "launcher_update_check",
+                    "launcher_update_install",
+                    "launcher_update_rollback",
+                    "launcher_update_status", "open_settings",
                     "app_info", "open_screen", "cleanup_approved", "logs",
                     "restart_service", "capture_request", "projector_pattern",
                     "projector_preset", "bluetooth_status", "bluetooth_enable",
@@ -2083,7 +2513,12 @@ final class LanServer {
                     "bluetooth_cancel_discovery", "bluetooth_discoverable", "bluetooth_pair",
                     "bluetooth_connect", "bluetooth_disconnect",
                     "bluetooth_forget", "companion_repair",
-                    "companion_status", "companion_diagnostic"}));
+                    "companion_status", "companion_diagnostic", "helper_selftest",
+                    "agent_pause", "agent_resume", "agent_stop",
+                    "agent_status", "a11y_status", "a11y_enable",
+                    "a11y_disable", "a11y_pause", "a11y_resume",
+                    "a11y_stop", "a11y_configure", "a11y_snapshot",
+                    "a11y_screenshot", "a11y_action"}));
         }
         return out;
     }
@@ -2130,7 +2565,8 @@ final class LanServer {
     // (AgentState.java; speaking e dono da reproducao no projetor).
 
     private JSONObject voiceAction(String action, JSONObject req,
-            boolean owner, java.util.Set<String> scopes) throws Exception {
+            boolean owner, java.util.Set<String> scopes,
+            String presented) throws Exception {
         if ("voice_status".equals(action)) {
             JSONObject o = new JSONObject();
             o.put("ok", true);
@@ -2166,7 +2602,7 @@ final class LanServer {
             return voiceSpeak(text.clean, source,
                     req.optBoolean("interrupt", false));
         }
-        return voiceCommand(req, owner, scopes);
+        return voiceCommand(req, owner, scopes, presented);
     }
 
     private void putAgentState(JSONObject o) throws Exception {
@@ -2439,9 +2875,16 @@ final class LanServer {
             case OPEN_APP:
             case PLAY_MEDIA:
             case MUSICAS_BOAS:
+            case PROFILE_ADULT:
+            case PROFILE_KIDS:
+            case PROFILE_PICKER:
                 return "open";
             case STOP_SPEAKING:
                 return "message";
+            case POWER_OFF:
+            case SCREEN_BLANK:
+            case SCREEN_WAKE:
+                return "power";
             default:
                 return "navigate";
         }
@@ -2455,7 +2898,8 @@ final class LanServer {
      * Remote falar/resolver no parser completo dele.
      */
     private JSONObject voiceCommand(JSONObject req, boolean owner,
-            java.util.Set<String> scopes) throws Exception {
+            java.util.Set<String> scopes, String presented)
+            throws Exception {
         JSONObject o = new JSONObject();
         String source = VoiceGuard.sanitizeSource(
                 req.optString("source", null), "remote");
@@ -2498,6 +2942,23 @@ final class LanServer {
                 putAgentState(o);
                 State.log(appContext, "voice_command scope_denied:"
                         + need + " kind=" + parsed.kind.wire
+                        + " source=" + source);
+                return o;
+            }
+            // Voz nao fura o digest: power por voz so dono ou a
+            // funcao remote do celular (confirmada na tela/voz dele);
+            // IA pareada com power usa a acao direta com digest.
+            if ("power".equals(need)
+                    && !DevicePairing.powerDigestExempt(
+                            AgentAccess.functionFor(appContext, presented),
+                            parsed.kind.wire)) {
+                o.put("ok", false);
+                o.put("executed", false);
+                o.put("error", "digest_approval_required:power");
+                o.put("reply_text", "");
+                putAgentState(o);
+                State.log(appContext, "voice_command digest_required"
+                        + " kind=" + parsed.kind.wire
                         + " source=" + source);
                 return o;
             }
@@ -2616,6 +3077,12 @@ final class LanServer {
                 voiceKey(o, "ok", "Pausado.");
                 o.put("media_route", "dpad_center");
                 return;
+            case NEXT:
+                voiceKey(o, "next", "Próximo.");
+                return;
+            case PREV:
+                voiceKey(o, "prev", "Anterior.");
+                return;
             case RESUME:
                 voiceKey(o, "ok", "Continuando.");
                 o.put("media_route", "dpad_center");
@@ -2706,6 +3173,29 @@ final class LanServer {
                 playMediaOnYoutube(o, parsed.arg);
                 return;
             }
+            case PROFILE_ADULT:
+            case PROFILE_KIDS:
+            case PROFILE_PICKER: {
+                // Comando de perfil (historico do Remote): abre o
+                // YouTube e executa a receita provada; executed =
+                // despachado, reply curto sem declarar troca feita
+                // antes de conferir (estado em youtube_auto_*).
+                String mode = parsed.kind == VoiceCommand.Kind.PROFILE_ADULT
+                        ? "adult"
+                        : parsed.kind == VoiceCommand.Kind.PROFILE_KIDS
+                                ? "kids" : "picker";
+                boolean dispatched =
+                        YoutubeAutoOpen.switchProfile(appContext, mode);
+                o.put("ok", dispatched);
+                o.put("executed", dispatched);
+                o.put("profile_mode", mode);
+                if (!dispatched) o.put("error", "launch_failed");
+                o.put("reply_text", !dispatched ? ""
+                        : "adult".equals(mode)
+                                ? "Saindo do Kids pro seu perfil."
+                                : "Abrindo quem está assistindo.");
+                return;
+            }
             case MUSICAS_BOAS: {
                 // A URL da playlist mora no atalho do Remote, nao no
                 // Launcher (nunca registrada aqui). O Remote manda
@@ -2737,6 +3227,54 @@ final class LanServer {
                 if (mode == null) o.put("error", "launch_failed");
                 o.put("reply_text", mode != null
                         ? "Tocando suas músicas boas." : "");
+                return;
+            }
+            case SCREEN_BLANK: {
+                String result = PowerControl.standby(
+                        appContext, "voice");
+                boolean ok = "ok".equals(result);
+                o.put("ok", ok);
+                o.put("executed", ok);
+                if (!ok) o.put("error", result);
+                o.put("reply_text", ok
+                        ? "Tela apagada. Fala liga o projetor para voltar."
+                        : "Nao consegui apagar a tela.");
+                return;
+            }
+            case SCREEN_WAKE: {
+                String result = PowerControl.wake(appContext, "voice");
+                boolean ok = "ok".equals(result);
+                o.put("ok", ok);
+                o.put("executed", ok);
+                if (!ok) o.put("error", result);
+                o.put("reply_text", ok ? "Projetor ligado." : "");
+                return;
+            }
+            case POWER_OFF: {
+                // Frase distinta ja confirmada por quem chamou
+                // (confirmacao falada no Mobile); aqui executa com
+                // a mesma guarda anti-repeticao do botao.
+                if (System.currentTimeMillis() - lastPowerOffMs < 10000L) {
+                    o.put("ok", false);
+                    o.put("executed", false);
+                    o.put("error", "power_off_recently_sent");
+                    o.put("reply_text",
+                            "Power ja foi apertado agora pouco.");
+                    return;
+                }
+                boolean sent = helperSend("KEY 26");
+                if (!sent) sent = InputHelperBootstrap.adbReserve(
+                        appContext, "input keyevent 26");
+                if (sent) lastPowerOffMs = System.currentTimeMillis();
+                o.put("ok", sent);
+                o.put("executed", sent);
+                o.put("keycode", 26);
+                if (!sent) o.put("error", "key_injection_failed");
+                o.put("reply_text", sent
+                        ? "Desligando no Power. Religar pode pedir "
+                                + "o botao fisico."
+                        : "Nao consegui apertar o Power.");
+                State.log(appContext, "voice power_off sent=" + sent);
                 return;
             }
             default:
@@ -2885,6 +3423,7 @@ final class LanServer {
     // post-injection ACK (milliseconds). Timeout = helper down,
     // reported honestly; volume/home/IME keep legitimate reserves.
     private synchronized boolean helperSend(String msg) {
+        helperLastInjectMs = -1L;
         try {
             if (helperSocket == null || helperSocket.isClosed()) {
                 helperSocket = new java.net.DatagramSocket();
@@ -2903,6 +3442,7 @@ final class LanServer {
             String r = new String(reply.getData(), 0, reply.getLength(),
                     StandardCharsets.UTF_8).trim();
             helperAlive = r.startsWith("OK") || r.startsWith("PONG");
+            helperLastError = helperAlive ? "" : "helper_reply_" + r;
             helperLastAckTs = System.currentTimeMillis();
             String[] parts = r.split(" ");
             if (parts.length > 1) {
@@ -2912,6 +3452,7 @@ final class LanServer {
             return r.startsWith("OK");
         } catch (Exception e) {
             helperAlive = false;
+            helperLastError = "helper_" + e.getClass().getSimpleName();
             return false;
         }
     }
@@ -2933,8 +3474,167 @@ final class LanServer {
         } catch (Exception ignored) {}
     }
 
+    /** Pedido ao helper com resposta textual (A11Y_* devolve estado). */
+    private synchronized String helperRequest(String msg, int timeoutMs) {
+        try {
+            if (helperSocket == null || helperSocket.isClosed()) {
+                helperSocket = new java.net.DatagramSocket();
+            }
+            helperSocket.setSoTimeout(timeoutMs);
+            java.net.InetAddress loop =
+                    java.net.InetAddress.getByName("127.0.0.1");
+            byte[] b = (InputHelperBootstrap.authPrefix(appContext)
+                    + msg).getBytes(StandardCharsets.UTF_8);
+            helperSocket.send(new java.net.DatagramPacket(
+                    b, b.length, loop, 18769));
+            byte[] buf = new byte[512];
+            java.net.DatagramPacket reply =
+                    new java.net.DatagramPacket(buf, buf.length);
+            helperSocket.receive(reply);
+            String r = new String(reply.getData(), 0, reply.getLength(),
+                    StandardCharsets.UTF_8).trim();
+            helperAlive = r.startsWith("OK") || r.startsWith("PONG");
+            helperLastAckTs = System.currentTimeMillis();
+            return r;
+        } catch (Exception e) {
+            helperAlive = false;
+            return "";
+        } finally {
+            try {
+                if (helperSocket != null) helperSocket.setSoTimeout(300);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /**
+     * Canal de acessibilidade tipado (paridade MuseDive). Habilitar
+     * passa pelo helper shell com componente fixo, preservando
+     * servicos existentes e com read-back; se a build recusar, o erro
+     * declara o estado real e os comandos internos seguem principais.
+     * Rotulo sensivel: dono ja e a aprovacao; IA pareada precisa de
+     * digest do comando exato, uso unico.
+     */
+    private JSONObject a11yCommand(String action, JSONObject req,
+            boolean callerOwner, String presented) throws Exception {
+        long started = System.currentTimeMillis();
+        JSONObject out = new JSONObject();
+        if ("a11y_status".equals(action)) {
+            out = JarvisAccessibilityService.statusJson(appContext);
+            String helper = helperRequest("A11Y_STATUS", 3000);
+            out.put("a11y_helper_reply", helper.isEmpty()
+                    ? "helper_down" : helper);
+        } else if ("a11y_enable".equals(action)
+                || "a11y_disable".equals(action)) {
+            String helper = helperRequest(
+                    "a11y_enable".equals(action) ? "A11Y_ENABLE" : "A11Y_DISABLE",
+                    5000);
+            out.put("ok", helper.startsWith("OK"));
+            out.put("a11y_helper_reply", helper.isEmpty()
+                    ? "helper_down" : helper);
+            out.put("a11y_connected",
+                    JarvisAccessibilityService.isConnected());
+            out.put("physical_proof", helper.startsWith("OK")
+                    ? "settings_readback_ok_service_may_need_moment"
+                    : "pending_projector_on_or_build_refused");
+            if (!helper.startsWith("OK")) {
+                out.put("error", helper.isEmpty()
+                        ? "helper_down" : "a11y_enable_refused_by_build");
+            }
+        } else if ("a11y_pause".equals(action)) {
+            State.setA11yPaused(appContext, true);
+            out.put("ok", true);
+            out.put("a11y_paused", true);
+        } else if ("a11y_resume".equals(action)) {
+            State.setA11yPaused(appContext, false);
+            out.put("ok", true);
+            out.put("a11y_paused", false);
+        } else if ("a11y_stop".equals(action)) {
+            JarvisAccessibilityService.stopAutomation(appContext);
+            out.put("ok", true);
+            out.put("a11y_paused", true);
+            out.put("a11y_connected",
+                    JarvisAccessibilityService.isConnected());
+        } else if ("a11y_configure".equals(action)) {
+            // Escopo admin no AgentAccess: so o dono chega aqui.
+            if (req.has("blocked_packages")) {
+                State.setA11yBlockedPackages(appContext,
+                        req.optString("blocked_packages", ""));
+            }
+            if (req.has("kill_switch_packages")) {
+                State.setA11yKillSwitchPackages(appContext,
+                        req.optString("kill_switch_packages", ""));
+            }
+            out.put("ok", true);
+            out.put("a11y_blocked_packages_count",
+                    State.a11yBlockedPackages(appContext).size());
+            out.put("a11y_kill_switch_packages_count",
+                    State.a11yKillSwitchPackages(appContext).size());
+        } else if ("a11y_snapshot".equals(action)) {
+            out = JarvisAccessibilityService.snapshot();
+        } else if ("a11y_screenshot".equals(action)) {
+            out = JarvisAccessibilityService.screenshot();
+        } else if ("a11y_action".equals(action)) {
+            JSONObject inner = req.optJSONObject("a11y");
+            if (inner == null) {
+                out.put("ok", false);
+                out.put("error", "a11y_object_required");
+            } else if (callerOwner) {
+                out = JarvisAccessibilityService.action(inner, true);
+            } else {
+                JSONObject probe =
+                        JarvisAccessibilityService.action(inner, false);
+                if (!"confirmation_required".equals(
+                        probe.optString("error"))) {
+                    out = probe;
+                } else {
+                    String reason = AgentAccess.verifyAndConsumeDigestApproval(
+                            appContext,
+                            AgentAccess.clientIdFor(appContext, presented),
+                            action,
+                            AgentAccess.argumentsOf(req, "approval_id"),
+                            req.optString("approval_id", null));
+                    if ("ok".equals(reason)) {
+                        out = JarvisAccessibilityService.action(inner, true);
+                    } else {
+                        out = probe;
+                        out.put("digest_approval", reason);
+                    }
+                }
+            }
+        } else {
+            out.put("ok", false);
+            out.put("error", "unsupported_action");
+        }
+        String result = out.optString("error").isEmpty()
+                ? (out.optBoolean("ok", false) ? "ok" : "refused")
+                : out.optString("error");
+        State.a11yTrace(appContext, action, result,
+                System.currentTimeMillis() - started);
+        return out;
+    }
+
+    /** Trace de tentativa HTTP/voz: o UDP ja grava no outer.
+     *  Sem texto digitado nem coordenada, so comando/rota/erro. */
+    private void traceRemote(String channel, String action,
+            String key, boolean ok, String error, long started) {
+        if ("udp".equals(channel)) return;
+        State.buttonTrace(appContext,
+                action + (key == null || key.isEmpty()
+                        ? "" : ":" + key),
+                channel, ok ? "ok" : "failed",
+                ok ? "" : error,
+                System.currentTimeMillis() - started);
+    }
+
     private JSONObject remoteAction(String action, JSONObject req)
             throws Exception {
+        return remoteAction(action, req, "http");
+    }
+
+    private JSONObject remoteAction(String action, JSONObject req,
+            String channel) throws Exception {
+        long started = System.currentTimeMillis();
         JSONObject o = new JSONObject();
         o.put("route", "wifi");
         if ("remote_move".equals(action)) {
@@ -2954,10 +3654,17 @@ final class LanServer {
             int px = LaserCursor.pixelX(), py = LaserCursor.pixelY();
             int button = req.optInt("button", 1);
             LaserCursor.flash(appContext);
-            boolean ok = helperSend("TAP " + px + " " + py + " " + button);
+            boolean helperOk = helperSend(
+                    "TAP " + px + " " + py + " " + button);
+            boolean ok = helperOk;
             if (!ok) ok = InputHelperBootstrap.adbReserve(appContext,
                     "input tap " + px + " " + py);
-            o.put("inject_ms", helperLastInjectMs);
+            o.put("execution_route", HelperHealth.routeName(
+                    helperOk, ok, "adb_reserve"));
+            o.put("inject_ms", HelperHealth.honestInjectMs(
+                    helperOk, helperLastInjectMs));
+            traceRemote(channel, action, "", ok,
+                    ok ? "" : "tap_injection_failed", started);
             o.put("ok", ok); o.put("executed", true);
             o.put("button", button);
             o.put("pixel_x", px); o.put("pixel_y", py);
@@ -2971,21 +3678,40 @@ final class LanServer {
             LaserCursor.touch(appContext);
             int ticks = req.optInt("ticks", 0);
             int px = LaserCursor.pixelX(), py = LaserCursor.pixelY();
-            boolean ok = helperSend("SCROLL " + px + " " + py + " " + ticks);
+            boolean helperOk = helperSend(
+                    "SCROLL " + px + " " + py + " " + ticks);
+            boolean ok = helperOk;
             if (!ok) ok = InputHelperBootstrap.adbReserve(appContext,
                     "input swipe " + px + " " + py + " " + px + " "
                     + (py - ticks * 120) + " 200");
-            o.put("inject_ms", helperLastInjectMs);
+            o.put("execution_route", HelperHealth.routeName(
+                    helperOk, ok, "adb_reserve"));
+            o.put("inject_ms", HelperHealth.honestInjectMs(
+                    helperOk, helperLastInjectMs));
+            traceRemote(channel, action, "", ok,
+                    ok ? "" : "scroll_injection_failed", started);
             o.put("ok", ok);
             if (!ok) o.put("error", "scroll_injection_failed");
             return o;
         }
         if ("remote_text".equals(action)) {
             String text = sanitize(req.optString("text", ""));
-            boolean ok = JarvisIme.sendText(text);
-            if (!ok) ok = helperSend("TEXT " + android.util.Base64.encodeToString(
-                    text.getBytes(StandardCharsets.UTF_8),
-                    android.util.Base64.NO_WRAP));
+            boolean imeOk = JarvisIme.sendText(text);
+            boolean helperOk = false;
+            boolean ok = imeOk;
+            if (!ok) {
+                helperOk = helperSend("TEXT "
+                        + android.util.Base64.encodeToString(
+                        text.getBytes(StandardCharsets.UTF_8),
+                        android.util.Base64.NO_WRAP));
+                ok = helperOk;
+            }
+            o.put("execution_route", HelperHealth.routeName(
+                    helperOk, imeOk, "ime"));
+            o.put("inject_ms", HelperHealth.honestInjectMs(
+                    helperOk, helperLastInjectMs));
+            traceRemote(channel, action, "", ok,
+                    ok ? "" : "ime_not_active_or_helper_down", started);
             o.put("ok", ok);
             if (!ok) o.put("error", "ime_not_active_or_helper_down");
             return o;
@@ -3003,10 +3729,20 @@ final class LanServer {
         else if ("vol_up".equals(key)) code = 24;
         else if ("vol_down".equals(key)) code = 25;
         else if ("play_pause".equals(key)) code = 85;
+        else if ("next".equals(key)) code = 87;
+        else if ("prev".equals(key)) code = 88;
         else if ("backspace".equals(key)) code = 67;
         else code = 0;
-        if (code == 0) { o.put("ok", false); o.put("error", "unknown_key"); return o; }
-        boolean ok = helperSend("KEY " + code);
+        if (code == 0) {
+            o.put("ok", false); o.put("error", "unknown_key");
+            o.put("execution_route", "none");
+            traceRemote(channel, action, key, false,
+                    "unknown_key", started);
+            return o;
+        }
+        boolean helperOk = helperSend("KEY " + code);
+        boolean ok = helperOk;
+        String reserveName = "adb_reserve";
         if (!ok) ok = InputHelperBootstrap.adbReserve(appContext,
                 "input keyevent " + code);
         if (!ok && (code == 24 || code == 25)) {
@@ -3017,18 +3753,33 @@ final class LanServer {
                         code == 24 ? android.media.AudioManager.ADJUST_RAISE
                                    : android.media.AudioManager.ADJUST_LOWER, 0);
                 ok = true;
+                reserveName = "audio_manager";
             }
         }
         if (!ok && code == 3) {
             Intent home = new Intent(Intent.ACTION_MAIN);
             home.addCategory(Intent.CATEGORY_HOME);
             home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            try { appContext.startActivity(home); ok = true; }
-            catch (Exception ignored) {}
+            try {
+                appContext.startActivity(home); ok = true;
+                reserveName = "home_intent";
+            } catch (Exception ignored) {}
         }
         o.put("ok", ok); o.put("key", key); o.put("keycode", code);
-        o.put("inject_ms", helperLastInjectMs);
-        if (!ok) o.put("error", "key_injection_failed");
+        o.put("execution_route", HelperHealth.routeName(
+                helperOk, ok, reserveName));
+        o.put("inject_ms", HelperHealth.honestInjectMs(
+                helperOk, helperLastInjectMs));
+        traceRemote(channel, action, key, ok,
+                ok ? "" : "key_injection_failed", started);
+        if (!ok) {
+            o.put("error", "key_injection_failed");
+            o.put("helper_error", helperLastError);
+            o.put("helper_bootstrap",
+                    InputHelperBootstrap.lastResult());
+            // Botao falhou: religa o helper ja, sem esperar o gate.
+            InputHelperBootstrap.kick(appContext);
+        }
         return o;
     }
 
@@ -3232,6 +3983,16 @@ final class LanServer {
     }
 
     /**
+     * Chave-mestra pela LAN so vale em modo dono. Em modo
+     * cliente ela esta desligada: cliente escopado e a unica
+     * credencial LAN, e voltar a dono exige presenca fisica.
+     */
+    private boolean ownerAuth(String presented) {
+        return State.isOwnerMode(appContext)
+                && State.tokenMatches(appContext, presented);
+    }
+
+    /**
      * v4.70 single-scan QR landing page, served by the projector
      * itself so the URL already carries the current IP and the
      * current token (dynamic QR, owner decision). With the
@@ -3242,10 +4003,18 @@ final class LanServer {
      * on first open after installing: one scan total. The token
      * only ever goes to the phone that scanned, never to a log.
      */
-    private String setupHtml(String token, boolean valid) {
+    private String setupHtml(String token, boolean valid,
+            boolean clientMode) {
         String ip = localIp();
         String safeToken = valid && token != null ? token : "";
-        String deepLink = ConnectQrPayload.deepLink(ip, PORT, safeToken);
+        String deepLink = clientMode
+                ? ConnectQrPayload.deepLinkClient(ip, PORT, safeToken)
+                : ConnectQrPayload.deepLink(ip, PORT, safeToken);
+        String mobileLink = clientMode
+                ? ConnectQrPayload.deepLinkMobileClient(
+                        ip, PORT, safeToken)
+                : ConnectQrPayload.deepLinkMobile(ip, PORT, safeToken);
+        String apkParam = (clientMode ? "c=" : "t=") + safeToken;
         StringBuilder h = new StringBuilder();
         h.append("<!DOCTYPE html><html lang=\"pt-BR\"><head>")
          .append("<meta charset=\"utf-8\">")
@@ -3270,17 +4039,17 @@ final class LanServer {
              .append("endereço atual do projetor.</p>");
         } else {
             h.append("<h1>Conectar ao projetor</h1>")
-             .append("<p id=\"msg\">Abrindo o Jarvis Remote…</p>")
-             .append("<a class=\"btn ghost\" href=\"").append(deepLink)
-             .append("\">Já tenho o app — conectar</a>")
+             .append("<p id=\"msg\">Abrindo o aplicativo…</p>")
+             .append("<a class=\"btn\" href=\"").append(mobileLink)
+             .append("\">Abrir no Jarvis Mobile</a>")
              .append("<div id=\"dl\" style=\"display:none\">")
              .append("<p>Ainda não tem o controle no celular? ")
              .append("O download já vai começar.</p>")
-             .append("<a class=\"btn\" id=\"dlbtn\" href=\"/remote/setup/apk?t=")
-             .append(safeToken).append("\">Baixar o controle</a>")
+             .append("<a class=\"btn\" id=\"dlbtn\" href=\"/remote/setup/apk?")
+             .append(apkParam).append("\">Baixar o controle</a>")
              .append("<ol><li>Instale o aplicativo (o celular pode ")
              .append("pedir permissão uma vez)</li>")
-             .append("<li>Abra o <b>Jarvis Remote</b></li>")
+             .append("<li>Abra o <b>Jarvis Mobile</b></li>")
              .append("<li>Pronto: ele se conecta sozinho. ")
              .append("<b>Não precisa ler o QR Code de novo.</b></li></ol>")
              .append("<p>Se demorar mais de 10 minutos para instalar, ")
@@ -3288,7 +4057,7 @@ final class LanServer {
              .append("na tela do projetor.</p></div>")
              .append("<script>")
              .append("setTimeout(function(){location.href='")
-             .append(deepLink).append("';},300);")
+             .append(mobileLink).append("';},300);")
              .append("setTimeout(function(){")
              .append("if(document.hidden)return;")
              .append("document.getElementById('dl').style.display='block';")

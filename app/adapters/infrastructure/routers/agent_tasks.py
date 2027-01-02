@@ -22,6 +22,7 @@ from app.application.services.agent_task_queue_service import (
     TaskQueueUnavailable,
 )
 from app.core.nexus import nexus
+from app.multiagent.mini_tool_bridge import narrow_credential_tools
 from app.multiagent.transport import AgentMessage
 
 logger = logging.getLogger(__name__)
@@ -302,7 +303,12 @@ def create_agent_tasks_router(db_adapter, get_current_user, get_current_worker=N
                 if trusted_provider and trusted_provider != "unknown"
                 else _configured_worker_model_provider()
             )
-            payload["available_tools"] = list(worker.available_tools)
+            # Credential tools are the authority; local advertisement can
+            # only narrow executor capabilities (bridge off = not
+            # announced = not eligible), never widen the grant.
+            payload["available_tools"] = narrow_credential_tools(
+                worker.available_tools, request.available_tools
+            )
             # The current worker runtime executes one task per loop. Do not let
             # the request body inflate the scheduler's concurrency budget.
             payload["concurrency_limit"] = 1

@@ -1,12 +1,21 @@
 name: keepalive
 
-# Mantém o serviço Jarvis-api acordado no plano free do Render.
-# Sem tráfego, o Render coloca a instância em repouso e o polling do Telegram para.
-# Cadência inalterada (*/10): o alerta abaixo não aumenta o consumo de horas
-# do plano Free (~730h/mês acordado 24/7, teto de 750h/mês).
+# DESLIGADO em 30/12/2026 por decisão do Comandante: "desativa isso
+# deles ficarem religando o Render. Consumindo atoa. Render somente
+# quando necessário." (ADR-020)
+#
+# Antes: schedule */10 batendo em /warmup para manter o Jarvis-api
+# acordado 24/7 no plano free. Isso consumia horas/banda sem trabalho
+# real e, somado ao polling ocioso de 2s dos workers, estourou os
+# 5 GB de banda gratuita de dezembro (serviço suspenso em 30/12).
+#
+# Agora: sem schedule. O Render dorme quando ninguém precisa dele e
+# acorda na primeira requisição real (cold start é aceito). Este
+# workflow continua existindo só como ferramenta manual: disparar
+# workflow_dispatch acorda/aquece o serviço e roda a checagem de
+# alerta uma vez. Para reativar o keepalive automático seria preciso
+# recolocar o bloco schedule abaixo -- não fazer sem decisão nova.
 on:
-  schedule:
-    - cron: "*/10 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -92,7 +101,7 @@ jobs:
             exit 0
           fi
           gh issue create --title "$title" --body \
-            "O keepalive (*/10) falhou em execuções consecutivas: /warmup não retornou HTTP 200 com status \"warm\".
+            "O keepalive manual falhou em execuções consecutivas: /warmup não retornou HTTP 200 com status \"warm\".
 
           Última execução: $RUN_URL
 

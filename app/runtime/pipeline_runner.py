@@ -252,12 +252,47 @@ def _build_tool_gateway(agent_id: str | None = None):
     return ToolGateway.from_agent_config(config)
 
 
+class _UnavailableGuaranteeHooks:
+    """Duck-typed fail-closed hooks used only when the real registry
+    cannot be imported or built. Both evaluations raise, which the
+    dispatcher converts into a structured ``hook_evaluation_failed``
+    rejection: a broken hooks module blocks the tool call instead of
+    letting it run unguarded or crashing the pipeline.
+    """
+
+    def evaluate_pre(self, context):
+        raise RuntimeError("guarantee hooks unavailable; fail-closed")
+
+    def evaluate_post(self, context, outcome=None):
+        raise RuntimeError("guarantee hooks unavailable; fail-closed")
+
+
+def _build_guarantee_hooks():
+    """Build the default guarantee-hook registry, fail-closed on error."""
+    try:
+        from app.domain.orchestration.guarantee_hooks import (
+            default_guarantee_hooks,
+        )
+
+        return default_guarantee_hooks()
+    except Exception as exc:  # noqa: BLE001 - fail closed when hooks cannot load
+        logger.error(
+            "Guarantee hooks unavailable (%s); blocking tool calls.", exc
+        )
+        return _UnavailableGuaranteeHooks()
+
+
 def _get_tool_dispatcher():
     """Load the manifest-backed dispatcher lazily to preserve legacy startup.
 
     The dispatcher is built WITH the fail-closed tool gateway (B1): the
     declarative agent config is the single policy source, and without a
-    config every tool call is denied.
+    config every tool call is denied. It is also built WITH the default
+    guarantee hooks (ADR-016): the permanent conventions (no secret in
+    payload, risky action always confirms, ...) are enforced pre/post
+    action instead of only existing as a registry nobody attaches.
+    This composition root is the only production wiring point added;
+    the gateway and the authorizer gates keep deciding as before.
     """
     from app.runtime.toolbox import ToolDispatcher, ToolRegistry
     from app.runtime.toolbox.audit import JsonlToolAuditSink
@@ -266,6 +301,7 @@ def _get_tool_dispatcher():
         ToolRegistry.from_file(),
         event_sink=JsonlToolAuditSink(),
         gateway=_build_tool_gateway(),
+        guarantee_hooks=_build_guarantee_hooks(),
     )
 
 

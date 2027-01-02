@@ -1,0 +1,789 @@
+package com.thedrack.jarvismobile
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.media.ToneGenerator
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import androidx.core.content.ContextCompat
+import java.util.Locale
+import java.util.concurrent.Executors
+import com.thedrack.jarvismobile.remote.UnifiedVoice
+import kotlin.concurrent.thread
+
+/**
+ * DOT: falar com o agente sem abrir tela.
+ *
+ * Escuta local da wake word "Hey Jarvis" (openWakeWord no aparelho) em
+ * serviço de primeiro plano tipo microfone, com notificação visível e
+ * ações Falar/Pausar/Retomar/Parar (paridade MuseDive: Talk/Pause/Stop
+ * visíveis; aqui Pausar mantém o serviço sem ouvir, Parar encerra). Nenhum áudio sai do celular antes da wake word: os
+ * frames vivem só em RAM e são sobrescritos. Depois da wake word, o
+ * comando é transcrito (SpeechRecognizer pt-BR), o parser determinístico
+ * executa método local quando casa, mídia executa no projetor pelo canal
+ * LAN pareado ([DotProjectorClient], mesmo protocolo do Remote) e só o
+ * que o projetor não reconhece cai para o cérebro no Render via
+ * [JarvisApi]; a resposta é falada neste aparelho (um
+ * aparelho fala por vez). Registro três lados só com consentimento,
+ * redigido antes de qualquer sincronização ([DotVoiceStore]).
+ *
+ * Escopo sensível (power/pagamento/credencial/dispatch) nunca executa
+ * direto: exige confirmação falada explícita; sem Voice ID nesta fatia,
+ * qualquer outra resposta cancela (fail-closed).
+ */
+class DotService : Service() {
+    private val main = Handler(Looper.getMainLooper())
+    private val io = Executors.newSingleThreadExecutor()
+    // Supervisão em executor próprio: a espera pela correção do Muse
+    // nunca pode bloquear a fila de comandos de voz.
+    private val supervisionIo = Executors.newSingleThreadExecutor()
+    @Volatile private var running = false
+    @Volatile private var paused = false
+    @Volatile private var capturing = false
+    private var engine: OpenWakeWordEngine? = null
+    private var voice: VoiceInput? = null
+    private var speech: TextToSpeech? = null
+    @Volatile private var speechReady = false
+    private var pendingSensitive: Pair<String, Long>? = null
+    @Volatile private var turnStartedAt: Long = 0L
+    @Volatile private var pendingTalk = false
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                // Stop real: encerra escuta, captura e serviço.
+                paused = false
+                isPaused = false
+                capturing = false
+                pendingSensitive = null
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_PAUSE -> {
+                paused = true
+                isPaused = true
+                notify("DOT pausado — não está ouvindo")
+                return START_STICKY
+            }
+            ACTION_RESUME -> {
+                paused = false
+                isPaused = false
+                notify("Ouvindo \"Hey Jarvis\" — nenhum áudio sai do celular")
+                return START_STICKY
+            }
+            ACTION_TALK -> {
+                if (running && !paused && !capturing) {
+                    onWake()
+                    return START_STICKY
+                }
+                if (paused) {
+                    notify("DOT pausado — toque em Retomar para falar")
+                    return START_STICKY
+                }
+                // Serviço parado: sobe e fala assim que a escuta armar.
+                pendingTalk = true
+            }
+        }
+        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            // Sem microfone concedido não há escuta: declara e para.
+            setRunningPref(false)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        startForeground(
+            NOTIF_ID, buildNotification("Ouvindo \"Hey Jarvis\" — nenhum áudio sai do celular"),
+            if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+        )
+        if (!running) {
+            running = true
+            isRunning = true
+            if (pendingTalk) {
+                pendingTalk = false
+                main.postDelayed({ if (running && !paused && !capturing) onWake() }, 900)
+            }
+            setRunningPref(true)
+            initSpeech()
+            // Retry da supervisão: registro que não subiu numa
+            // sessão anterior tenta de novo ao ligar o DOT.
+            supervisionIo.execute { drainPendingSupervision() }
+            thread(name = "dot-wake") { listenLoop() }
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        running = false
+        paused = false
+        isRunning = false
+        isPaused = false
+        setRunningPref(false)
+        voice?.release()
+        speech?.shutdown()
+        engine?.close()
+        io.shutdownNow()
+        supervisionIo.shutdownNow()
+        super.onDestroy()
+    }
+
+    /** Falha fechada sem mentir estado: UI/tile param de dizer "ouvindo". */
+    private fun failAndStop(message: String) {
+        running = false
+        capturing = false
+        isRunning = false
+        setRunningPref(false)
+        notify(message)
+        stopSelf()
+    }
+
+    private fun initSpeech() {
+        main.post {
+            voice = VoiceInput(this)
+            speech = TextToSpeech(this) { status ->
+                speechReady = status == TextToSpeech.SUCCESS
+                if (speechReady) speech?.language = Locale("pt", "BR")
+            }
+        }
+    }
+
+    private fun listenLoop() {
+        val eng = try {
+            OpenWakeWordEngine(this).also { engine = it }
+        } catch (error: Exception) {
+            // Falha de modelo: declara na notificação e para. Sem fingir.
+            failAndStop("DOT indisponível: ${error.message ?: error.javaClass.simpleName}")
+            return
+        }
+        val minBuf = AudioRecord.getMinBufferSize(
+            WakePipeline.SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        val recorder = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION, WakePipeline.SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBuf, WakePipeline.SAMPLE_RATE)
+            )
+        } catch (error: Exception) {
+            failAndStop("DOT não conseguiu abrir o microfone.")
+            stopSelf()
+            return
+        }
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            recorder.release()
+            failAndStop("DOT não conseguiu abrir o microfone.")
+            return
+        }
+        val frame = ShortArray(WakePipeline.CHUNK)
+        var recording = false
+        try {
+            while (running) {
+                if (paused) {
+                    if (recording) {
+                        runCatching { recorder.stop() }
+                        recording = false
+                    }
+                    Thread.sleep(120)
+                    continue
+                }
+                if (capturing) {
+                    // Entrega o microfone ao STT: enquanto o AudioRecord da
+                    // wake word segura o mic, o SpeechRecognizer (outro
+                    // processo) ouve silêncio e devolve "não entendi".
+                    // Parar de ler não basta; tem que parar de gravar.
+                    if (recording) {
+                        runCatching { recorder.stop() }
+                        recording = false
+                    }
+                    Thread.sleep(80)
+                    continue
+                }
+                if (!recording) {
+                    recorder.startRecording()
+                    recording = true
+                    eng.pipeline.reset()
+                }
+                val read = readFully(recorder, frame)
+                if (read < frame.size) continue
+                val score = try {
+                    eng.pipeline.feed(frame)
+                } catch (error: Exception) {
+                    failAndStop("DOT falhou no motor de wake word e parou.")
+                    return
+                }
+                if (score != null) {
+                    eng.pipeline.reset()
+                    onWake()
+                }
+            }
+        } catch (error: Exception) {
+            if (running) failAndStop("DOT não conseguiu usar o microfone.")
+        } finally {
+            if (recording) runCatching { recorder.stop() }
+            recorder.release()
+        }
+    }
+
+    private fun readFully(recorder: AudioRecord, frame: ShortArray): Int {
+        var offset = 0
+        while (offset < frame.size && running && !capturing) {
+            val read = recorder.read(frame, offset, frame.size - offset)
+            if (read <= 0) return offset
+            offset += read
+        }
+        return offset
+    }
+
+    private fun onWake() {
+        capturing = true
+        turnStartedAt = System.currentTimeMillis()
+        // Sinal sonoro curto: ele sabe que foi ouvido sem olhar a tela.
+        runCatching {
+            ToneGenerator(AudioManager.STREAM_MUSIC, 60)
+                .startTone(ToneGenerator.TONE_PROP_BEEP, 180)
+        }
+        notify("Ouvindo o comando…")
+        main.postDelayed({
+            val v = voice
+            if (v == null || !v.available) {
+                finishTurn("", "reconhecedor indisponível", "Reconhecimento de voz indisponível neste aparelho.", agent = "nenhum", outcome = "falhou")
+                return@postDelayed
+            }
+            v.listen(
+                onPartialText = {},
+                onFinalText = { heard -> route(heard) },
+                onFailure = { error -> finishTurn("", "falha de reconhecimento", error, agent = "nenhum", outcome = "falhou") }
+            )
+        }, 450)
+    }
+
+    private fun route(rawHeard: String) {
+        // O STT às vezes transcreve a própria wake word junto do comando.
+        val heard = DotParser.stripWakePrefix(rawHeard)
+        // Confirmação pendente de escopo sensível tem prioridade e expira.
+        val pending = pendingSensitive
+        if (pending != null) {
+            pendingSensitive = null
+            val fresh = System.currentTimeMillis() - pending.second < CONFIRM_WINDOW_MS
+            when {
+                fresh && DotParser.isConfirmation(heard) -> {
+                    // Power/desligar confirmado executa no projetor
+                    // pelo canal LAN (parser dele decide blank/power
+                    // e declara se não executou); outro sensível
+                    // segue para o agente.
+                    val folded = DotParser.fold(pending.first)
+                    if ("deslig" in folded || "power" in folded ||
+                        "apaga a tela" in folded || "liga o projetor" in folded
+                    ) {
+                        mediaOnProjector(
+                            pending.first, heard,
+                            "power confirmado no projetor", power = true
+                        )
+                    } else {
+                        askAgent(pending.first, heard, "sensível confirmado", sensitiveConfirmed = true)
+                    }
+                }
+                fresh && DotParser.isRefusal(heard) ->
+                    finishTurn(heard, "sensível recusado", "Cancelado.", agent = "local", outcome = "recusado")
+                else ->
+                    finishTurn(heard, "sensível sem confirmação", "Não confirmei; nada foi feito.", agent = "local", outcome = "recusado")
+            }
+            return
+        }
+        when (val intent = DotParser.parse(heard)) {
+            is DotIntent.Volume -> {
+                val answer = applyVolume(intent)
+                finishTurn(
+                    heard, "volume local", answer, agent = "local",
+                    postcondition = answer
+                )
+            }
+            DotIntent.Mute -> {
+                val audio = getSystemService(AudioManager::class.java)
+                audio.adjustStreamVolume(
+                    AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0
+                )
+                finishTurn(
+                    heard, "mudo local", "Som desligado.", agent = "local",
+                    postcondition = "stream de música mutado neste aparelho"
+                )
+            }
+            is DotIntent.Sensitive -> {
+                pendingSensitive = intent.text to System.currentTimeMillis()
+                speakThenCapture(
+                    if (intent.scope == "power" &&
+                        "power" in DotParser.fold(intent.text)
+                    ) {
+                        "Desligar no Power pode pedir o botão físico " +
+                            "para religar. Confirma?"
+                    } else {
+                        "Isso é sensível. Confirma?"
+                    }
+                )
+                DotVoiceStore(this).append(heard, "sensível:${intent.scope}", "aguardando confirmação")
+            }
+            is DotIntent.Media ->
+                mediaOnProjector(intent.text, heard, "mídia no projetor")
+            is DotIntent.Projector ->
+                mediaOnProjector(
+                    intent.text, heard, "comando pré-pronto no projetor",
+                    power = DotParser.isWakePhrase(intent.text)
+                )
+            is DotIntent.MediaAndVolume -> {
+                val volumeAnswer = applyVolume(intent.volume)
+                mediaOnProjector(
+                    intent.text, heard,
+                    "mídia no projetor + volume local ($volumeAnswer)"
+                )
+            }
+            is DotIntent.Agent ->
+                // Voz única: frase que o parser do Controle reconhece
+                // executa pelo mesmo caminho LAN dele, sem Render.
+                // Só fala livre cai no cérebro.
+                if (packKeyOnProjector(intent.text, heard)) {
+                    // Comando do pack de dados executou/declarou.
+                } else if (UnifiedVoice.isPrebuiltCommand(intent.text)) {
+                    mediaOnProjector(
+                        intent.text, heard,
+                        "comando do controle: " +
+                            UnifiedVoice.describe(intent.text)
+                    )
+                } else {
+                    askAgent(intent.text, heard, "agente")
+                }
+        }
+    }
+
+    /**
+     * Comando do pack de dados: frase -> tecla da allowlist pelo
+     * mesmo canal LAN do controle. True = era do pack (executou ou
+     * declarou o motivo); false = segue o fluxo normal.
+     */
+    private fun packKeyOnProjector(text: String, heard: String): Boolean {
+        val pack = CommandPack.active(this)
+        val wire = CommandPack.keyForPhrase(pack, text) ?: return false
+        val key = RemoteKey.fromWire(wire) ?: return false
+        io.execute {
+            CommandPack.refresh(this) {
+                DotProjectorClient(this).fetchCommandPackBody()
+            }
+            when (val outcome = DotProjectorClient(this).sendRemoteKey(key)) {
+                is RemoteControlContract.Outcome.Executed ->
+                    main.post {
+                        finishTurn(
+                            heard, "pack v${pack.version}: $wire",
+                            "Feito.", agent = "command-pack",
+                            outcome = "ok",
+                            postcondition = "tecla $wire injetada"
+                        )
+                    }
+                is RemoteControlContract.Outcome.Failed ->
+                    main.post {
+                        finishTurn(
+                            heard, "pack v${pack.version}: $wire",
+                            "Não executou: ${outcome.reason}",
+                            agent = "command-pack", outcome = "falhou"
+                        )
+                    }
+            }
+        }
+        return true
+    }
+
+    private fun applyVolume(intent: DotIntent.Volume): String {
+        val audio = getSystemService(AudioManager::class.java)
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (intent.percent != null) {
+            val target = (max * intent.percent / 100).coerceIn(0, max)
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+            return "Volume em ${intent.percent} por cento."
+        }
+        val current = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val target = (current + (intent.deltaSteps ?: 0)).coerceIn(0, max)
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+        val pct = if (max > 0) target * 100 / max else 0
+        return "Volume em $pct por cento."
+    }
+
+    /**
+     * Mídia pelo canal LAN pareado: o projetor executa com o parser
+     * determinístico dele e devolve executed/reply_text. Executou =
+     * sucesso com pós-condição. Não reconheceu = cérebro tenta, mas
+     * sem execução a resposta declara o motivo. Não pareado/fora da
+     * rede/escopo negado = motivo exato falado, sem roundtrip fingido.
+     */
+    private fun mediaOnProjector(
+        text: String, heard: String, understood: String,
+        power: Boolean = false
+    ) {
+        io.execute {
+            val outcome = runCatching {
+                val client = DotProjectorClient(this)
+                // Power/Sleep só pela credencial remote autorizada;
+                // DOT continua sem power por desenho.
+                if (power) client.powerVoiceCommand(text)
+                else client.voiceCommand(text)
+            }
+                .getOrElse {
+                    DotProjectorContract.Outcome.Failed(
+                        "falha inesperada no canal com o projetor"
+                    )
+                }
+            when (outcome) {
+                is DotProjectorContract.Outcome.Executed -> {
+                    // Resposta curta: comando executado nao soma
+                    // segundos de TTS (historico do Remote).
+                    val answer = DotOutcome.shortReply(
+                        outcome.replyText.ifBlank { "Feito no projetor." }
+                    )
+                    main.post {
+                        finishTurn(
+                            heard, understood, answer,
+                            agent = "projetor-lan",
+                            outcome = "ok",
+                            postcondition = "projetor executou ${outcome.command}"
+                        )
+                    }
+                }
+                DotProjectorContract.Outcome.NotRecognized ->
+                    if (power || UnifiedVoice.isPrebuiltCommand(text)) {
+                        // Comando do controle não cai no cérebro:
+                        // Render fora não vira 503 em comando local.
+                        main.post {
+                            finishTurn(
+                                heard, understood,
+                                "O projetor não reconheceu; nada foi feito.",
+                                agent = "projetor-lan", outcome = "falhou"
+                            )
+                        }
+                    } else {
+                        askAgent(text, heard, understood, mediaRequested = true)
+                    }
+                is DotProjectorContract.Outcome.Failed -> {
+                    if (power || UnifiedVoice.isPrebuiltCommand(text)) {
+                        // Cérebro não executa comando do controle:
+                        // motivo exato do canal e fim, sem 503.
+                        main.post {
+                            finishTurn(
+                                heard, understood,
+                                "Não executou: ${outcome.reason}",
+                                agent = "projetor-lan", outcome = "falhou"
+                            )
+                        }
+                        return@execute
+                    }
+                    // Cérebro ainda pode responder a parte de conversa,
+                    // mas a mídia não aconteceu: o motivo do canal
+                    // entra no julgamento final, sem sucesso fingido.
+                    askAgent(
+                        text, heard, understood,
+                        mediaRequested = true,
+                        mediaFailureReason = outcome.reason
+                    )
+                }
+            }
+        }
+    }
+
+    private fun askAgent(
+        text: String,
+        heard: String,
+        understood: String,
+        sensitiveConfirmed: Boolean = false,
+        mediaRequested: Boolean = false,
+        mediaFailureReason: String? = null
+    ) {
+        io.execute {
+            val reply = runCatching { JarvisApi.sendVoiceMessage(this, text) }
+                .getOrElse {
+                    VoiceReply(false, "", "Falha ao falar com o Jarvis.", "nenhum")
+                }
+            val rawAnswer = if (reply.success) reply.text
+                else if (UnifiedVoice.isBrainUnavailable(reply.error)) {
+                    // Fala livre com Render fora: declara cérebro
+                    // indisponível; comando local segue vivo.
+                    UnifiedVoice.brainUnavailableReply(reply.error)
+                } else reply.error ?: "Sem resposta do Jarvis."
+            // Ação proposta de volume executa local com pós-condição.
+            // Mídia que chegou aqui não executou no projetor (não
+            // reconhecida lá ou canal falhou): DotOutcome declara
+            // falhou com o motivo exato e pós-condição nula.
+            var postcondition: String? = null
+            val action = reply.actionJson?.let {
+                runCatching { org.json.JSONObject(it) }.getOrNull()
+            }
+            val actionType = action?.optString("tipo")?.takeIf { it.isNotBlank() }
+            if (reply.success && actionType == "volume") {
+                val params = action.optJSONObject("params")
+                val level = params?.optInt("level", -1) ?: -1
+                if (level in 0..100) {
+                    postcondition = applyVolume(DotIntent.Volume(null, level))
+                }
+            }
+            val verdict = DotOutcome.judge(
+                success = reply.success,
+                answer = rawAnswer,
+                mediaRequested = mediaRequested,
+                actionType = actionType,
+                postcondition = postcondition,
+                mediaFailureReason = mediaFailureReason
+                    ?: if (mediaRequested) {
+                        "o projetor não reconheceu o comando e o cérebro " +
+                            "não executa mídia daqui"
+                    } else null
+            )
+            main.post {
+                finishTurn(
+                    heard, understood, verdict.answer,
+                    agent = reply.agent,
+                    outcome = verdict.outcome,
+                    actionJson = reply.actionJson,
+                    // Falhou = sem pós-condição declarada, para a
+                    // supervisão marcar em vez de ver sucesso.
+                    postcondition = if (verdict.outcome == "ok") postcondition else null,
+                    sensitiveConfirmed = sensitiveConfirmed
+                )
+            }
+        }
+    }
+
+    /** Fala a pergunta e reabre a captura para a resposta (confirmação). */
+    private fun speakThenCapture(question: String) {
+        speak(question)
+        main.postDelayed({
+            val v = voice
+            if (v == null || !v.available) {
+                pendingSensitive = null
+                capturing = false
+                notify("Ouvindo \"Hey Jarvis\"")
+                return@postDelayed
+            }
+            v.listen(
+                onPartialText = {},
+                onFinalText = { heard -> route(heard) },
+                onFailure = {
+                    pendingSensitive = null
+                    finishTurn("", "sensível sem confirmação", "Não ouvi a confirmação; nada foi feito.", agent = "local", outcome = "recusado")
+                }
+            )
+        }, 1_600)
+    }
+
+    /**
+     * Fecha a solicitação: registro local três lados, fala a resposta e,
+     * com consentimento ligado, sincroniza o registro redigido para a
+     * supervisão do Muse acompanhar cada interação. Se o Muse corrigir,
+     * a correção é falada de volta uma vez, declarando que foi ele.
+     */
+    private fun finishTurn(
+        heard: String,
+        understood: String,
+        answer: String,
+        agent: String = "local",
+        outcome: String = "ok",
+        actionJson: String? = null,
+        postcondition: String? = null,
+        sensitiveConfirmed: Boolean = false
+    ) {
+        val store = DotVoiceStore(this)
+        if (heard.isNotBlank() || understood.isNotBlank()) {
+            store.append(heard, understood, answer)
+        }
+        speak(answer)
+        capturing = false
+        // Transcrição visível na notificação única.
+        UnifiedVoice.noteTranscript(heard, understood, answer)
+        notify("Ouvindo \"Hey Jarvis\" — nenhum áudio sai do celular")
+        if (!store.consentGiven() || DotContract.isPrivate(heard)) return
+        if (heard.isBlank() && understood.isBlank()) return
+        val clientRecordId = java.util.UUID.randomUUID().toString()
+        val latencyMs = if (turnStartedAt > 0) {
+            (System.currentTimeMillis() - turnStartedAt).toInt()
+        } else null
+        val record = org.json.JSONObject()
+            .put("client_record_id", clientRecordId)
+            .put("heard", DotContract.redact(heard))
+            .put("understood", DotContract.redact(understood))
+            .put("answered", DotContract.redact(answer))
+            .put("agent", agent)
+            .put("outcome", outcome)
+            .put("sensitive_confirmed", sensitiveConfirmed)
+        if (latencyMs != null) record.put("latency_ms", latencyMs)
+        if (actionJson != null) {
+            runCatching { record.put("action_proposed", org.json.JSONObject(actionJson)) }
+        }
+        if (postcondition != null) record.put("postcondition", DotContract.redact(postcondition))
+        // Fila persistente primeiro: se o sync falhar (rede, sessão,
+        // servidor), o registro espera no aparelho e o próximo
+        // finishTurn/início do serviço tenta de novo. Só sai da
+        // fila com aceite do servidor (idempotente por correlation).
+        store.enqueuePending(record)
+        supervisionIo.execute {
+            val acceptedIds = drainPendingSupervision()
+            if (clientRecordId !in acceptedIds) return@execute
+            // Correção do Muse: consulta espaçada, fala uma vez só.
+            // Sem fingir tempo real: se demorar, a fala declara a origem.
+            for (delayMs in longArrayOf(25_000, 60_000, 180_000)) {
+                runCatching { Thread.sleep(delayMs) }
+                    .onFailure { return@execute }
+                if (!running) return@execute
+                val correction = runCatching {
+                    JarvisApi.fetchDotCorrection(this, clientRecordId)
+                }.getOrNull()
+                if (!correction.isNullOrBlank()) {
+                    store.append(heard, "correção do Muse", correction)
+                    main.post { speak(correction) }
+                    return@execute
+                }
+            }
+        }
+    }
+
+    /**
+     * Drena a fila de supervisão em ordem, no executor próprio.
+     * Para no primeiro registro sem aceite (preserva ordem; retry no
+     * próximo finishTurn ou início do serviço). Consentimento
+     * revogado apaga a fila em vez de enviar. Retorna os ids aceitos
+     * nesta passada.
+     */
+    private fun drainPendingSupervision(): Set<String> {
+        val store = DotVoiceStore(this)
+        if (!store.consentGiven()) {
+            store.clearPending()
+            return emptySet()
+        }
+        val accepted = mutableSetOf<String>()
+        for (record in store.pendingRecords()) {
+            if (!store.consentGiven()) {
+                store.clearPending()
+                break
+            }
+            val ok = runCatching { JarvisApi.syncDotRecord(this, record) }
+                .getOrDefault(false)
+            if (!ok) break
+            val id = record.optString("client_record_id")
+            store.removePending(id)
+            accepted.add(id)
+        }
+        return accepted
+    }
+
+    private fun speak(text: String) {
+        if (!speechReady) return
+        val params = android.os.Bundle().apply {
+            putInt(
+                TextToSpeech.Engine.KEY_PARAM_STREAM,
+                AudioManager.STREAM_MUSIC
+            )
+        }
+        speech?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "dot-reply")
+    }
+
+    private fun notify(text: String) {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(NOTIF_ID, buildNotification(text))
+    }
+
+    private fun buildNotification(text: String): Notification {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL, "DOT Jarvis", NotificationManager.IMPORTANCE_LOW)
+        )
+        fun serviceIntent(requestCode: Int, action: String): PendingIntent =
+            PendingIntent.getService(
+                this, requestCode,
+                Intent(this, DotService::class.java).setAction(action),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        val openIntent = PendingIntent.getActivity(
+            this, 2, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val transcript = UnifiedVoice.transcriptText()
+        return Notification.Builder(this, CHANNEL)
+            .setContentTitle("DOT Jarvis")
+            .setContentText(if (transcript.isBlank()) text else transcript)
+            .setStyle(
+                Notification.BigTextStyle()
+                    .bigText(if (transcript.isBlank()) text else transcript)
+            )
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setOngoing(true)
+            .setContentIntent(openIntent)
+            .addAction(
+                Notification.Action.Builder(null, "Falar", serviceIntent(3, ACTION_TALK)).build()
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    if (paused) "Retomar" else "Pausar",
+                    serviceIntent(4, if (paused) ACTION_RESUME else ACTION_PAUSE)
+                ).build()
+            )
+            .addAction(
+                Notification.Action.Builder(null, "Parar", serviceIntent(1, ACTION_STOP)).build()
+            )
+            .build()
+    }
+
+    private fun setRunningPref(on: Boolean) {
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_RUNNING, on).apply()
+    }
+
+    companion object {
+        const val ACTION_STOP = "com.thedrack.jarvismobile.DOT_STOP"
+        const val ACTION_PAUSE = "com.thedrack.jarvismobile.DOT_PAUSE"
+        const val ACTION_RESUME = "com.thedrack.jarvismobile.DOT_RESUME"
+        const val ACTION_TALK = "com.thedrack.jarvismobile.DOT_TALK"
+        private const val CHANNEL = "dot"
+        private const val NOTIF_ID = 18766
+        private const val CONFIRM_WINDOW_MS = 30_000L
+        private const val PREFS = "jarvis_session"
+        private const val KEY_RUNNING = "dot_listening"
+
+        @Volatile var isRunning: Boolean = false
+            private set
+        @Volatile var isPaused: Boolean = false
+            private set
+
+        fun isListening(context: Context): Boolean =
+            isRunning || context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_RUNNING, false)
+
+        fun start(context: Context) {
+            val intent = Intent(context, DotService::class.java)
+            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
+            else context.startService(intent)
+        }
+
+        fun stop(context: Context) {
+            context.stopService(Intent(context, DotService::class.java))
+        }
+
+        /** Falar agora (avatar flutuante/notificação), sem wake word. */
+        fun talk(context: Context) {
+            val intent = Intent(context, DotService::class.java).setAction(ACTION_TALK)
+            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
+            else context.startService(intent)
+        }
+    }
+}

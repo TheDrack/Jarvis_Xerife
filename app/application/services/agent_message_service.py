@@ -327,7 +327,7 @@ class AgentMessageService:
     def _list_rows(
         self,
         *,
-        owner_id: str,
+        owner_id: str | None,
         sender_agent: str | None = None,
         recipient_agent: str | None = None,
         message_type: str | None = None,
@@ -345,9 +345,10 @@ class AgentMessageService:
         That is the per-agent isolation rule for worker tokens (ADR-010).
         """
         self._ensure_postgres()
+        # owner_id=None is the null scope (rows published without an
+        # owner); IS NOT DISTINCT FROM matches NULL only for None and
+        # the exact owner otherwise. visible_to_agent still isolates.
         normalized_owner = self._optional_identity(owner_id, "owner_id")
-        if normalized_owner is None:
-            raise ValueError("owner_id must contain between 1 and 200 characters")
         sender = self._optional_identity(sender_agent, "sender_agent")
         recipient = self._optional_identity(recipient_agent, "recipient_agent")
         normalized_type = (
@@ -363,7 +364,7 @@ class AgentMessageService:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200:
             raise ValueError("limit must be between 1 and 200")
         params: dict[str, Any] = {"owner_id": normalized_owner, "limit": limit}
-        conditions = ["owner_id = :owner_id"]
+        conditions = ["owner_id is not distinct from :owner_id"]
         if sender is not None:
             conditions.append("sender_agent = :sender_agent")
             params["sender_agent"] = sender
@@ -428,7 +429,7 @@ class AgentMessageService:
     def list_messages(
         self,
         *,
-        owner_id: str,
+        owner_id: str | None,
         sender_agent: str | None = None,
         recipient_agent: str | None = None,
         message_type: str | None = None,
@@ -453,7 +454,7 @@ class AgentMessageService:
     def list_messages_page(
         self,
         *,
-        owner_id: str,
+        owner_id: str | None,
         sender_agent: str | None = None,
         recipient_agent: str | None = None,
         message_type: str | None = None,
@@ -504,11 +505,11 @@ class AgentMessageService:
         next_cursor = cursor_from_row(page[-1]) if has_more and page else None
         return {"messages": page, "next_cursor": next_cursor, "has_more": has_more}
 
-    def get_message(self, message_id: str, *, owner_id: str) -> dict[str, Any] | None:
+    def get_message(
+        self, message_id: str, *, owner_id: str | None
+    ) -> dict[str, Any] | None:
         self._ensure_postgres()
         normalized_owner = self._optional_identity(owner_id, "owner_id")
-        if normalized_owner is None:
-            raise ValueError("owner_id must contain between 1 and 200 characters")
         try:
             message_uuid = UUID(str(message_id))
         except (ValueError, AttributeError, TypeError) as exc:
@@ -519,7 +520,7 @@ class AgentMessageService:
                     select {_MESSAGE_COLUMNS}
                       from public.jarvis_agent_message_ledger
                      where message_id = :message_id
-                       and owner_id = :owner_id
+                       and owner_id is not distinct from :owner_id
                 """),
                 {"message_id": str(message_uuid), "owner_id": normalized_owner},
             ).mappings().first()

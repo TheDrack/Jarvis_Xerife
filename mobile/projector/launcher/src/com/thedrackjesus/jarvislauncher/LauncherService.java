@@ -173,27 +173,7 @@ public class LauncherService extends Service {
             channel.setShowBadge(false);
             nm.createNotificationChannel(channel);
         }
-        Intent open = new Intent(this, MainActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                        | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            flags |= PendingIntent.FLAG_IMMUTABLE;
-        }
-        PendingIntent pending = PendingIntent.getActivity(
-                this, 0, open, flags);
-        Notification.Builder builder =
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                        ? new Notification.Builder(this, CHANNEL_ID)
-                        : new Notification.Builder(this);
-        notification = builder
-                .setContentTitle("Jarvis Launcher")
-                .setContentText("Agente LAN ativo na porta " + LanServer.PORT)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentIntent(pending)
-                .setCategory(Notification.CATEGORY_SERVICE)
-                .setOngoing(true)
-                .build();
+        notification = buildNotification();
         goForeground();
         acquireWifiLock();
         if (server == null) server = new LanServer(this);
@@ -261,8 +241,70 @@ public class LauncherService extends Service {
         }
     }
 
+    static final String ACTION_AGENT_PAUSE =
+            "com.thedrackjesus.jarvislauncher.AGENT_PAUSE";
+    static final String ACTION_AGENT_RESUME =
+            "com.thedrackjesus.jarvislauncher.AGENT_RESUME";
+
+    private Notification buildNotification() {
+        Intent open = new Intent(this, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent pending = PendingIntent.getActivity(
+                this, 0, open, flags);
+        boolean paused = State.agentPaused(this);
+        Intent toggle = new Intent(this, LauncherService.class)
+                .setAction(paused ? ACTION_AGENT_RESUME : ACTION_AGENT_PAUSE);
+        PendingIntent togglePending = PendingIntent.getService(
+                this, 5, toggle, flags);
+        Notification.Builder builder =
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                        ? new Notification.Builder(this, CHANNEL_ID)
+                        : new Notification.Builder(this);
+        return builder
+                .setContentTitle("Jarvis Launcher")
+                .setContentText(paused
+                        ? "Agente pausado pelo dono — nada age"
+                        : "Agente LAN ativo na porta " + LanServer.PORT)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentIntent(pending)
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .setOngoing(true)
+                .addAction(new Notification.Action.Builder(
+                        null, paused ? "Retomar" : "Parar agente",
+                        togglePending).build())
+                .build();
+    }
+
+    private void refreshNotification() {
+        notification = buildNotification();
+        NotificationManager nm = (NotificationManager)
+                getSystemService(NOTIFICATION_SERVICE);
+        if (nm != null) nm.notify(1, notification);
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_AGENT_PAUSE.equals(intent.getAction())) {
+            State.setAgentPaused(this, true);
+            CaptureManager.stop();
+            VoiceSpeaker.stop(this);
+            JarvisAccessibilityService.stopAutomation(this);
+            State.log(this, "agent_pause by_notification");
+            refreshNotification();
+            return START_STICKY;
+        }
+        if (intent != null && ACTION_AGENT_RESUME.equals(intent.getAction())) {
+            State.setAgentPaused(this, false);
+            State.setA11yPaused(this, false);
+            State.log(this, "agent_resume by_notification");
+            refreshNotification();
+            return START_STICKY;
+        }
         String reason = intent == null ? "sticky-restart"
                 : intent.getStringExtra("reason");
         State.log(this, "service onStartCommand reason=" + reason

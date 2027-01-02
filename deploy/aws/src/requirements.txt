@@ -1,0 +1,2 @@
+# Vazio de proposito: o runtime Lambda python3.12 ja traz boto3.
+# Nenhuma dependencia extra = build reproduzivel e sem custo de camada.

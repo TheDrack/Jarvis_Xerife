@@ -1,0 +1,15 @@
+# Declarative config for the Render mini worker (schema version 1).
+# granted_tools/permissions are the local advertisement only: the
+# server-provisioned credential record stays the authority at heartbeat,
+# and intelligence.world_model.read is advertised only when the mini tool
+# bridge flag (JARVIS_MINI_TOOL_BRIDGE_ENABLED) is on. provider: unknown
+# keeps environment resolution. Never put credentials here.
+version: 1
+agent_id: mini-freellmapi-1
+provider: unknown
+permissions:
+  - text_reasoning
+  - intelligence.world_model.read
+granted_tools:
+  - text_reasoning
+  - intelligence.world_model.read
