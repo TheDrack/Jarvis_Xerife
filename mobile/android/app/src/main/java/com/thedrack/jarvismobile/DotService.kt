@@ -62,7 +62,9 @@ class DotService : Service() {
     private var pendingSensitive: Pair<String, Long>? = null
     @Volatile private var turnStartedAt: Long = 0L
     @Volatile private var pendingTalk = false
+    @Volatile private var pendingRepeat: String? = null
     // Assistente virtual movel (02/01/2027).
+    @Volatile private var lastRoutineCheck = 0L
     @Volatile private var followUpChain = 0
     @Volatile private var followUpActive = false
     @Volatile private var recordingMacro: String? = null
@@ -105,6 +107,23 @@ class DotService : Service() {
                 // Serviço parado: sobe e fala assim que a escuta armar.
                 pendingTalk = true
             }
+            ACTION_CONFIRM -> return resolvePendingAction(confirmed = true)
+            ACTION_CANCEL -> return resolvePendingAction(confirmed = false)
+            ACTION_REPEAT -> {
+                val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
+                if (text.isBlank()) return START_NOT_STICKY
+                if (running && !paused && !capturing) {
+                    capturing = true
+                    turnStartedAt = System.currentTimeMillis()
+                    route(text)
+                    return START_STICKY
+                }
+                if (paused) {
+                    notify("DOT pausado — toque em Retomar para repetir")
+                    return START_STICKY
+                }
+                pendingRepeat = text
+            }
         }
         if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
@@ -124,6 +143,16 @@ class DotService : Service() {
             if (pendingTalk) {
                 pendingTalk = false
                 main.postDelayed({ if (running && !paused && !capturing) onWake() }, 900)
+            }
+            pendingRepeat?.let { text ->
+                pendingRepeat = null
+                main.postDelayed({
+                    if (running && !paused && !capturing) {
+                        capturing = true
+                        turnStartedAt = System.currentTimeMillis()
+                        route(text)
+                    }
+                }, 900)
             }
             setRunningPref(true)
             initSpeech()
@@ -238,6 +267,11 @@ class DotService : Service() {
                     eng.pipeline.reset()
                     onWake()
                 }
+                val now = System.currentTimeMillis()
+                if (now - lastRoutineCheck >= 1_000L) {
+                    lastRoutineCheck = now
+                    if (!capturing) checkRoutine(now)
+                }
             }
         } catch (error: Exception) {
             if (running) failAndStop("DOT não conseguiu usar o microfone.")
@@ -290,33 +324,8 @@ class DotService : Service() {
         // O STT às vezes transcreve a própria wake word junto do comando.
         val heard = DotParser.stripWakePrefix(rawHeard)
         // Confirmação pendente de escopo sensível tem prioridade e expira.
-        val pending = pendingSensitive
-        if (pending != null) {
-            pendingSensitive = null
-            val fresh = System.currentTimeMillis() - pending.second < CONFIRM_WINDOW_MS
-            when {
-                fresh && DotParser.isConfirmation(heard) -> {
-                    // Power/desligar confirmado executa no projetor
-                    // pelo canal LAN (parser dele decide blank/power
-                    // e declara se não executou); outro sensível
-                    // segue para o agente.
-                    val folded = DotParser.fold(pending.first)
-                    if ("deslig" in folded || "power" in folded ||
-                        "apaga a tela" in folded || "liga o projetor" in folded
-                    ) {
-                        mediaOnProjector(
-                            pending.first, heard,
-                            "power confirmado no projetor", power = true
-                        )
-                    } else {
-                        askAgent(pending.first, heard, "sensível confirmado", sensitiveConfirmed = true)
-                    }
-                }
-                fresh && DotParser.isRefusal(heard) ->
-                    finishTurn(heard, "sensível recusado", "Cancelado.", agent = "local", outcome = "recusado")
-                else ->
-                    finishTurn(heard, "sensível sem confirmação", "Não confirmei; nada foi feito.", agent = "local", outcome = "recusado")
-            }
+        if (pendingSensitive != null) {
+            resolvePendingSensitive(heard)
             return
         }
         // Conversa continua: "para" ou "nao" encerra sem cair no cerebro.
@@ -329,7 +338,16 @@ class DotService : Service() {
         val expanded = VoiceMemory.applyAliases(
             heard, AssistantStore(this).aliases()
         )
-        when (val intent = DotParser.parse(expanded)) {
+        val intent = DotParser.parse(expanded)
+        // Modo criança: fora da allowlist, recusa declarada.
+        if (AssistantStore(this).childMode() && !VoiceChildMode.isAllowed(intent)) {
+            finishTurn(
+                heard, "modo criança", VoiceChildMode.BLOCKED_REASON,
+                agent = "local", outcome = "recusado"
+            )
+            return
+        }
+        when (intent) {
             is DotIntent.Volume -> {
                 val answer = applyVolume(intent)
                 finishTurn(
@@ -395,6 +413,47 @@ class DotService : Service() {
     }
 
     /**
+     * Confirmacao pendente (fala "sim/nao" ou botao da notificacao).
+     */
+    private fun resolvePendingSensitive(heard: String) {
+        val pending = pendingSensitive ?: return
+        pendingSensitive = null
+        val fresh = System.currentTimeMillis() - pending.second < CONFIRM_WINDOW_MS
+        when {
+            fresh && DotParser.isConfirmation(heard) -> {
+                val folded = DotParser.fold(pending.first)
+                if ("deslig" in folded || "power" in folded ||
+                    "apaga a tela" in folded || "liga o projetor" in folded ||
+                    "sleep" in folded || "modo espera" in folded
+                ) {
+                    mediaOnProjector(
+                        pending.first, heard,
+                        "power confirmado no projetor", power = true
+                    )
+                } else {
+                    askAgent(pending.first, heard, "sensível confirmado", sensitiveConfirmed = true)
+                }
+            }
+            fresh && DotParser.isRefusal(heard) ->
+                finishTurn(heard, "sensível recusado", "Cancelado.", agent = "local", outcome = "recusado")
+            else ->
+                finishTurn(heard, "sensível sem confirmação", "Não confirmei; nada foi feito.", agent = "local", outcome = "recusado")
+        }
+    }
+
+    /** Botoes Confirmar/Cancelar da notificacao. */
+    private fun resolvePendingAction(confirmed: Boolean): Int {
+        if (pendingSensitive == null) {
+            notify("Nada para confirmar agora")
+            return START_STICKY
+        }
+        capturing = true
+        turnStartedAt = System.currentTimeMillis()
+        resolvePendingSensitive(if (confirmed) "sim" else "não")
+        return START_STICKY
+    }
+
+    /**
      * Comandos do assistente local (02/01/2027): memoria, macros e
      * boletim nao precisam do cerebro. True = ja tratou o turno.
      */
@@ -426,6 +485,17 @@ class DotService : Service() {
             finishTurn(heard, "passo ${recordedSteps.size}", "Passo ${recordedSteps.size} gravado.", agent = "local")
             return true
         }
+        if (store.childMode() &&
+            (VoiceMacros.parseRecordStart(heard) != null ||
+                VoiceMemory.parseEdit(heard) != null)
+        ) {
+            finishTurn(
+                heard, "modo criança",
+                "Modo criança: não posso mudar memória ou macros.",
+                agent = "local", outcome = "recusado"
+            )
+            return true
+        }
         VoiceMacros.parseRecordStart(heard)?.let { name ->
             recordingMacro = name
             recordedSteps.clear()
@@ -455,12 +525,27 @@ class DotService : Service() {
     }
 
     /** Executa os passos da macro em ordem; para no primeiro que falhar. */
-    private fun runMacro(macro: VoiceMacro, heard: String) {
+    private fun runMacro(
+        macro: VoiceMacro,
+        heard: String,
+        allowFollowUp: Boolean = true
+    ) {
         io.execute {
             val client = DotProjectorClient(this)
             var executed = 0
             var failure: String? = null
             for ((index, step) in macro.steps.withIndex()) {
+                // Pausa entre passos: espera N segundos / minutos.
+                val waitMs = VoiceMacros.parseWaitMs(step)
+                if (waitMs != null) {
+                    try {
+                        Thread.sleep(waitMs.coerceAtMost(15_000L))
+                    } catch (_: InterruptedException) {
+                        failure = "Passo ${index + 1} interrompido."
+                        break
+                    }
+                    continue
+                }
                 val outcome = runCatching { client.voiceCommand(step) }.getOrElse {
                     DotProjectorContract.Outcome.Failed("falha inesperada no canal com o projetor")
                 }
@@ -482,10 +567,46 @@ class DotService : Service() {
                     heard, "macro ${macro.name}", answer,
                     agent = "macro",
                     outcome = if (failure == null) "ok" else "falhou",
-                    postcondition = if (failure == null) "projetor executou $executed passos" else null
+                    postcondition = if (failure == null) "projetor executou $executed passos" else null,
+                    allowFollowUp = allowFollowUp
                 )
             }
         }
+    }
+
+    /**
+     * Rotina por horario (02/01/2027): so roda com o DOT ligado e
+     * visivel. Marca o dia antes de executar para nao repetir.
+     */
+    private fun checkRoutine(nowMs: Long) {
+        val calendar = java.util.Calendar.getInstance()
+        val nowHHmm = "%02d:%02d".format(
+            calendar.get(java.util.Calendar.HOUR_OF_DAY),
+            calendar.get(java.util.Calendar.MINUTE)
+        )
+        val today = "%04d-%02d-%02d".format(
+            calendar.get(java.util.Calendar.YEAR),
+            calendar.get(java.util.Calendar.MONTH) + 1,
+            calendar.get(java.util.Calendar.DAY_OF_MONTH)
+        )
+        val store = AssistantStore(this)
+        val routine = store.dueRoutine(nowHHmm, today) ?: return
+        val macro = VoiceMacros.all(store.macros())
+            .firstOrNull { it.name == routine.macro }
+        store.markRoutineFired(routine.time, today)
+        if (macro == null) {
+            main.post {
+                finishTurn(
+                    "rotina ${routine.time}", "rotina sem macro",
+                    "Rotina das ${routine.time} não rodou: ${routine.macro} não existe.",
+                    agent = "local", outcome = "falhou", allowFollowUp = false
+                )
+            }
+            return
+        }
+        capturing = true
+        turnStartedAt = nowMs
+        runMacro(macro, "rotina ${routine.time}", allowFollowUp = false)
     }
 
     /** Boletim rapido: pareamento e prova de canal, falado curto. */
@@ -497,7 +618,13 @@ class DotService : Service() {
             val remote = client.isRemotePaired()
             val channel = if (any) runCatching { client.testChannel() }
                 .getOrDefault("canal sem prova agora") else "sem pareamento"
-            val answer = VoiceBrief.status(any, dot, remote, channel)
+            val brief = if (any) runCatching { client.fetchBriefStatus() }
+                .getOrNull() else null
+            val answer = VoiceBrief.status(
+                any, dot, remote, channel,
+                lastOpenApp = brief?.first.orEmpty(),
+                lastMessage = brief?.second.orEmpty()
+            )
             main.post {
                 finishTurn(
                     heard, "boletim do projetor", answer,
@@ -708,6 +835,8 @@ class DotService : Service() {
     /** Fala a pergunta e reabre a captura para a resposta (confirmação). */
     private fun speakThenCapture(question: String) {
         speak(question)
+        // Botoes Confirmar/Cancelar aparecem na notificacao.
+        notify(question)
         main.postDelayed({
             val v = voice
             if (v == null || !v.available) {
@@ -741,8 +870,10 @@ class DotService : Service() {
         outcome: String = "ok",
         actionJson: String? = null,
         postcondition: String? = null,
-        sensitiveConfirmed: Boolean = false
+        sensitiveConfirmed: Boolean = false,
+        allowFollowUp: Boolean = true
     ) {
+        pendingSensitive = null
         val store = DotVoiceStore(this)
         if (heard.isNotBlank() || understood.isNotBlank()) {
             store.append(heard, understood, answer)
@@ -760,7 +891,7 @@ class DotService : Service() {
         // Continuar a conversa sem repetir Hey Jarvis, com teto de turnos.
         val assistant = AssistantStore(this)
         val keepRecording = recordingMacro != null && outcome == "ok"
-        if (running && !paused && assistant.followUpEnabled() &&
+        if (allowFollowUp && running && !paused && assistant.followUpEnabled() &&
             (keepRecording || VoiceFollowUp.shouldContinue(
                 true, followUpChain, outcome
             ))
@@ -881,7 +1012,7 @@ class DotService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val transcript = UnifiedVoice.transcriptText()
-        return Notification.Builder(this, CHANNEL)
+        val builder = Notification.Builder(this, CHANNEL)
             .setContentTitle("DOT Jarvis")
             .setContentText(if (transcript.isBlank()) text else transcript)
             .setStyle(
@@ -904,7 +1035,19 @@ class DotService : Service() {
             .addAction(
                 Notification.Action.Builder(null, "Parar", serviceIntent(1, ACTION_STOP)).build()
             )
-            .build()
+        if (pendingSensitive != null) {
+            builder.addAction(
+                Notification.Action.Builder(
+                    null, "Confirmar", serviceIntent(5, ACTION_CONFIRM)
+                ).build()
+            )
+            builder.addAction(
+                Notification.Action.Builder(
+                    null, "Cancelar", serviceIntent(6, ACTION_CANCEL)
+                ).build()
+            )
+        }
+        return builder.build()
     }
 
     private fun setRunningPref(on: Boolean) {
@@ -917,6 +1060,10 @@ class DotService : Service() {
         const val ACTION_PAUSE = "com.thedrack.jarvismobile.DOT_PAUSE"
         const val ACTION_RESUME = "com.thedrack.jarvismobile.DOT_RESUME"
         const val ACTION_TALK = "com.thedrack.jarvismobile.DOT_TALK"
+        const val ACTION_CONFIRM = "com.thedrack.jarvismobile.DOT_CONFIRM"
+        const val ACTION_CANCEL = "com.thedrack.jarvismobile.DOT_CANCEL"
+        const val ACTION_REPEAT = "com.thedrack.jarvismobile.DOT_REPEAT"
+        const val EXTRA_TEXT = "text"
         private const val CHANNEL = "dot"
         private const val NOTIF_ID = 18766
         private const val CONFIRM_WINDOW_MS = 30_000L
@@ -940,6 +1087,15 @@ class DotService : Service() {
 
         fun stop(context: Context) {
             context.stopService(Intent(context, DotService::class.java))
+        }
+
+        /** Repetir um comando da tela DOT sem passar pela wake word. */
+        fun repeat(context: Context, text: String) {
+            val intent = Intent(context, DotService::class.java)
+                .setAction(ACTION_REPEAT)
+                .putExtra(EXTRA_TEXT, text)
+            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
+            else context.startService(intent)
         }
 
         /** Falar agora (avatar flutuante/notificação), sem wake word. */
