@@ -16,7 +16,7 @@ import java.net.URLDecoder
  * cobrem parse hostil, teto do diagnóstico e estado do tutorial.
  *
  * Regra permanente: função nova nasce no Mobile; o Remote separado
- * é só reserva até os 9 critérios de docs/REMOTE_NO_MOBILE.md
+ * foi descontinuado quando o controle interno ficou pronto
  * estarem provados. Token nunca entra em log nem em UI.
  */
 

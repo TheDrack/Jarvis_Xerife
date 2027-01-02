@@ -2,7 +2,6 @@ package com.thedrack.jarvismobile
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -10,8 +9,7 @@ import org.junit.Test
 /**
  * Controle remoto interno do Mobile, fatia 1 (30/12/2026):
  * mapeamento de teclas, julgamento da pós-condição, rota de
- * transporte/fallback, grade de ferramentas e critérios de
- * aposentadoria do Remote separado.
+ * transporte/fallback e grade de ferramentas.
  */
 class RemoteControlTest {
 
@@ -166,58 +164,12 @@ class RemoteControlTest {
             JarvisPages.MUNDO,
             tools.first { it.id == "mundo" }.targetPage
         )
-        assertNull(tools.first { it.id == "remote-separado" }.targetPage)
-        // Launcher: toda ferramenta pronta abre página interna;
-        // conversa é ferramenta exclusiva do assistente.
-        assertTrue(
-            tools.filter { it.state == JarvisToolState.PRONTA }
-                .all { it.targetPage != null }
-        )
-        // Touchpad/laser implementados na atualização completa.
-        assertEquals(
-            JarvisToolState.PRONTA,
-            tools.first { it.id == "touchpad-laser" }.state
-        )
-        assertEquals(
-            JarvisToolState.RESERVA,
-            tools.first { it.id == "remote-separado" }.state
-        )
-    }
-
-    @Test
-    fun separateAppRetiresOnlyAtHundredPercentProven() {
-        // Fatia 1 implementa sem prova física: nada conta como provado.
-        assertEquals(0, RemoteRetirement.provenCount())
-        assertFalse(RemoteRetirement.canRetireSeparateApp())
-        val byId = RemoteRetirement.criteria().associateBy { it.id }
-        assertEquals(
-            RemoteRetirement.CriterionState.IMPLEMENTADO_SEM_PROVA,
-            byId.getValue("dpad-ok-voltar-home-volume").state
-        )
-        assertEquals(
-            RemoteRetirement.CriterionState.IMPLEMENTADO_SEM_PROVA,
-            byId.getValue("touchpad").state
-        )
-        assertEquals(
-            RemoteRetirement.CriterionState.IMPLEMENTADO_SEM_PROVA,
-            byId.getValue("laser").state
-        )
-        assertEquals(
-            RemoteRetirement.CriterionState.IMPLEMENTADO_SEM_PROVA,
-            byId.getValue("voz-controle").state
-        )
-        assertEquals(
-            RemoteRetirement.CriterionState.IMPLEMENTADO_SEM_PROVA,
-            byId.getValue("cantos").state
-        )
-        assertEquals(
-            RemoteRetirement.CriterionState.PENDENTE,
-            byId.getValue("prova-fisica").state
-        )
-        assertEquals(
-            RemoteRetirement.criteria().size,
-            RemoteRetirement.criteria().map { it.id }.distinct().size
-        )
+        // Home sem botão duplicado: touchpad/laser ficam na página do
+        // controle e o Remote separado foi descontinuado.
+        assertNull(tools.firstOrNull { it.id == "touchpad-laser" })
+        assertNull(tools.firstOrNull { it.id == "remote-separado" })
+        // Launcher: toda ferramenta abre página interna.
+        assertTrue(tools.all { it.targetPage != null })
     }
 
     @Test

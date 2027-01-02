@@ -34,7 +34,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.background
-import androidx.compose.material3.Button
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -59,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.ApiException
+import com.thedrack.jarvismobile.remote.DeviceAuthorizeActivity
 import org.json.JSONObject
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -752,8 +752,9 @@ private fun JarvisMobileScreen(
             }
         )
     }
-    // Pareamento por dispositivo: Remote ja pareado neste celular
-    // autoriza o DOT com um toque; sem codigo de 6 digitos.
+    // Pareamento por dispositivo: o controle do proprio Jarvis
+    // Mobile ja pareado neste celular autoriza o DOT e Power/Sleep
+    // com um toque; sem codigo de 6 digitos.
     val dotAuthorizeLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -819,15 +820,23 @@ private fun JarvisMobileScreen(
             val result = DotProjectorClient(context).connectFromQr(target)
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 dotPairStatus = when (result) {
-                    is DotProjectorClient.PairResult.Paired ->
-                        if (target.mode == QrConnect.Mode.CLIENT) {
+                    is DotProjectorClient.PairResult.Paired -> {
+                        val control = if (target.mode == QrConnect.Mode.CLIENT) {
                             "Controle pareado pelo QR Code (modo " +
-                                "cliente, credencial escopada). Prova: " +
-                                "D-pad na página do controle."
+                                "cliente, credencial escopada)."
                         } else {
                             "Controle conectado pelo QR Code (modo " +
-                                "dono). Prova: D-pad na página do controle."
+                                "dono)."
                         }
+                        if (result.dotPaired) {
+                            control + " DOT autorizado no mesmo toque. " +
+                                "Prova: D-pad no controle e Hey Jarvis, coloca desenho."
+                        } else {
+                            control + " O DOT não foi autorizado agora: " +
+                                "toque em Parear DOT pelo celular. " +
+                                "Prova: D-pad na página do controle."
+                        }
+                    }
                     is DotProjectorClient.PairResult.Failed -> result.reason
                 }
             }
@@ -1235,51 +1244,51 @@ private fun JarvisMobileScreen(
                             projectorUpdateStatus,
                             style = MaterialTheme.typography.bodySmall
                         )
-                        Button(
+                        HudButton(
+                            label = ProjectorUpdateLogic.buttonLabel(
+                                false, null
+                            ),
                             onClick = {
                                 projectorUpdate(
                                     ProjectorUpdateLogic.ACTION_INSTALL
                                 )
                             },
                             enabled = !projectorUpdateBusy,
+                            primary = true,
                             modifier = Modifier.fillMaxWidth()
-                                .padding(top = 8.dp)
+                                .padding(top = 10.dp)
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(top = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                ProjectorUpdateLogic.buttonLabel(
-                                    false, null
-                                )
+                            HudButton(
+                                label = "Verificar",
+                                onClick = {
+                                    projectorUpdate(
+                                        ProjectorUpdateLogic.ACTION_CHECK
+                                    )
+                                },
+                                enabled = !projectorUpdateBusy,
+                                modifier = Modifier.weight(1f)
+                            )
+                            HudButton(
+                                label = "Launcher anterior",
+                                onClick = {
+                                    projectorUpdate(
+                                        ProjectorUpdateLogic.ACTION_ROLLBACK
+                                    )
+                                },
+                                enabled = !projectorUpdateBusy,
+                                tone = JarvisColors.Amber,
+                                modifier = Modifier.weight(1f)
                             )
                         }
-                        Button(
-                            onClick = {
-                                projectorUpdate(
-                                    ProjectorUpdateLogic.ACTION_CHECK
-                                )
-                            },
-                            enabled = !projectorUpdateBusy,
-                            modifier = Modifier.fillMaxWidth()
-                                .padding(top = 8.dp)
-                        ) { Text("Verificar atualização do projetor") }
-                        Button(
-                            onClick = {
-                                projectorUpdate(
-                                    ProjectorUpdateLogic.ACTION_ROLLBACK
-                                )
-                            },
-                            enabled = !projectorUpdateBusy,
-                            modifier = Modifier.fillMaxWidth()
-                                .padding(top = 8.dp)
-                        ) { Text("Voltar projetor ao Launcher anterior") }
                     }
                 }
                 HomeLauncherGrid(
-                    onOpenPage = { page = it },
-                    onOpenSeparateRemote = {
-                        if (!openSeparateRemote(context)) {
-                            message = "Jarvis Remote não encontrado neste aparelho."
-                        }
-                    }
+                    onOpenPage = { page = it }
                 )
                 HudPanel(
                     "Atualização do Mobile",
@@ -1301,11 +1310,13 @@ private fun JarvisMobileScreen(
                         modifier = Modifier.padding(top = 4.dp),
                         style = MaterialTheme.typography.bodySmall
                     )
-                    Button(
+                    HudButton(
+                        label = mobileUpdateButton,
                         onClick = onMobileUpdate,
                         enabled = !mobileUpdateBusy,
+                        primary = true,
                         modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
-                    ) { Text(mobileUpdateButton) }
+                    )
                 }
                 Spacer(modifier = Modifier.padding(bottom = 16.dp))
             }
@@ -1383,9 +1394,11 @@ private fun JarvisMobileScreen(
                             }
                         )
                     }
-                    Button(onClick = { page = JarvisPages.CONVERSA }, modifier = Modifier.padding(top = 8.dp)) {
-                        Text("Falar agora na Conversa")
-                    }
+                    HudButton(
+                        label = "Falar agora na Conversa",
+                        onClick = { page = JarvisPages.CONVERSA },
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
                     // Details do DOT: registro tres lados visivel no
                     // aparelho (antes so a contagem aparecia).
                     val dotEntries = remember(dotConsent) {
@@ -1450,15 +1463,14 @@ private fun JarvisMobileScreen(
             val anyPaired = projectorClient.isAnyPaired()
             val remotePaired = projectorClient.isRemotePaired()
             val authorizeRemote: (String) -> Unit = { function ->
-                val intent = Intent(DotProjectorContract.AUTHORIZE_ACTION)
-                    .setPackage(DotProjectorContract.REMOTE_PACKAGE)
-                    .putExtra("function", function)
                 try {
-                    dotAuthorizeLauncher.launch(intent)
+                    dotAuthorizeLauncher.launch(
+                        Intent(context, DeviceAuthorizeActivity::class.java)
+                            .putExtra("function", function)
+                    )
                 } catch (e: Exception) {
-                    dotPairStatus =
-                        "Jarvis Remote não encontrado ou antigo demais " +
-                            "neste aparelho. Atualize o Remote ou use o código abaixo."
+                    dotPairStatus = "Não consegui abrir a autorização " +
+                        "neste aparelho. Use o código de 6 dígitos abaixo."
                 }
             }
             Column(
@@ -1470,8 +1482,7 @@ private fun JarvisMobileScreen(
                 HudPanel("Controle remoto interno", tag = "ABRIR") {
                     Text(
                         "O controle mora neste app, na página do controle. " +
-                            "O Remote separado segue como reserva até o módulo " +
-                            "interno estar 100% provado.",
+                            "O Remote separado foi descontinuado.",
                         style = MaterialTheme.typography.bodySmall,
                         color = JarvisColors.Muted
                     )
@@ -1689,16 +1700,6 @@ private fun JarvisMobileScreen(
                             launcherApkPicker.launch(
                                 "application/vnd.android.package-archive"
                             )
-                        },
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-                    )
-                    HudButton(
-                        label = "Abrir Jarvis Remote (reserva)",
-                        onClick = {
-                            val intent = context.packageManager
-                                .getLaunchIntentForPackage("com.thedrackjesus.jarvisremotehid")
-                            if (intent != null) context.startActivity(intent)
-                            else message = "Jarvis Remote não encontrado neste aparelho."
                         },
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                     )

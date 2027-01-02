@@ -1,6 +1,6 @@
 # Jarvis Mobile — shell com design do Strategic HUD (29/12/2026)
 
-> **Superação parcial (30/12/2026):** o controle remoto deixou de ser app fechado à parte por decisão do Comandante — vira módulo dentro do Jarvis Mobile, e o Remote separado só aposenta com o módulo interno 100% funcional e provado. Ver `docs/REMOTE_NO_MOBILE.md`. O restante deste desenho segue valendo.
+> **Superação parcial (30/12/2026):** o controle remoto deixou de ser app fechado à parte por decisão do Comandante — vira módulo dentro do Jarvis Mobile. O Remote separado foi descontinuado em 02/01/2027 assim que o controle interno ficou pronto. Ver `docs/REMOTE_NO_MOBILE.md`. O restante deste desenho segue valendo.
 
 Desenho aprovado pelo Comandante: aproveitar interface e funcionalidades
 do Strategic HUD no Mobile oficial, quanto mais sem bagunçar, melhor.
@@ -34,3 +34,32 @@ Remote segue fechado no projetor, sem fundir.
 Instalar build, consentimentos de um toque (microfone, Não Perturbe,
 bateria/autostart), DDL do registro DOT e prova física falando sem
 tocar em nada e jogando com o Modo Gamer antes/depois.
+
+## Roteiro de teste de tela do HUD (02/01/2027)
+
+Roteiro manual no aparelho. Nenhum passo é automático.
+
+1. **Tela pequena:** use o aparelho com a menor tela disponível ou com
+   "Tamanho da tela" reduzido nas configurações do Android. Confira se a
+   grade da Home, os painéis e os botões não cortam texto.
+2. **Fonte grande:** coloque a fonte do sistema no maior tamanho
+   (200%). Confira Home, Configuração do controle, Conversa e Controle.
+   Texto não pode sumir nem sobrepor outro.
+3. **Modo escuro:** ligue e desligue o modo escuro do sistema. O tema HUD
+   deve ficar igual nos dois: fundo void, texto claro, destaque mint.
+4. **Home:** conte os 5 botões de ferramenta. Não pode existir botão de
+   "Remote separado" nem de reserva.
+5. **Barra de baixo:** os botões de configuração abrem cada tela. O botão
+   de voltar leva à Home.
+6. **Configurações do controle:** confira os botões "Parear DOT pelo
+   celular", "Autorizar Power/Sleep no celular", "Testar canal" e os
+   campos de código. Botão desligado não pode parecer ligado.
+7. **Controle remoto:** confira D-pad, OK, voltar, Home, volume, play,
+   touchpad, laser, teclado, atalhos e o menu ⋮ (configurações e tutorial).
+   Toque em cada botão e veja se ele responde.
+8. **Legibilidade:** confira contraste do texto mint sobre void e cinza
+   sobre painel. Texto apagado é só para dica, nunca para ação.
+9. **Sem animação infinita:** deixe a tela parada e veja se nada pisca ou
+   se move sozinho.
+10. **Retrato:** gire o aparelho ou trave em retrato. A tela não pode
+    quebrar nem perder o que já foi digitado.

@@ -10,6 +10,12 @@ public class RemoteDevicePairingTest{
   check(RemoteDevicePairing.sanitizeFunction("admin")==null,"admin negado");
   check(RemoteDevicePairing.sanitizeFunction("dot;rm")==null,"invalido");
   check(RemoteDevicePairing.functionLabel("dot").contains("DOT"),"rotulo");
+  check(RemoteDevicePairing.enrollFailureMessage(0,"","SocketTimeoutException: timeout").contains("tempo"),"timeout declarado");
+  check(RemoteDevicePairing.enrollFailureMessage(0,"","ConnectException: Connection refused").contains("recusou a conexao"),"conexao recusada");
+  check(RemoteDevicePairing.enrollFailureMessage(403,"","").contains("revogada"),"403 declara revogacao");
+  check(RemoteDevicePairing.enrollFailureMessage(403,"","").contains("403"),"codigo no 403");
+  check(RemoteDevicePairing.enrollFailureMessage(404,"","").contains("Launcher"),"404 pede atualizar Launcher");
+  check(RemoteDevicePairing.enrollFailureMessage(500,"authorizer_cannot_enroll","").contains("authorizer_cannot_enroll"),"erro do projetor incluido");
   System.out.println("RemoteDevicePairingTest ok");
  }
 }
