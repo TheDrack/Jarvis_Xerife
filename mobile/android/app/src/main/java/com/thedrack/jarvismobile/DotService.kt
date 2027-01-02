@@ -621,7 +621,7 @@ class DotService : Service() {
         )
         val store = AssistantStore(this)
         val routine = store.dueRoutine(nowHHmm, today) ?: return
-        val macro = VoiceMacros.all(store.macros())
+        val macro = VoiceMacros.all(store.macros(), packMacros())
             .firstOrNull { it.name == routine.macro }
         store.markRoutineFired(routine.time, today)
         if (macro == null) {

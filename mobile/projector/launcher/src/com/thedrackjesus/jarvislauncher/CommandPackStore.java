@@ -128,36 +128,58 @@ final class CommandPackStore {
                 }
             }
             if (!frasesOk) errors.add(id + ": frases invalidas");
-            String acao = cmd.optString("acao", "");
-            if (!ACTIONS.contains(acao)) {
-                errors.add(id + ": acao fora do enum: " + acao);
-                continue;
+            errors.addAll(actionErrors(id, cmd, true));
+        }
+        return errors;
+    }
+
+    /** Campos de cada acao, no comando e em cada passo de automacao. */
+    private static List<String> actionErrors(String label, JSONObject c,
+            boolean allowAutomation) {
+        List<String> errors = new ArrayList<>();
+        if (c == null) {
+            errors.add(label + ": passo fora do enum");
+            return errors;
+        }
+        Object rawAcao = c.opt("acao");
+        String acao = rawAcao instanceof String ? (String) rawAcao : "";
+        if (!(rawAcao instanceof String) || !ACTIONS.contains(acao)
+                || (!allowAutomation && "automation".equals(acao))) {
+            if (allowAutomation) {
+                errors.add(label + ": acao fora do enum: " + acao);
+            } else {
+                errors.add(label + ": passo fora do enum");
             }
-            if ("remote_key".equals(acao)
-                    && !KEYS.contains(cmd.optString("tecla", ""))) {
-                errors.add(id + ": tecla fora da allowlist");
-            } else if ("volume_set".equals(acao)
-                    && (!cmd.has("percent")
-                        || cmd.optInt("percent", -1) < 0
-                        || cmd.optInt("percent", -1) > 100)) {
-                errors.add(id + ": percent invalido");
-            } else if ("speak".equals(acao)) {
-                int len = cmd.optString("texto", "").length();
-                if (len < 1 || len > 200) errors.add(id + ": texto invalido");
-            } else if ("automation".equals(acao)) {
-                JSONArray passos = cmd.optJSONArray("passos");
-                if (passos == null || passos.length() < 1
-                        || passos.length() > 8) {
-                    errors.add(id + ": passos 1..8");
-                } else {
-                    for (int j = 0; j < passos.length(); j++) {
-                        JSONObject p = passos.optJSONObject(j);
-                        String pa = p == null ? "" : p.optString("acao", "");
-                        if (!ACTIONS.contains(pa)
-                                || "automation".equals(pa)) {
-                            errors.add(id + ": passo fora do enum");
-                        }
-                    }
+            return errors;
+        }
+        if ("remote_key".equals(acao)) {
+            Object tecla = c.opt("tecla");
+            if (!(tecla instanceof String) || !KEYS.contains(tecla)) {
+                errors.add(label + ": tecla fora da allowlist");
+            }
+        } else if ("volume_set".equals(acao)) {
+            Object pct = c.opt("percent");
+            if (!(pct instanceof Integer) || ((Integer) pct) < 0
+                    || ((Integer) pct) > 100) {
+                errors.add(label + ": percent invalido");
+            }
+        } else if ("speak".equals(acao)) {
+            Object texto = c.opt("texto");
+            if (!(texto instanceof String)
+                    || ((String) texto).length() < 1
+                    || ((String) texto).length() > 200) {
+                errors.add(label + ": texto invalido");
+            }
+        } else if ("automation".equals(acao)) {
+            JSONArray passos = c.optJSONArray("passos");
+            if (passos == null || passos.length() < 1
+                    || passos.length() > 8) {
+                errors.add(label + ": passos 1..8");
+            } else {
+                for (int j = 0; j < passos.length(); j++) {
+                    errors.addAll(actionErrors(
+                        label + ": passo " + (j + 1),
+                        passos.optJSONObject(j), false));
                 }
             }
         }

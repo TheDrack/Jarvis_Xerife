@@ -65,4 +65,31 @@ class CommandPackTest {
         )
         assertTrue(VoiceMacros.match("modo cinema", emptyMap(), macros) != null)
     }
+
+    @Test
+    fun automationStepsValidateTheirOwnFields() {
+        fun packWithStep(step: String): JSONObject {
+            val raw = "{\"commands\":[{\"id\":\"x\",\"frases\":[\"x\"]," +
+                "\"acao\":\"automation\",\"passos\":[" + step + "]}]}"
+            return JSONObject(raw)
+        }
+        assertTrue(CommandPack.validate(
+            packWithStep("""{"acao":"remote_key","tecla":"power"}""")
+        ).isNotEmpty())
+        assertTrue(CommandPack.validate(
+            packWithStep("""{"acao":"volume_set","percent":101}""")
+        ).isNotEmpty())
+        assertTrue(CommandPack.validate(
+            packWithStep("""{"acao":"speak","texto":""}""")
+        ).isNotEmpty())
+        assertTrue(CommandPack.validate(
+            packWithStep("""{"acao":"automation","passos":[]}""")
+        ).isNotEmpty())
+        assertTrue(CommandPack.validate(
+            packWithStep("""{"acao":"remote_key","tecla":"home"}""")
+        ).isEmpty())
+        assertTrue(CommandPack.validate(
+            packWithStep("""{"acao":"volume_set","percent":40}""")
+        ).isEmpty())
+    }
 }
