@@ -81,7 +81,8 @@ public class DeviceAuthorizeActivity extends Activity{
     JSONObject payload=new JSONObject();
     payload.put("function",function);
     payload.put("device_name","Celular");
-    payload.put("name","Jarvis "+function);
+    payload.put("name","remote".equals(function)
+      ?"Jarvis mobile remote":"Jarvis "+function);
     if(pairedDeviceId!=null&&!pairedDeviceId.isEmpty()){
      payload.put("paired_device_id",pairedDeviceId);}
     WifiChannel.Result r=WifiChannel.request(ip,port,token,"POST",
@@ -97,13 +98,13 @@ public class DeviceAuthorizeActivity extends Activity{
      result.putExtra("ip",ip);
      result.putExtra("port",port);
     }else{
-     String why=root.optString("error","");
-     error="O projetor nao autorizou a funcao nova"
-      +(why.isEmpty()?"":" ("+why+")")
-      +". Confira se ele esta ligado e no mesmo Wi-Fi.";
+     error=RemoteDevicePairing.enrollFailureMessage(
+      r.code,root.optString("error",""),r.error);
     }
    }catch(Exception e){
-    error="Nao consegui falar com o projetor para autorizar.";
+    error=RemoteDevicePairing.enrollFailureMessage(
+     0,"",e.getClass().getSimpleName()
+      +(e.getMessage()==null?"":": "+e.getMessage()));
    }
    final String err=error;
    runOnUiThread(new Runnable(){public void run(){

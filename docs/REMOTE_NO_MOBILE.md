@@ -126,8 +126,10 @@ modo gamer e mundo, com atualização visível no topo. Touchpad e laser
 ficam dentro da página do controle (sem botão duplicado na Home) e o
 Remote separado segue como reserva fora da grade. Ferramenta que ainda
 não está no Mobile declara o estado; nada finge pronto.
-Modelo puro em `JarvisToolGrid`/`JarvisSettingsBar`, UI em
-`ControlScreen.kt` (`HomeLauncherGrid` + `RemotePage`).
+Modelo puro em `JarvisToolGrid`/`JarvisSettingsBar`, UI da Home em
+`ControlScreen.kt` (`HomeLauncherGrid`). A página do controle mora em
+`remote/RemotePageActivity.java`, no tema HUD. A cópia Compose antiga
+(`RemotePage`) ficou sem uso e foi removida em 02/01/2027.
 
 ## Critérios objetivos de "100% funcional" (aposentadoria do app separado)
 
@@ -351,3 +353,53 @@ módulo interno é o único controle.
 > Registro do incidente de 31/12/2026 (helper ausente, ADB fechado sem
 > substituta, sucesso falso): `docs/PROJETOR_DOR_DE_CABECA_2026-12-31.md`.
 > Remote só aposenta com Mobile 100% provado — ver regra 5 de lá.
+
+## Pareamento pelo celular (02/01/2027)
+
+Com o Remote separado descontinuado, os dois fluxos de pareamento rodam
+dentro do próprio Jarvis Mobile, em Configurações › controle › Projetor.
+
+### Parear DOT pelo celular (sem código)
+
+1. Pré-requisito: o controle já está pareado com o projetor neste celular
+   (QR Code ou código de 6 dígitos).
+2. Toque em **Parear DOT pelo celular (sem código)**.
+3. O app mostra a confirmação. Toque em **Autorizar**.
+4. O app usa a credencial de controle guardada neste celular e envia
+   `POST /pair/device/enroll` com `function=dot` e o `paired_device_id`.
+   O projetor devolve um token novo só para o DOT. O token fica cifrado no
+   Android Keystore, na chave `dot_proj_*`. Nenhum código é digitado.
+5. Prova: "Hey Jarvis, coloca desenho".
+
+### Autorizar Power/Sleep no celular
+
+Mesmo fluxo, com `function=remote`. O token novo fica na chave
+`remote_proj_*`. Reautorizar troca o token anterior: o projetor revoga o
+cliente antigo da mesma função no mesmo dispositivo, e o app sobrescreve o
+token guardado. Prova: botão Sleep na página do controle (blank reversível).
+
+### Mensagens de falha
+
+O diálogo agora separa os casos e mostra o código:
+
+- Sem resposta a tempo: projetor desligado, outra rede Wi-Fi ou IP errado.
+- Conexão recusada: IP errado ou página do controle desatualizada.
+- 401/403: credencial recusada ou revogada. Pareie o controle de novo.
+- 404: projetor sem autorização por dispositivo. Atualize o Launcher ou use
+  o código de 6 dígitos.
+- Outro erro: mostra o código e o motivo que o projetor mandou.
+
+### Pareamento pelo QR Code
+
+O QR Code agora pareia o controle e, no mesmo toque, autoriza o DOT pela
+credencial recém-criada (ou pela credencial de dono). Se o projetor recusar
+o DOT, o controle fica pareado e o painel avisa para tocar em **Parear DOT
+pelo celular**. O código de 6 dígitos continua como alternativa.
+
+### Testar canal
+
+O botão **Testar canal** testa primeiro a credencial do controle (a que o
+D-pad e o Power/Sleep usam). Ele declara o que achou: projetor respondeu,
+IP novo encontrado, credencial recusada (401/403) ou projetor não
+encontrado. O teste no projetor real ainda é pendente e fica com o
+Comandante.

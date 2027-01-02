@@ -820,15 +820,23 @@ private fun JarvisMobileScreen(
             val result = DotProjectorClient(context).connectFromQr(target)
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 dotPairStatus = when (result) {
-                    is DotProjectorClient.PairResult.Paired ->
-                        if (target.mode == QrConnect.Mode.CLIENT) {
+                    is DotProjectorClient.PairResult.Paired -> {
+                        val control = if (target.mode == QrConnect.Mode.CLIENT) {
                             "Controle pareado pelo QR Code (modo " +
-                                "cliente, credencial escopada). Prova: " +
-                                "D-pad na página do controle."
+                                "cliente, credencial escopada)."
                         } else {
                             "Controle conectado pelo QR Code (modo " +
-                                "dono). Prova: D-pad na página do controle."
+                                "dono)."
                         }
+                        if (result.dotPaired) {
+                            control + " DOT autorizado no mesmo toque. " +
+                                "Prova: D-pad no controle e Hey Jarvis, coloca desenho."
+                        } else {
+                            control + " O DOT não foi autorizado agora: " +
+                                "toque em Parear DOT pelo celular. " +
+                                "Prova: D-pad na página do controle."
+                        }
+                    }
                     is DotProjectorClient.PairResult.Failed -> result.reason
                 }
             }
