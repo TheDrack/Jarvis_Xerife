@@ -22,8 +22,8 @@ import javax.crypto.spec.GCMParameterSpec
  *
  * Reaproveita o protocolo que o Remote já usa. Desde 30/12/2026
  * este mesmo canal também carrega o controle remoto interno do
- * Mobile (RemoteControl.kt); o app Remote separado segue como
- * reserva até o módulo interno estar 100% funcional e provado:
+ * Mobile (RemoteControl.kt); o app Remote separado foi
+ * descontinuado quando o controle interno ficou pronto:
  * descoberta UDP na porta 18766 (`{"action":"discover"}` responde só
  * identidade, sem token), pareamento de IA existente do Launcher
  * (`POST /pair/claim` com o código de 6 dígitos da tela do projetor,

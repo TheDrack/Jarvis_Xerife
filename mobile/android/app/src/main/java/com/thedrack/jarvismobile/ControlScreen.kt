@@ -81,9 +81,8 @@ import org.json.JSONObject
  * mobile/projector/remote MainActivity.buildRemotePanel/buildUi).
  * Ferramenta ainda em fatia (touchpad, laser, cantos, teclado,
  * atalhos) aparece na posição dela e declara o estado ao toque —
- * nada finge funcionar. O Remote separado segue como reserva até
- * o módulo interno estar 100% funcional e provado
- * (docs/REMOTE_NO_MOBILE.md).
+ * nada finge funcionar. O Remote separado foi descontinuado
+ * quando o controle interno ficou pronto.
  */
 @Composable
 fun HomeLauncherGrid(
@@ -128,7 +127,6 @@ private fun ToolTile(
     val stateColor = when (tool.state) {
         JarvisToolState.PRONTA -> JarvisColors.Mint
         JarvisToolState.EM_FATIA -> JarvisColors.Amber
-        JarvisToolState.RESERVA -> JarvisColors.Muted
     }
     val borderColor = if (tool.featured) {
         JarvisColors.Mint.copy(alpha = 0.65f)
@@ -1338,12 +1336,9 @@ fun RemotePage(
             }
 
             Text(
-                projectorStatus + " Botão pelo canal rápido UDP igual " +
-                    "ao do Remote antigo (ACK medido no chip) com o " +
-                    "pareamento do controle; sem ele, HTTP com " +
-                    "pós-condição. Remote separado segue como reserva " +
-                    "até 100% (${RemoteRetirement.provenCount()}/" +
-                    "${RemoteRetirement.totalCount()} critérios provados).",
+                projectorStatus + " Botão pelo canal rápido UDP (ACK " +
+                    "medido no chip) com o pareamento do controle; sem " +
+                    "ele, HTTP com pós-condição.",
                 style = MaterialTheme.typography.bodySmall,
                 color = JarvisColors.Muted,
                 modifier = Modifier.padding(top = 8.dp)
