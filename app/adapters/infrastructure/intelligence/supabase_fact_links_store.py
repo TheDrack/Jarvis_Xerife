@@ -13,6 +13,14 @@ Behind a flag that defaults OFF
 and this adapter in a disposable PostgreSQL/PostgREST only. Applying
 the migration in production and flipping the flag are separate owner
 gates; nothing here activates production.
+
+Sensitive identity (WM-FACT-LINKS-IDENTITY-HMAC-WIRING-01): every
+write path runs the fail-closed identity gate from
+``app.application.services.fact_links_identity`` before any row is
+sent. Sensitive identifiers persist only as HMAC canonical keys with
+an explicit key version; missing key material denies the batch and
+nothing is written. ``verify_hmac_rotation`` proves old-key
+retirement against the stored canonical keys before it is allowed.
 """
 
 from __future__ import annotations
@@ -21,12 +29,24 @@ import os
 from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
+from app.application.services.fact_links_identity import (
+    DEFAULT_IDENTITY_POLICY,
+    HmacKeyMaterial,
+    IdentityPolicy,
+    canonicalize_assertion_identity,
+    canonicalize_evaluation_identity,
+    canonicalize_reference,
+    canonicalize_relation_identity,
+    parse_canonical_identity_key,
+    prove_rotation_retirement,
+)
 from app.domain.intelligence.contracts import ObservationConfidenceProfile
 from app.domain.intelligence.fact_links import (
     Assertion,
     AssertionValue,
     ChainStatus,
     ChangeEvent,
+    HmacRotationProof,
     LinkEvaluation,
     ProjectionResult,
     Relation,
@@ -76,15 +96,31 @@ def _confidence_from_row(row: dict[str, Any]) -> Optional[ObservationConfidenceP
 class SupabaseFactLinksStore:
     """Insert-or-ignore writer plus scoped readers for reconstruction."""
 
-    def __init__(self, client: Any) -> None:
+    def __init__(
+        self,
+        client: Any,
+        *,
+        identity_policy: IdentityPolicy = DEFAULT_IDENTITY_POLICY,
+        hmac_key_material: Optional[HmacKeyMaterial] = None,
+    ) -> None:
         self._client = client
+        self._identity_policy = identity_policy
+        # Key material is held in memory only; never logged/returned.
+        # Absent material does not block non-sensitive persistence,
+        # but any sensitive identifier in a batch denies the batch.
+        self._hmac_key_material = hmac_key_material
 
     @classmethod
     def from_env_if_enabled(cls, client: Any) -> Optional["SupabaseFactLinksStore"]:
-        """Return a store only when the flag is on; otherwise None."""
+        """Return a store only when the flag is on; otherwise None.
+
+        HMAC key material is loaded from the environment by name
+        (key + explicit version); when absent the store still serves
+        non-sensitive references and denies sensitive ones closed.
+        """
         if not fact_links_persistence_enabled():
             return None
-        return cls(client)
+        return cls(client, hmac_key_material=HmacKeyMaterial.from_env())
 
     # -- writes ---------------------------------------------------------
     def _insert_ignore(
@@ -130,6 +166,15 @@ class SupabaseFactLinksStore:
         return len(getattr(response, "data", None) or [])
 
     def insert_assertions(self, assertions: Iterable[Assertion]) -> int:
+        # Identity gate first: a denied batch sends no rows at all.
+        gated = tuple(
+            canonicalize_assertion_identity(
+                a,
+                policy=self._identity_policy,
+                key_material=self._hmac_key_material,
+            )
+            for a in assertions
+        )
         rows = [
             {
                 "assertion_id": a.assertion_id,
@@ -148,13 +193,29 @@ class SupabaseFactLinksStore:
                 "projector_version": a.projector_version,
                 "idempotency_key": a.idempotency_key,
             }
-            for a in assertions
+            for a in gated
         ]
         return self._insert_ignore(
             ASSERTIONS_TABLE, rows, "scope_id,idempotency_key"
         )
 
     def insert_change_events(self, events: Iterable[ChangeEvent]) -> int:
+        # Same identity gate: a change event about a sensitive entity
+        # carries the canonical key, never the plaintext identifier.
+        gated = tuple(
+            e.model_copy(
+                update={
+                    "entity_id": canonicalize_reference(
+                        e.entity_id,
+                        scope_id=e.scope_id,
+                        policy=self._identity_policy,
+                        key_material=self._hmac_key_material,
+                        max_length=200,
+                    )[0]
+                }
+            )
+            for e in events
+        )
         rows = [
             {
                 "change_event_id": e.change_event_id,
@@ -167,11 +228,19 @@ class SupabaseFactLinksStore:
                 "changed_at": _iso(e.changed_at),
                 "rule_version": e.rule_version,
             }
-            for e in events
+            for e in gated
         ]
         return self._insert_ignore(CHANGE_EVENTS_TABLE, rows, "change_event_id")
 
     def insert_relations(self, relations: Iterable[Relation]) -> int:
+        gated = tuple(
+            canonicalize_relation_identity(
+                r,
+                policy=self._identity_policy,
+                key_material=self._hmac_key_material,
+            )
+            for r in relations
+        )
         rows = [
             {
                 "relation_id": r.relation_id,
@@ -189,13 +258,21 @@ class SupabaseFactLinksStore:
                 "status": r.status.value,
                 "idempotency_key": r.idempotency_key,
             }
-            for r in relations
+            for r in gated
         ]
         return self._insert_ignore(RELATIONS_TABLE, rows, "scope_id,idempotency_key")
 
     def insert_link_evaluations(
         self, evaluations: Iterable[LinkEvaluation]
     ) -> int:
+        gated = tuple(
+            canonicalize_evaluation_identity(
+                e,
+                policy=self._identity_policy,
+                key_material=self._hmac_key_material,
+            )
+            for e in evaluations
+        )
         rows = [
             {
                 "evaluation_id": e.evaluation_id,
@@ -211,7 +288,7 @@ class SupabaseFactLinksStore:
                 "evaluated_at": _iso(e.evaluated_at),
                 "idempotency_key": e.idempotency_key,
             }
-            for e in evaluations
+            for e in gated
         ]
         return self._insert_ignore(
             LINK_EVALUATIONS_TABLE, rows, "scope_id,idempotency_key"
@@ -235,7 +312,33 @@ class SupabaseFactLinksStore:
         same batch returns zero new append-only rows.
         """
         source_list = tuple(sources)
-        assertion_list = tuple(assertions)
+        # Identity gate over the whole batch BEFORE any write, so a
+        # denied sensitive identifier leaves every table untouched
+        # (sources included), never a partial batch.
+        assertion_list = tuple(
+            canonicalize_assertion_identity(
+                a,
+                policy=self._identity_policy,
+                key_material=self._hmac_key_material,
+            )
+            for a in assertions
+        )
+        relation_list = tuple(
+            canonicalize_relation_identity(
+                r,
+                policy=self._identity_policy,
+                key_material=self._hmac_key_material,
+            )
+            for r in relations
+        )
+        evaluation_list = tuple(
+            canonicalize_evaluation_identity(
+                e,
+                policy=self._identity_policy,
+                key_material=self._hmac_key_material,
+            )
+            for e in evaluations
+        )
         # Finding A: sustaining uses the COMPLETE known source set
         # (batch union stored), and the projection runs over all
         # stored assertions after insert, so persisted state equals
@@ -258,8 +361,8 @@ class SupabaseFactLinksStore:
             "sources": counts_sources,
             "assertions": counts_assertions,
             "change_events": self.insert_change_events(projection.change_events),
-            "relations": self.insert_relations(tuple(relations)),
-            "link_evaluations": self.insert_link_evaluations(tuple(evaluations)),
+            "relations": self.insert_relations(relation_list),
+            "link_evaluations": self.insert_link_evaluations(evaluation_list),
         }
 
     # -- reads / reconstruction -----------------------------------------
@@ -323,4 +426,45 @@ class SupabaseFactLinksStore:
             scope_id=scope_id,
             now=now,
             sustaining_source_ids=sustaining,
+        )
+
+
+    # -- HMAC rotation proof --------------------------------------------
+    def stored_hmac_canonical_keys(
+        self, scope_id: str, *, key_version: str
+    ) -> frozenset[str]:
+        """Distinct stored canonical entity keys minted by ``key_version``."""
+        keys = set()
+        for assertion in self.load_assertions(scope_id):
+            parsed = parse_canonical_identity_key(assertion.entity_id)
+            if parsed is not None and parsed.key_version == key_version:
+                keys.add(assertion.entity_id)
+        return frozenset(keys)
+
+    def verify_hmac_rotation(
+        self,
+        scope_id: str,
+        *,
+        old_key_version: str,
+        new_key_version: str,
+        rehash_map: dict[str, str],
+    ) -> HmacRotationProof:
+        """Prove old-key retirement against stored keys, or deny.
+
+        The expected set is read from storage (never caller-declared),
+        so a partial re-hash cannot retire the old key by omitting
+        records from the claim. ``rehash_map`` pairs each stored
+        old-version canonical key with its new-version canonical key,
+        produced by re-hashing the source identifiers under the new
+        key in memory; no key material passes through here.
+        """
+        expected = self.stored_hmac_canonical_keys(
+            scope_id, key_version=old_key_version
+        )
+        return prove_rotation_retirement(
+            expected_canonical_keys=expected,
+            rehash_map=rehash_map,
+            old_key_version=old_key_version,
+            new_key_version=new_key_version,
+            policy=self._identity_policy,
         )
