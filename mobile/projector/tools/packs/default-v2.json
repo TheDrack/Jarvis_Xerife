@@ -1,0 +1,109 @@
+{
+  "pack_id": "default",
+  "version": 2,
+  "payload": {
+    "commands": [
+      {
+        "id": "pause",
+        "frases": [
+          "pausa",
+          "pause",
+          "pausar"
+        ],
+        "acao": "remote_key",
+        "tecla": "play_pause"
+      },
+      {
+        "id": "play",
+        "frases": [
+          "continua",
+          "play",
+          "retoma"
+        ],
+        "acao": "remote_key",
+        "tecla": "play_pause"
+      },
+      {
+        "id": "modo_cinema",
+        "frases": [
+          "modo cinema",
+          "cinema"
+        ],
+        "acao": "automation",
+        "passos": [
+          {
+            "acao": "remote_key",
+            "tecla": "home"
+          },
+          {
+            "acao": "volume_set",
+            "percent": 40
+          },
+          {
+            "acao": "speak",
+            "texto": "Modo cinema pronto."
+          }
+        ]
+      },
+      {
+        "id": "modo_noite",
+        "frases": [
+          "modo noite",
+          "noite"
+        ],
+        "acao": "automation",
+        "passos": [
+          {
+            "acao": "volume_set",
+            "percent": 15
+          },
+          {
+            "acao": "speak",
+            "texto": "Modo noite pronto."
+          }
+        ]
+      },
+      {
+        "id": "modo_silencioso",
+        "frases": [
+          "modo silencioso",
+          "silencia"
+        ],
+        "acao": "automation",
+        "passos": [
+          {
+            "acao": "volume_set",
+            "percent": 0
+          },
+          {
+            "acao": "speak",
+            "texto": "Volume no minimo."
+          }
+        ]
+      },
+      {
+        "id": "modo_apresentacao",
+        "frases": [
+          "modo apresentacao",
+          "apresentacao"
+        ],
+        "acao": "automation",
+        "passos": [
+          {
+            "acao": "remote_key",
+            "tecla": "home"
+          },
+          {
+            "acao": "volume_set",
+            "percent": 70
+          },
+          {
+            "acao": "speak",
+            "texto": "Modo apresentacao pronto."
+          }
+        ]
+      }
+    ]
+  },
+  "payload_sha256": "b3bf174e14f5ab6cda42f704130140b87ca1b988ccfb41ffec76edd846960e26"
+}
