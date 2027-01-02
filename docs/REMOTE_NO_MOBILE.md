@@ -391,10 +391,15 @@ O diálogo agora separa os casos e mostra o código:
 
 ### Pareamento pelo QR Code
 
-O QR Code agora pareia o controle e, no mesmo toque, autoriza o DOT pela
-credencial recém-criada (ou pela credencial de dono). Se o projetor recusar
-o DOT, o controle fica pareado e o painel avisa para tocar em **Parear DOT
-pelo celular**. O código de 6 dígitos continua como alternativa.
+No modo cliente, o QR Code pareia o controle e, no mesmo toque, autoriza o
+DOT pela credencial recém-criada, que já tem o dispositivo. Se o projetor
+recusar o DOT, o controle fica pareado e o painel avisa para tocar em
+**Parear DOT pelo celular**.
+
+No modo dono, o QR Code só conecta o controle. O DOT entra depois pelo botão
+**Parear DOT pelo celular**, que reutiliza o dispositivo do controle. Assim
+não nasce um dispositivo novo a cada leitura. O código de 6 dígitos continua
+como alternativa.
 
 ### Testar canal
 
