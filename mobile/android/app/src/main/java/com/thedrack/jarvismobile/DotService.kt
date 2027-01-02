@@ -891,11 +891,10 @@ class DotService : Service() {
         // Continuar a conversa sem repetir Hey Jarvis, com teto de turnos.
         val assistant = AssistantStore(this)
         val keepRecording = recordingMacro != null && outcome == "ok"
-        if (allowFollowUp && running && !paused && assistant.followUpEnabled() &&
-            (keepRecording || VoiceFollowUp.shouldContinue(
-                true, followUpChain, outcome
-            ))
-        ) {
+        val canContinue = keepRecording ||
+            (allowFollowUp && assistant.followUpEnabled() &&
+                VoiceFollowUp.shouldContinue(true, followUpChain, outcome))
+        if (running && !paused && canContinue) {
             followUpChain = if (keepRecording) 0 else followUpChain + 1
             val chainAt = followUpChain
             main.postDelayed({

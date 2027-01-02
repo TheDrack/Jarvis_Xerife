@@ -317,15 +317,19 @@ class AssistantStore(private val ctx: Context) {
         if (key.isBlank() || value.isBlank()) return
         val map = aliases().toMutableMap()
         map[key] = value.trim()
-        prefs.edit().putString(KEY_ALIASES, JSONObject(map as Map<*, *>).toString()).apply()
+        writeAliases(map)
     }
 
     fun forgetAlias(alias: String) {
         val key = VoiceMemory.normalize(alias)
         val map = aliases().toMutableMap()
-        if (map.remove(key) != null) {
-            prefs.edit().putString(KEY_ALIASES, JSONObject(map as Map<*, *>).toString()).apply()
-        }
+        if (map.remove(key) != null) writeAliases(map)
+    }
+
+    private fun writeAliases(map: Map<String, String>) {
+        val root = JSONObject()
+        for ((k, v) in map) root.put(k, v)
+        prefs.edit().putString(KEY_ALIASES, root.toString()).apply()
     }
 
     fun childMode(): Boolean = prefs.getBoolean(KEY_CHILD_MODE, false)
