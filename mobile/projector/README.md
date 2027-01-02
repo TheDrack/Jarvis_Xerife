@@ -169,13 +169,22 @@ Baixar APK na mão no projetor não é caminho.
   instalado são conferidos antes de instalar. Downgrade, hash
   errado, assinatura diferente, draft/prerelease e URL fora do
   padrão são recusados com o motivo exato no banner da Home.
-- **Ao ligar**, verifica no máximo a cada 6h e só avisa no banner
-  da Home — nunca traz a Home pra frente nem tira vídeo da tela.
-  Instala sozinha só em modo dono ou com credencial maintenance
-  viva **e** como Device Owner (silencioso); sem Device Owner o
-  Android pediria confirmação na tela, então só avisa. Cliente
-  confirma com um OK no botão (mais a confirmação oficial do
-  Android quando não é Device Owner).
+- **Ao ligar** (boot, troca de pacote ou desbloqueio), verifica
+  imediatamente, sem a janela de 6h. Enquanto ligado, o job
+  periódico do agente confere de novo a cada ~15 min, para pegar
+  release nova sem toque do dono. Só avisa no banner da Home —
+  nunca traz a Home pra frente nem tira vídeo da tela. Instala
+  sozinha só em modo dono ou com credencial maintenance viva **e**
+  como Device Owner (silencioso); sem Device Owner o Android pediria
+  confirmação na tela, então só avisa. Cliente confirma com um OK no
+  botão (mais a confirmação oficial do Android quando não é Device
+  Owner).
+- **Pack de comandos também se atualiza sozinho**: ao ligar e a cada
+  ~15 min o projetor lê o pack ativo público da API
+  (`GET /v1/command-packs/default`), valida esquema/hash e aplica só
+  se a versão for maior (`CommandPackStore.update`). Falha ou API
+  fora mantém o pack atual; o `push_command_pack.py` continua como
+  caminho manual de reserva.
 - **Rollback**: antes de instalar, guarda cópia do APK instalado
   (`files/updates/jarvis-launcher-previous-<build>.apk`). A versão
   nova tem 10 min para provar health (Home de pé + serviço LAN);

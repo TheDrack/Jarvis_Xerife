@@ -471,11 +471,14 @@ final class LauncherUpdater {
         }
     }
 
-    /** Ao ligar/atualizar: health pendente + verificacao com janela. */
+    /**
+     * Ao ligar/atualizar: health pendente + verificacao imediata
+     * (toda vez que o projetor liga, sem a janela de 6h).
+     */
     static void onBoot(Context ctx) {
         Context app = ctx.getApplicationContext();
         evaluateHealth(app, false);
-        checkAsync(app, false, null);
+        checkAsync(app, true, null);
     }
 
     // ---- rede ----
