@@ -25,6 +25,7 @@ from app.domain.intelligence.contracts import ObservationConfidenceProfile
 from app.domain.intelligence.fact_links import (
     Assertion,
     AssertionValue,
+    ChainStatus,
     ChangeEvent,
     LinkEvaluation,
     ProjectionResult,
@@ -112,6 +113,10 @@ class SupabaseFactLinksStore:
                 "items_seen": s.items_seen,
                 "corroborations": s.corroborations,
                 "contradictions": s.contradictions,
+                "chain_id": s.chain_id,
+                "chain_status": s.chain_status.value,
+                "chain_method": s.chain_method,
+                "chain_version": s.chain_version,
             }
             for s in sources
         ]
@@ -231,16 +236,27 @@ class SupabaseFactLinksStore:
         """
         source_list = tuple(sources)
         assertion_list = tuple(assertions)
-        sustaining = frozenset(s.source_id for s in source_list if s.can_sustain)
+        # Finding A: sustaining uses the COMPLETE known source set
+        # (batch union stored), and the projection runs over all
+        # stored assertions after insert, so persisted state equals
+        # rebuild_projection instead of diverging on partial batches.
+        stored_sources = {s.source_id: s for s in self.load_sources()}
+        for s in source_list:
+            stored_sources[s.source_id] = s
+        sustaining = frozenset(
+            s.source_id for s in stored_sources.values() if s.can_sustain
+        )
+        counts_sources = self.upsert_sources(source_list)
+        counts_assertions = self.insert_assertions(assertion_list)
         projection = project_assertions(
-            assertion_list,
+            self.load_assertions(scope_id),
             scope_id=scope_id,
             now=now,
             sustaining_source_ids=sustaining,
         )
         return {
-            "sources": self.upsert_sources(source_list),
-            "assertions": self.insert_assertions(assertion_list),
+            "sources": counts_sources,
+            "assertions": counts_assertions,
             "change_events": self.insert_change_events(projection.change_events),
             "relations": self.insert_relations(tuple(relations)),
             "link_evaluations": self.insert_link_evaluations(tuple(evaluations)),
@@ -267,6 +283,10 @@ class SupabaseFactLinksStore:
                 corroborations=int(row.get("corroborations") or 0),
                 contradictions=int(row.get("contradictions") or 0),
                 quarantined=bool(row["quarantined"]),
+                chain_id=row.get("chain_id"),
+                chain_status=ChainStatus(row.get("chain_status") or "unknown"),
+                chain_method=row.get("chain_method"),
+                chain_version=row.get("chain_version"),
             )
             for row in self._select(SOURCES_TABLE)
         )

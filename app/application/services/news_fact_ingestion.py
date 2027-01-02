@@ -49,6 +49,7 @@ from app.domain.intelligence.contracts import (
 from app.domain.intelligence.fact_links import (
     Assertion,
     AssertionValue,
+    ChainStatus,
     SourceClass,
     SourceRecord,
     source_class_reliability,
@@ -62,11 +63,66 @@ EXTRACTION_METHOD = "deterministic-headline-extraction"
 EXTRACTION_VERSION = "1"
 COMPLETENESS_METHOD = "extraction-completeness"
 COMPLETENESS_VERSION = "1"
+# Approved design 27/12/2026: identity (identity-namespace-match v1)
+# and assertion (assertion-independent-corroboration v1) confidence
+# are judged later by the cluster judge, never baked into the
+# producer profile. A gazetteer name match is an IdentityCandidate
+# with null identity; corroboration is unknown at production time.
 
 # Title-similarity threshold for same-origin grouping. Declared policy,
 # versioned with the ingestor; republications of one wire text sit far
 # above it, distinct stories about one entity sit far below.
 SAME_ORIGIN_SIMILARITY_THRESHOLD = 0.8
+
+# Source-chain policy (owner decision 2026-12-27): curated map,
+# entry only by evidence, starts EMPTY, never inferred from the
+# domain. A domain absent from the map is honestly chain-unknown:
+# reduced corroboration weight, never sustains supported alone,
+# never excluded. Adding an entry requires its evidence reference
+# and a policy version bump; the map restricts nothing -- every
+# source still enters as evidence (B1).
+CHAIN_POLICY_METHOD = "curated-evidence-chain-map"
+CHAIN_POLICY_VERSION = "1"
+
+
+class ChainAssignment(BaseModel):
+    """Chain attribution for one publisher domain, before grouping."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    chain_id: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    chain_status: ChainStatus = ChainStatus.UNKNOWN
+    chain_method: str = Field(default=CHAIN_POLICY_METHOD, min_length=1, max_length=80)
+    chain_version: str = Field(default=CHAIN_POLICY_VERSION, min_length=1, max_length=20)
+
+
+class ChainPolicyEntry(BaseModel):
+    """One curated domain -> chain mapping, evidence mandatory."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    chain_id: str = Field(min_length=1, max_length=200)
+    evidence_ref: str = Field(min_length=1, max_length=500)
+
+
+class SourceChainPolicy(BaseModel):
+    """Versioned server-side chain map; empty by construction."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    version: str = Field(default=CHAIN_POLICY_VERSION, min_length=1, max_length=20)
+    entries: dict[str, ChainPolicyEntry] = Field(default_factory=dict)
+
+    def assign(self, domain: str) -> ChainAssignment:
+        normalized = domain.strip().lower().removeprefix("www.")
+        entry = self.entries.get(normalized)
+        if entry is None:
+            return ChainAssignment(chain_version=self.version)
+        return ChainAssignment(
+            chain_id=entry.chain_id,
+            chain_status=ChainStatus.DECLARED,
+            chain_version=self.version,
+        )
+
+
+EMPTY_CHAIN_POLICY = SourceChainPolicy()
 
 
 # ---------------------------------------------------------------------------
@@ -88,6 +144,12 @@ class RawNewsObservation(BaseModel):
     published_at: Optional[datetime] = None
     observed_at: datetime
     content_hash: str = Field(min_length=64, max_length=64)
+    # Chain attributed at observation creation, before origin
+    # grouping, so grouping/judging never see an unattributed item.
+    chain_id: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    chain_status: ChainStatus = ChainStatus.UNKNOWN
+    chain_method: str = Field(default=CHAIN_POLICY_METHOD, min_length=1, max_length=80)
+    chain_version: str = Field(default=CHAIN_POLICY_VERSION, min_length=1, max_length=20)
 
     @property
     def evidence_ref(self) -> str:
@@ -140,6 +202,9 @@ class IngestionResult(BaseModel):
     observations: tuple[RawNewsObservation, ...] = ()
     duplicates: int = 0
     new_sources: tuple[SourceRecord, ...] = ()
+    # Every source created OR updated in the batch (items_seen etc.),
+    # so persistence upserts counters, not only creations (finding G).
+    touched_sources: tuple[SourceRecord, ...] = ()
     assertions: tuple[Assertion, ...] = ()
     propagations: tuple[PropagationRecord, ...] = ()
     residue: tuple[ResidueRecord, ...] = ()
@@ -180,6 +245,12 @@ def _shingles(title: str, size: int = 3) -> frozenset[str]:
 
 def title_similarity(a: str, b: str) -> float:
     """Jaccard similarity over word shingles; 1.0 for identical titles."""
+    # Short titles (<3 tokens): token-set equality is not evidence of
+    # same origin (finding F); only identical folded titles match.
+    if len(_title_fingerprint(a).split()) < 3 or len(
+        _title_fingerprint(b).split()
+    ) < 3:
+        return 1.0 if _title_fingerprint(a) == _title_fingerprint(b) else 0.0
     sa, sb = _shingles(a), _shingles(b)
     if not sa or not sb:
         return 0.0
@@ -460,10 +531,12 @@ def extract_assertions(title: str) -> tuple[tuple[_Extraction, ...], Optional[st
 def _confidence_profile(
     source: SourceRecord, completeness: float
 ) -> ObservationConfidenceProfile:
-    """Full profile: class reliability + extraction completeness.
+    """Producer profile: reliability + completeness only.
 
-    Identity and assertion confidence stay null: no method declares
-    them yet, and unknown is never dressed up as a number.
+    Identity and assertion stay null at production (approved design
+    27/12/2026): a gazetteer name match is a candidate, not an
+    official namespace match, and corroboration does not exist yet.
+    The deterministic judge computes assertion confidence later.
     """
     return ObservationConfidenceProfile(
         source_reliability=source_class_reliability(source.source_class),
@@ -492,10 +565,15 @@ class NewsFactIngestor:
     activates production or changes flags.
     """
 
-    def __init__(self, scope_id: str = "global:public-news") -> None:
+    def __init__(
+        self,
+        scope_id: str = "global:public-news",
+        chain_policy: SourceChainPolicy = EMPTY_CHAIN_POLICY,
+    ) -> None:
         if not scope_id.strip():
             raise ValueError("scope_id is required")
         self.scope_id = scope_id
+        self.chain_policy = chain_policy
         self._sources: dict[str, SourceRecord] = {}
         self._observations: dict[str, RawNewsObservation] = {}
         self._origins: dict[str, OriginGroup] = {}
@@ -525,13 +603,23 @@ class NewsFactIngestor:
         return tuple(self._residue[k] for k in sorted(self._residue))
 
     def independent_origin_count(self, entity_id: str, predicate: str) -> int:
-        """Origins asserting (entity, predicate); republications add 0."""
-        hashes = {
-            a.evidence_ref.removeprefix("news-observation:")
-            for a in self._assertions.values()
-            if a.entity_id == entity_id and a.predicate == predicate
-        }
-        return len({self._origin_by_hash[h] for h in hashes if h in self._origin_by_hash})
+        """Sustaining origins asserting (entity, predicate).
+
+        Finding C: quarantined sources are weak evidence and never
+        enter the corroboration quorum; only origins whose asserting
+        source can_sustain count. Republications add 0.
+        """
+        origins = set()
+        for a in self._assertions.values():
+            if a.entity_id != entity_id or a.predicate != predicate:
+                continue
+            source = self._sources.get(a.source_id)
+            if source is None or not source.can_sustain:
+                continue
+            h = a.evidence_ref.removeprefix("news-observation:")
+            if h in self._origin_by_hash:
+                origins.add(self._origin_by_hash[h])
+        return len(origins)
 
     # -- ingestion ----------------------------------------------------------
     def ingest_briefing(
@@ -557,6 +645,7 @@ class NewsFactIngestor:
         now = observed_at or datetime.now(timezone.utc)
         new_observations: list[RawNewsObservation] = []
         new_sources: list[SourceRecord] = []
+        touched: dict[str, SourceRecord] = {}
         new_assertions: list[Assertion] = []
         new_propagations: list[PropagationRecord] = []
         new_residue: list[ResidueRecord] = []
@@ -579,6 +668,7 @@ class NewsFactIngestor:
                 duplicates += 1
                 continue
             source, created = self._register_source(observation, now)
+            touched[source.source_id] = source
             if created:
                 new_sources.append(source)
             self._observations[observation.content_hash] = observation
@@ -612,6 +702,7 @@ class NewsFactIngestor:
             observations=tuple(new_observations),
             duplicates=duplicates,
             new_sources=tuple(new_sources),
+            touched_sources=tuple(touched[k] for k in sorted(touched)),
             assertions=tuple(new_assertions),
             propagations=tuple(new_propagations),
             residue=tuple(new_residue),
@@ -633,6 +724,7 @@ class NewsFactIngestor:
         source_name = str(item.get("source") or "").strip()
         domain = publisher_domain_for(url, source_name)
         published_at = _parse_datetime(item.get("published_at"))
+        chain = self.chain_policy.assign(domain)
         return RawNewsObservation(
             scope_id=self.scope_id,
             topic_id=topic_id[:80],
@@ -644,6 +736,10 @@ class NewsFactIngestor:
             published_at=published_at,
             observed_at=now,
             content_hash=_content_hash(title, source_name, url),
+            chain_id=chain.chain_id,
+            chain_status=chain.chain_status,
+            chain_method=chain.chain_method,
+            chain_version=chain.chain_version,
         )
 
     def _register_source(
@@ -651,12 +747,22 @@ class NewsFactIngestor:
     ) -> tuple[SourceRecord, bool]:
         existing = self._sources.get(observation.source_id)
         if existing is not None:
-            updated = existing.model_copy(
-                update={
-                    "last_seen_at": max(existing.last_seen_at, now),
-                    "items_seen": existing.items_seen + 1,
-                }
-            )
+            update: dict[str, Any] = {
+                "last_seen_at": max(existing.last_seen_at, now),
+                "items_seen": existing.items_seen + 1,
+            }
+            # Curated evidence may arrive after first sight: a newly
+            # declared chain upgrades the record. The reverse never
+            # happens silently -- an empty/unknown policy does not
+            # erase a declared chain already on record.
+            if observation.chain_status is ChainStatus.DECLARED:
+                update.update(
+                    chain_id=observation.chain_id,
+                    chain_status=observation.chain_status,
+                    chain_method=observation.chain_method,
+                    chain_version=observation.chain_version,
+                )
+            updated = existing.model_copy(update=update)
             self._sources[observation.source_id] = updated
             return updated, False
         record = SourceRecord(
@@ -668,6 +774,10 @@ class NewsFactIngestor:
             last_seen_at=now,
             items_seen=1,
             quarantined=True,
+            chain_id=observation.chain_id,
+            chain_status=observation.chain_status,
+            chain_method=observation.chain_method,
+            chain_version=observation.chain_version,
         )
         self._sources[record.source_id] = record
         return record, True
@@ -675,7 +785,7 @@ class NewsFactIngestor:
     def _assign_origin(
         self, observation: RawNewsObservation, now: datetime
     ) -> tuple[OriginGroup, Optional[PropagationRecord]]:
-        for origin in self._origins.values():
+        for origin in [self._origins[k] for k in sorted(self._origins)]:
             representative = self._observations[origin.representative_hash]
             if (
                 title_similarity(observation.title, representative.title)

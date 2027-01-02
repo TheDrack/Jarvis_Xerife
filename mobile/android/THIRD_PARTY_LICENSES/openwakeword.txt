@@ -1,0 +1,14 @@
+openWakeWord models (downloaded at build time, verified by SHA-256,
+not versioned in this repository)
+
+Source: https://github.com/dscripka/openWakeWord/releases/tag/v0.5.1
+
+- melspectrogram.onnx and embedding_model.onnx (frontend):
+  Apache License 2.0.
+- hey_jarvis_v0.1.onnx (classifier):
+  Creative Commons Attribution-NonCommercial-ShareAlike 4.0
+  International (CC-BY-NC-SA-4.0).
+
+Personal, non-commercial use only for the classifier. Selling a
+product that embeds hey_jarvis_v0.1.onnx requires a separately
+trained/licensed model.

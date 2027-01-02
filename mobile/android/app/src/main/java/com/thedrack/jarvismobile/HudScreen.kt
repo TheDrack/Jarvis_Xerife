@@ -11,14 +11,18 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -62,6 +66,13 @@ object HudTarget {
         val port = if (url.port > 0) ":${url.port}" else ""
         return "$protocol://$host$port"
     }
+
+    /**
+     * Mundo filtrado: a mesma página servida, com `?view=mobile` para o HUD
+     * esconder a bagunça migrada do desktop (camadas militares, câmeras,
+     * telemetria detalhada) e mostrar briefing, clima, eventos e fontes.
+     */
+    fun mobileUrl(origin: String): String = origin.trimEnd('/') + "/?view=mobile"
 
     /**
      * Compares WebView origins by scheme, host and effective port.
@@ -158,35 +169,77 @@ fun JarvisHudScreen(
         if (view != null && view.canGoBack()) view.goBack() else onClose()
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+    Column(modifier = Modifier.fillMaxSize().background(JarvisColors.Void)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(JarvisColors.Bg)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
-            OutlinedTextField(
-                draft,
-                { draft = it },
-                label = { Text("HUD do núcleo") },
-                singleLine = true,
-                modifier = Modifier.weight(1f)
-            )
-            Button(
-                onClick = {
-                    val normalized = HudTarget.normalize(draft)
-                    if (normalized == null) {
-                        error = "Endereço inválido. Use http://IP:8777."
-                    } else {
-                        error = null
-                        target = normalized
-                        onUrlChange(normalized)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    draft,
+                    { draft = it },
+                    label = { Text("Mundo · núcleo") },
+                    placeholder = { Text("http://IP:8777") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(2.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = JarvisColors.Mint,
+                        unfocusedBorderColor = JarvisColors.Line,
+                        focusedContainerColor = JarvisColors.Panel,
+                        unfocusedContainerColor = JarvisColors.Panel,
+                        cursorColor = JarvisColors.Mint
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        val normalized = HudTarget.normalize(draft)
+                        if (normalized == null) {
+                            error = "Endereço inválido. Use http://IP:8777."
+                        } else {
+                            error = null
+                            target = normalized
+                            onUrlChange(normalized)
+                        }
+                    },
+                    modifier = Modifier.padding(start = 8.dp)
+                ) { Text("Abrir") }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = {
+                        error = "Procurando o núcleo nesta rede…"
+                        discoverHudCore(
+                            context,
+                            onFound = { found ->
+                                draft = found
+                                target = HudTarget.normalize(found)
+                                onUrlChange(found)
+                                error = null
+                            },
+                            onNotFound = {
+                                error = "Núcleo não descoberto nesta rede. " +
+                                    "Informe o endereço manualmente ou abra o Jarvis Desktop."
+                            }
+                        )
                     }
-                },
-                modifier = Modifier.padding(start = 8.dp)
-            ) { Text("Abrir") }
-            Button(onClick = onClose, modifier = Modifier.padding(start = 8.dp)) { Text("Voltar") }
+                ) { Text("Descobrir na rede") }
+                Spacer(Modifier.weight(1f))
+                Button(onClick = onClose) { Text("Voltar") }
+            }
         }
         error?.let {
-            Text(it, modifier = Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall)
+            Text(
+                it,
+                color = JarvisColors.Amber,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                style = MaterialTheme.typography.bodySmall
+            )
         }
         val url = target
         if (url == null) {
@@ -217,11 +270,74 @@ fun JarvisHudScreen(
                                 callback?.invoke(origin, trusted, false)
                             }
                         }
-                        loadUrl(url)
+                        loadUrl(HudTarget.mobileUrl(url))
                         webView = this
                     }
                 }
             )
         }
     }
+}
+
+/**
+ * Descoberta automática do núcleo na LAN via mDNS/NSD: procura serviço
+ * `_jarvis._tcp` e, na falta, `_http._tcp` na porta 8777 do HUD.
+ * Sem resultado, declara e mantém o campo manual em Avançado — nunca
+ * inventa endereço.
+ */
+fun discoverHudCore(
+    context: android.content.Context,
+    onFound: (String) -> Unit,
+    onNotFound: () -> Unit
+) {
+    val nsd = context.getSystemService(android.net.nsd.NsdManager::class.java)
+    if (nsd == null) {
+        onNotFound()
+        return
+    }
+    var done = false
+    fun finish(found: String?) {
+        if (done) return
+        done = true
+        if (found != null) onFound(found) else onNotFound()
+    }
+    val listener = object : android.net.nsd.NsdManager.DiscoveryListener {
+        override fun onDiscoveryStarted(serviceType: String?) {}
+        override fun onDiscoveryStopped(serviceType: String?) {}
+        override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) =
+            finish(null)
+        override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) {}
+        override fun onServiceLost(serviceInfo: android.net.nsd.NsdServiceInfo?) {}
+        override fun onServiceFound(serviceInfo: android.net.nsd.NsdServiceInfo?) {
+            if (serviceInfo == null || done) return
+            nsd.resolveService(
+                serviceInfo,
+                object : android.net.nsd.NsdManager.ResolveListener {
+                    override fun onResolveFailed(
+                        info: android.net.nsd.NsdServiceInfo?,
+                        errorCode: Int
+                    ) = Unit
+
+                    override fun onServiceResolved(info: android.net.nsd.NsdServiceInfo?) {
+                        val host = info?.host?.hostAddress ?: return
+                        val port = info.port
+                        if (port == 8777 || info.serviceType?.contains("jarvis") == true) {
+                            finish("http://$host:$port")
+                        }
+                    }
+                }
+            )
+        }
+    }
+    runCatching {
+        nsd.discoverServices(
+            "_jarvis._tcp",
+            android.net.nsd.NsdManager.PROTOCOL_DNS_SD,
+            listener
+        )
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            runCatching { nsd.stopServiceDiscovery(listener) }
+            finish(null)
+        }, 6000)
+    }.onFailure { finish(null) }
 }

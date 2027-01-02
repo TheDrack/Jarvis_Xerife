@@ -18,6 +18,9 @@ public class InstallResultReceiver extends BroadcastReceiver {
                 PackageInstaller.EXTRA_STATUS_MESSAGE);
         State.log(context, "install session status=" + status
                 + (message == null ? "" : " " + message));
+        // Atualização automática declara o resultado exato e, em
+        // falha, oferece a volta ao APK anterior guardado.
+        LauncherUpdater.onInstallResult(context, status, message);
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
             if (confirm != null) {

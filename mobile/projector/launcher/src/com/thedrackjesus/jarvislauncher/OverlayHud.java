@@ -42,10 +42,12 @@ final class OverlayHud {
     private static TextView line;
     private static TextView selectedLine;
     private static Button transmitButton;
+    private static Button agentButton;
     private static final int ID_HOME = 0x4A4801;
     private static final int ID_CONFIG = 0x4A4802;
     private static final int ID_HIDE = 0x4A4803;
     private static final int ID_TRANSMIT = 0x4A4804;
+    private static final int ID_AGENT = 0x4A4805;
     private static final Handler handler = new Handler(Looper.getMainLooper());
     private static final Runnable ticker = new Runnable() {
         @Override
@@ -330,6 +332,38 @@ final class OverlayHud {
             transmitButton.setNextFocusDownId(ID_HOME);
             root.addView(transmitButton);
 
+            // Freio global dentro da propria box (escopo literal do
+            // canto superior direito): parar/retomar o agente sem
+            // depender de rede nem de abrir configuracoes.
+            agentButton = button(ctx, agentLabel(ctx), ID_AGENT,
+                    new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    boolean paused = !State.agentPaused(ctx);
+                    State.setAgentPaused(ctx, paused);
+                    if (paused) {
+                        CaptureManager.stop();
+                        VoiceSpeaker.stop(ctx);
+                        JarvisAccessibilityService.stopAutomation(ctx);
+                    } else {
+                        State.setA11yPaused(ctx, false);
+                    }
+                    State.log(ctx, paused
+                            ? "agent_pause by_overlay"
+                            : "agent_resume by_overlay");
+                    refresh();
+                }
+            });
+            LinearLayout.LayoutParams agentLp =
+                    new LinearLayout.LayoutParams(
+                            FocusStyle.dp(ctx, 328), FocusStyle.dp(ctx, 48));
+            agentLp.topMargin = FocusStyle.dp(ctx, 4);
+            agentButton.setLayoutParams(agentLp);
+            transmitButton.setNextFocusDownId(ID_AGENT);
+            agentButton.setNextFocusUpId(ID_TRANSMIT);
+            agentButton.setNextFocusDownId(ID_HOME);
+            root.addView(agentButton);
+
             int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                     ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                     : WindowManager.LayoutParams.TYPE_PHONE;
@@ -374,6 +408,7 @@ final class OverlayHud {
             line = null;
             selectedLine = null;
             transmitButton = null;
+            agentButton = null;
             return false;
         }
     }
@@ -457,6 +492,12 @@ final class OverlayHud {
         return b;
     }
 
+    static String agentLabel(Context ctx) {
+        return State.agentPaused(ctx)
+                ? "\u25B6 Retomar agente"
+                : "\u25A0 Parar agente";
+    }
+
     static String transmitLabel() {
         return CaptureManager.isActive()
                 ? "\u25CF Transmitir: ATIVA"
@@ -475,6 +516,12 @@ final class OverlayHud {
                 .append(':').append(LanServer.PORT);
         sb.append("\nTransmissão: ").append(CaptureManager.isActive()
                 ? "ATIVA" : "desligada");
+        sb.append("\nAgente: ").append(State.agentPaused(ctx)
+                ? "PAUSADO" : VoiceSpeaker.STATES
+                .current(System.currentTimeMillis()).wire);
+        if (agentButton != null) {
+            agentButton.setText(agentLabel(ctx));
+        }
         if (transmitButton != null) {
             transmitButton.setText(transmitLabel());
         }

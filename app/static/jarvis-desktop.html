@@ -372,6 +372,9 @@ button.row{width:100%;text-align:left;font:inherit;color:inherit}
  .selection-inspector{max-height:34dvh}
  .hud-foot{padding-left:8px;padding-right:8px}
 }
+/* Mundo filtrado (?view=mobile): bagunca do desktop fora do primeiro nivel. */
+body.mobile-view .hud-actions,body.mobile-view .dock-group,body.mobile-view .location-search{display:none!important}
+body.mobile-view .panel[data-panel="telemetry"],body.mobile-view .panel[data-panel="network"],body.mobile-view .panel[data-panel="orbital"],body.mobile-view .panel[data-panel="devices"]{display:none!important}
 </style>
 <link rel="stylesheet" href="/static/jarvis-prospecting.css">
 </head>
@@ -3656,6 +3659,7 @@ wire();
 Globe.init();
 buildAreas();
 renderAll();
+if(new URLSearchParams(location.search).get('view')==='mobile')document.body.classList.add('mobile-view');
 setView('core');
 (async()=>{
  await bootstrap();

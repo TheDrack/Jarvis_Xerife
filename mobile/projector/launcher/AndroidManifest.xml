@@ -121,6 +121,22 @@
             </intent-filter>
         </activity>
 
+        <!-- Acessibilidade (paridade MuseDive): canal adicional com
+             gates do dono; habilitar depende da build do HY320 e do
+             helper shell preservar os servicos existentes. -->
+        <service
+            android:name=".JarvisAccessibilityService"
+            android:label="Jarvis Acessibilidade"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service" />
+        </service>
+
         <service
             android:name=".JarvisIme"
             android:exported="true"

@@ -15,6 +15,7 @@ import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.provider.Settings;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -1085,14 +1086,40 @@ public class MainActivity extends Activity implements SensorEventListener {
         if (wifiTokenView != null) return wifiTokenView.getText().toString().trim();
         return getSharedPreferences("wifi", MODE_PRIVATE).getString("token", "");
     }
+    private volatile boolean udpResultListenerArmed;
+
     private void wifiCmd(final JSONObject payload) {
+        if (!udpResultListenerArmed) {
+            udpResultListenerArmed = true;
+            UdpChannel.setResultListener(
+                    new UdpChannel.ResultListener() {
+                @Override public void onResult(long seq, boolean ok,
+                        String error, long ms) {
+                    wifiRouteOk = ok;
+                    HidMouseBridge.noteUsageEvent("button_attempt",
+                            "seq=" + seq + " ok=" + ok
+                            + " error=" + (error == null
+                                    || error.isEmpty() ? "-" : error)
+                            + " ms=" + ms);
+                    if (!ok) {
+                        handler.post(new Runnable() {
+                            @Override public void run() {
+                                updateHidStatus();
+                            }
+                        });
+                    }
+                }
+            });
+        }
         final String ip = wifiIpAddr(), token = wifiTokenValue();
         String act = payload == null ? "" : payload.optString("action", "");
         if (act.startsWith("remote_") || act.startsWith("laser_")) {
             boolean move = act.endsWith("_move");
             UdpChannel.send(ip, token, payload, !move);
-            wifiRouteOk = true;
-            HidMouseBridge.noteFallback(act, true, 0, 0);
+            // Sem sucesso falso: o resultado vem do ACK pos-execucao
+            // do projetor (listener abaixo) ou do timeout. Botao que
+            // falha deixa rastro com o erro exato do projetor.
+            if (move) wifiRouteOk = true;
             return;
         }
         final String action = payload == null ? "?"
@@ -3688,9 +3715,12 @@ public class MainActivity extends Activity implements SensorEventListener {
         LinearLayout dpad = new LinearLayout(this);
         dpad.setOrientation(LinearLayout.VERTICAL);
         LinearLayout d1 = new LinearLayout(this);
-        d1.addView(spacer(), weight());
+        // Cantos do D-pad (pedido do Comandante, 29/12/2026):
+        // superior esquerdo Power (com confirmacao), superior
+        // direito inativar/ativar tela (blank reversivel).
+        d1.addView(cornerPowerBtn(), weight());
         d1.addView(remoteBtn("\u25B2", "up", HidMouseBridge.KEY_UP, false), weight());
-        d1.addView(spacer(), weight());
+        d1.addView(cornerScreenBtn(), weight());
         dpad.addView(d1);
         LinearLayout d2 = new LinearLayout(this);
         d2.addView(remoteBtn("\u25C0", "left", HidMouseBridge.KEY_LEFT, false), weight());
@@ -3701,9 +3731,17 @@ public class MainActivity extends Activity implements SensorEventListener {
         d2.addView(remoteBtn("\u25B6", "right", HidMouseBridge.KEY_RIGHT, false), weight());
         dpad.addView(d2);
         LinearLayout d3 = new LinearLayout(this);
-        d3.addView(spacer(), weight());
+        // Inferior esquerdo video anterior, inferior direito
+        // video seguinte (forward): midia HID, fallback Wi-Fi.
+        Button prevBtn = remoteBtn("\u23EE", "prev",
+                HidMouseBridge.CONSUMER_MEDIA_PREV, true);
+        prevBtn.setContentDescription("V\u00eddeo anterior");
+        d3.addView(prevBtn, weight());
         d3.addView(remoteBtn("\u25BC", "down", HidMouseBridge.KEY_DOWN, false), weight());
-        d3.addView(spacer(), weight());
+        Button nextBtn = remoteBtn("\u23ED", "next",
+                HidMouseBridge.CONSUMER_MEDIA_NEXT, true);
+        nextBtn.setContentDescription("V\u00eddeo seguinte");
+        d3.addView(nextBtn, weight());
         dpad.addView(d3);
         top.addView(dpad, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 3f));
@@ -4150,6 +4188,110 @@ public class MainActivity extends Activity implements SensorEventListener {
         return b;
     }
 
+    /**
+     * Botao de canto com simbolo universal desenhado em canvas
+     * (Power ou lua de sleep), sem fonte nem emoji: o glifo
+     * anterior nao renderizava no Redmi 12. Sem texto; o icone
+     * e desenhado centrado sobre o fundo normal do botao.
+     */
+    private Button cornerIconButton(final int iconKind,
+                                    View.OnClickListener listener) {
+        final CornerIconDrawable icon =
+                new CornerIconDrawable(iconKind, dp(30));
+        Button b = new Button(this) {
+            @Override protected void onDraw(Canvas canvas) {
+                super.onDraw(canvas);
+                int size = dp(30);
+                int left = (getWidth() - size) / 2;
+                int top = (getHeight() - size) / 2;
+                icon.setColor(isPressed()
+                        ? Color.rgb(140, 220, 255) : Color.WHITE);
+                icon.setBounds(left, top, left + size, top + size);
+                icon.draw(canvas);
+            }
+        };
+        b.setText("");
+        b.setAllCaps(false);
+        b.setBackground(buttonBg(Color.rgb(18, 38, 68),
+                Color.rgb(0, 110, 160)));
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(0, 0, 0, 0);
+        b.setMinWidth(0);
+        b.setMinHeight(dp(50));
+        if (listener != null) b.setOnClickListener(listener);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    /**
+     * Canto superior esquerdo do D-pad: Power de verdade.
+     * Toque acidental perto das setas nao pode derrubar o
+     * aparelho em suspensao profunda: confirmacao explicita
+     * com o aviso de que religar pode pedir o botao fisico.
+     * Confirmado, vai a acao LAN power_off (escopo power,
+     * confirm=true), a mesma da voz "desliga no power".
+     */
+    private Button cornerPowerBtn() {
+        Button b = cornerIconButton(CornerIconDrawable.POWER,
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Desligar no Power?")
+                        .setMessage("O projetor desliga de verdade. "
+                                + "Para religar, pode precisar do "
+                                + "bot\u00e3o f\u00edsico dele.")
+                        .setNegativeButton("Cancelar", null)
+                        .setPositiveButton("Desligar",
+                                new android.content.DialogInterface
+                                        .OnClickListener() {
+                            @Override public void onClick(
+                                    android.content.DialogInterface d,
+                                    int which) {
+                                HidMouseBridge.noteUsage(
+                                        "key_power_off");
+                                JSONObject o = WifiChannel.action(
+                                        "power_off");
+                                try { o.put("confirm", true); }
+                                catch (Exception ignored) {}
+                                wifiCmd(o);
+                                toast("Desligando no Power\u2026");
+                            }
+                        })
+                        .show();
+            }
+        });
+        b.setContentDescription("Power: desligar o projetor "
+                + "(pede confirma\u00e7\u00e3o)");
+        return b;
+    }
+
+    /**
+     * Canto superior direito do D-pad: sleep (lua crescente),
+     * inativar/ativar tela. E o blank reversivel (overlay preto
+     * + brilho 0), nunca
+     * Power: a acao screen_toggle alterna no Launcher pelo
+     * estado real, entao nao dessincroniza com a voz.
+     */
+    private Button cornerScreenBtn() {
+        Button b = cornerIconButton(CornerIconDrawable.SLEEP,
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                HidMouseBridge.noteUsage("key_screen_toggle");
+                JSONObject o = WifiChannel.action("screen_toggle");
+                try { o.put("confirm", true); }
+                catch (Exception ignored) {}
+                wifiCmd(o);
+            }
+        });
+        b.setContentDescription("Sleep: inativar ou ativar "
+                + "a tela do projetor");
+        return b;
+    }
+
     private static final String[] CORNER_NAMES = {
             "canto superior esquerdo", "canto superior direito",
             "canto inferior direito", "canto inferior esquerdo"};
@@ -4463,16 +4605,16 @@ public class MainActivity extends Activity implements SensorEventListener {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         connectHelpCard.addView(title);
         TextView body = label(
-                "Sem problema: leva menos de um minuto.\n\n"
+                "Sem problema: leva menos de um minuto, mesmo sem "
+                + "controle físico.\n\n"
                 + "1. Confira se o projetor está ligado (luz azul) e "
                 + "o celular no mesmo Wi-Fi de casa.\n\n"
-                + "2. No projetor, aperte Home e toque em "
-                + "📷 Conectar celular\n"
-                + "(ou Configurações → 📷 Conectar celular (QR Code)).\n\n"
-                + "3. Deixe o QR Code grande na tela do projetor.\n\n"
-                + "4. Toque no botão abaixo e aponte a câmera do "
-                + "celular para o código. Conecta sozinho, sem "
-                + "digitar nada.",
+                + "2. Projetor novo ou sem pareamento mostra o QR "
+                + "Code grande sozinho na tela. Se não mostrar, "
+                + "toque em \"Sem controle? Pedir pareamento\" "
+                + "abaixo: o código aparece na tela do projetor.\n\n"
+                + "3. Leia o QR Code com o botão abaixo, ou digite "
+                + "o código de 6 dígitos da tela. Conecta sozinho.",
                 18, Color.WHITE);
         body.setLineSpacing(0, 1.2f);
         body.setPadding(0, dp(14), 0, dp(10));
@@ -4489,6 +4631,39 @@ public class MainActivity extends Activity implements SensorEventListener {
         scanBtn.setTextSize(22);
         scanBtn.setMinHeight(dp(72));
         connectHelpCard.addView(scanBtn);
+
+        // Sem controle fisico e sem app pareado: o app acha o
+        // projetor na rede e pede pareamento; o codigo aparece
+        // so na tela do projetor (presenca), nunca na resposta.
+        Button recoveryBtn = bigButton(
+                "Sem controle? Pedir pareamento ao projetor",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                requestRecoveryPairing();
+            }
+        });
+        connectHelpCard.addView(recoveryBtn);
+
+        final EditText codeInput = new EditText(this);
+        codeInput.setHint("Código de 6 dígitos da tela do projetor");
+        codeInput.setInputType(
+                android.text.InputType.TYPE_CLASS_NUMBER);
+        codeInput.setTextSize(20);
+        connectHelpCard.addView(codeInput);
+        Button codeBtn = bigButton("Parear com o código da tela",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String code = codeInput.getText().toString()
+                        .replaceAll("[^0-9]", "");
+                if (code.length() != 6) {
+                    setConnectHelpStatus("Digite os 6 dígitos que "
+                            + "estão na tela do projetor.");
+                    return;
+                }
+                pairWithScreenCode(code);
+            }
+        });
+        connectHelpCard.addView(codeBtn);
 
         scannerBox = new FrameLayout(this);
         scannerBox.setVisibility(View.GONE);
@@ -4630,6 +4805,90 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
     }
 
+    private volatile String recoveryIp = "";
+    private volatile int recoveryPort = 18765;
+
+    /** Descobre o projetor e pede o codigo na tela dele. */
+    private void requestRecoveryPairing() {
+        setConnectHelpStatus("Procurando o projetor na rede…");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    String seed = localIpv4();
+                    if (seed == null) seed = wifiIpAddr();
+                    List<Discovery.Candidate> found =
+                            discoverCandidates(seed);
+                    for (Discovery.Candidate c : found) {
+                        WifiChannel.Result r = WifiChannel.request(
+                                c.ip, c.port, "", "POST",
+                                "/pair/show-connect",
+                                new org.json.JSONObject(), 4000, 8000);
+                        if (r.ok()) {
+                            recoveryIp = c.ip;
+                            recoveryPort = c.port;
+                            setConnectHelpStatus("Olhe a tela do "
+                                    + "projetor: leia o QR Code ou "
+                                    + "digite aqui o código de 6 "
+                                    + "dígitos que apareceu lá.");
+                            return;
+                        }
+                        if (r.code == 429) {
+                            recoveryIp = c.ip;
+                            recoveryPort = c.port;
+                            setConnectHelpStatus("O projetor já "
+                                    + "mostrou um código há pouco. "
+                                    + "Use o código da tela ou "
+                                    + "aguarde ele renovar.");
+                            return;
+                        }
+                    }
+                    setConnectHelpStatus("Não achei o projetor na "
+                            + "rede. Confira luz azul e mesmo Wi-Fi.");
+                } catch (Exception e) {
+                    setConnectHelpStatus("Falha ao procurar o "
+                            + "projetor. Tente de novo.");
+                }
+            }
+        }).start();
+    }
+
+    /** Codigo lido na tela do projetor vira cliente escopado. */
+    private void pairWithScreenCode(final String code) {
+        setConnectHelpStatus("Pareando com o código da tela…");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    String ip = recoveryIp;
+                    int port = recoveryPort;
+                    if (ip == null || ip.isEmpty()) {
+                        String seed = localIpv4();
+                        if (seed == null) seed = wifiIpAddr();
+                        List<Discovery.Candidate> found =
+                                discoverCandidates(seed);
+                        if (!found.isEmpty()) {
+                            ip = found.get(0).ip;
+                            port = found.get(0).port;
+                        }
+                    }
+                    if (ip == null || ip.isEmpty()) {
+                        setConnectHelpStatus("Não achei o projetor "
+                                + "na rede. Mesmo Wi-Fi?");
+                        return;
+                    }
+                    ConnectLink.Target target =
+                            new ConnectLink.Target();
+                    target.ip = ip;
+                    target.port = port;
+                    target.pairCode = code;
+                    validateAndSaveTarget(target, false);
+                } catch (Exception e) {
+                    setConnectHelpStatus("Falha ao parear. "
+                            + "Confira o código da tela.");
+                }
+            }
+        }).start();
+    }
+
     private void onScannedQr(String text) {
         ConnectLink.Target target = QrPayload.parse(text);
         if (target == null) {
@@ -4668,6 +4927,41 @@ public class MainActivity extends Activity implements SensorEventListener {
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
+                    // Modo cliente: QR com codigo de uso unico.
+                    // Troca o codigo por cliente escopado remote
+                    // antes de validar; codigo vencido/usado nao
+                    // sobrescreve a configuracao anterior.
+                    if (target.pairCode != null
+                            && !target.pairCode.isEmpty()) {
+                        org.json.JSONObject claim =
+                                new org.json.JSONObject();
+                        try {
+                            claim.put("code", target.pairCode);
+                            claim.put("function", "remote");
+                            claim.put("name", "Jarvis Remote");
+                            claim.put("device_name",
+                                    android.os.Build.MODEL);
+                        } catch (Exception ignored) {
+                        }
+                        WifiChannel.Result cr = WifiChannel.request(
+                                target.ip, target.port, "", "POST",
+                                "/pair/claim", claim, 4000, 8000);
+                        org.json.JSONObject cj = cr.json();
+                        if (!cr.ok() || !cj.optBoolean("ok", false)
+                                || cj.optString("token", "")
+                                        .isEmpty()) {
+                            connectFlowState = ConnectFlow.next(
+                                    connectFlowState,
+                                    ConnectFlow.Event.VALIDATE_FAIL);
+                            setConnectHelpStatus("Li o QR Code, mas o "
+                                    + "codigo venceu ou ja foi usado. "
+                                    + "Ele se renova sozinho na tela "
+                                    + "do projetor: leia o novo.");
+                            return;
+                        }
+                        target.token = cj.optString("token", "");
+                        target.pairCode = "";
+                    }
                     WifiChannel.Result st = WifiChannel.request(
                             target.ip, target.port, target.token, "GET",
                             "/status?lite=1", null, 4000, 8000);
@@ -5112,8 +5406,12 @@ public class MainActivity extends Activity implements SensorEventListener {
                     // put the usage summary first where it survives.
                     String hist = HidMouseBridge.usageSnapshot() + "\n"
                             + HidMouseBridge.history();
-                    payload.put("history", hist.length() > 8000
-                            ? hist.substring(hist.length() - 8000) : hist);
+                    // 5000: com status/stats/usage e o escape JSON,
+                    // o corpo inteiro fica abaixo dos 8 KiB dos
+                    // Launchers antigos (413 body_too_large em
+                    // 30/12/2026 com o teto anterior de 8000).
+                    payload.put("history", hist.length() > 5000
+                            ? hist.substring(hist.length() - 5000) : hist);
                     payload.put("phone_bond", phoneBondState());
                     WifiChannel.Result r = WifiChannel.cmd(ip, token, payload);
                     if (r.ok()) {

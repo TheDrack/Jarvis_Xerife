@@ -65,7 +65,11 @@ public class HidActivity extends Activity {
                         if (statusView != null) {
                             statusView.setText(status + "\nLAN do controle: http://"
                                     + LanServer.localIp() + ":" + HID_PORT
-                                    + "  token: " + State.token(HidActivity.this));
+                                    + (State.isOwnerMode(HidActivity.this)
+                                            ? "  token: "
+                                                    + State.token(
+                                                            HidActivity.this)
+                                            : "  modo cliente"));
                         }
                         refreshBonded();
                     }
@@ -324,7 +328,12 @@ public class HidActivity extends Activity {
                 }
             }
             JSONObject out = new JSONObject();
-            if (!State.tokenMatches(this, token)) {
+            java.util.Set<String> hidScopes = token == null ? null
+                    : AgentAccess.scopesFor(this, token);
+            boolean hidOwner = State.isOwnerMode(this)
+                    && State.tokenMatches(this, token);
+            if (!hidOwner && (hidScopes == null
+                    || !hidScopes.contains("remote"))) {
                 out.put("ok", false);
                 out.put("error", "unauthorized");
                 respond(socket, 401, out);

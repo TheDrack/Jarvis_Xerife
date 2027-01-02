@@ -40,6 +40,12 @@ from app.adapters.infrastructure.routers.admin_recovery import create_admin_reco
 from app.adapters.infrastructure.routers.thoughts import create_thoughts_router
 from app.adapters.infrastructure.routers.utility import create_utility_router
 from app.adapters.infrastructure.routers.voice_chat import create_voice_chat_router
+from app.adapters.infrastructure.routers.command_packs import (
+    create_command_packs_router,
+)
+from app.adapters.infrastructure.routers.dot_supervision import (
+    create_dot_supervision_router,
+)
 from app.application.services import AssistantService, ExtensionManager
 from app.application.services.device_service import DeviceService
 from app.core.config import settings
@@ -92,13 +98,33 @@ def create_api_server(
     start_proactive_monitor = getattr(assistant_service, "start_proactive_monitor", None)
     stop_proactive_monitor = getattr(assistant_service, "stop_proactive_monitor", None)
 
+    # Ledger MCP gateway (Claude route): mounted only behind its flag,
+    # default off. Enabling it in production is an operator gate.
+    ledger_gateway = None
+    try:
+        from app.adapters.edge.jarvis_ledger_mcp import (
+            create_ledger_gateway,
+            ledger_gateway_enabled,
+        )
+
+        if ledger_gateway_enabled():
+            ledger_gateway = create_ledger_gateway()
+    except Exception:
+        logger.exception("Ledger MCP gateway unavailable; not mounting it")
+        ledger_gateway = None
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if callable(start_proactive_monitor):
             start_proactive_monitor()
+        gateway_cm = ledger_gateway.lifespan() if ledger_gateway else None
+        if gateway_cm is not None:
+            await gateway_cm.__aenter__()
         try:
             yield
         finally:
+            if gateway_cm is not None:
+                await gateway_cm.__aexit__(None, None, None)
             if callable(stop_proactive_monitor):
                 pending = stop_proactive_monitor()
                 if asyncio.isfuture(pending) or asyncio.iscoroutine(pending):
@@ -237,6 +263,12 @@ def create_api_server(
     app.include_router(create_assistant_router(assistant_service, db_adapter, get_current_user, limiter))
     app.include_router(create_agent_tasks_router(db_adapter, get_current_user))
     app.include_router(create_agent_messages_router(db_adapter, get_current_user))
+    if ledger_gateway is not None:
+        # OAuth discovery for connector forms without a header field
+        # (Grok): well-known metadata and authorize/token live at the
+        # root, the MCP resource stays mounted at /mcp/ledger.
+        app.router.routes.extend(ledger_gateway.oauth_routes())
+        app.mount("/mcp/ledger", ledger_gateway.app)
     app.include_router(create_health_router(db_adapter, get_current_user))
     app.include_router(create_extensions_router(extension_manager, get_current_user))
     app.include_router(create_network_discovery_router(get_current_user))
@@ -254,6 +286,11 @@ def create_api_server(
     # Conversa de voz do agente: auth da sessão mobile, nasce desligado
     # (JARVIS_VOICE_CHAT_ENABLED) — ver routers/voice_chat.py.
     app.include_router(create_voice_chat_router())
+    # Pack de comandos como dados: leitura do ativo, escrita só dono.
+    app.include_router(create_command_packs_router())
+    # Supervisão do DOT: registro três lados no ledger existente, mesma
+    # flag do cérebro de voz — ver routers/dot_supervision.py.
+    app.include_router(create_dot_supervision_router(db_adapter))
     app.include_router(create_google_identity_router())
     app.include_router(create_mobile_push_router())
     app.include_router(create_admin_recovery_router())
