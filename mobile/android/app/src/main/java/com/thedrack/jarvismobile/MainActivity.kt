@@ -39,7 +39,6 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -1447,8 +1446,21 @@ private fun JarvisMobileScreen(
                 Spacer(modifier = Modifier.padding(bottom = 16.dp))
             }
         } else if (page == JarvisPages.CFG_CONTROLE) {
-            val projectorClientForStatus = remember { DotProjectorClient(context) }
-            val anyPaired = projectorClientForStatus.isAnyPaired()
+            val projectorClient = remember { DotProjectorClient(context) }
+            val anyPaired = projectorClient.isAnyPaired()
+            val remotePaired = projectorClient.isRemotePaired()
+            val authorizeRemote: (String) -> Unit = { function ->
+                val intent = Intent(DotProjectorContract.AUTHORIZE_ACTION)
+                    .setPackage(DotProjectorContract.REMOTE_PACKAGE)
+                    .putExtra("function", function)
+                try {
+                    dotAuthorizeLauncher.launch(intent)
+                } catch (e: Exception) {
+                    dotPairStatus =
+                        "Jarvis Remote não encontrado ou antigo demais " +
+                            "neste aparelho. Atualize o Remote ou use o código abaixo."
+                }
+            }
             Column(
                 modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp),
@@ -1495,50 +1507,24 @@ private fun JarvisMobileScreen(
                     )
                     HudButton(
                         label = "Parear DOT pelo celular (sem código)",
-                        onClick = {
-                            val intent = Intent(DotProjectorContract.AUTHORIZE_ACTION)
-                                .setPackage(DotProjectorContract.REMOTE_PACKAGE)
-                                .putExtra("function", "dot")
-                            try {
-                                dotAuthorizeLauncher.launch(intent)
-                            } catch (e: Exception) {
-                                dotPairStatus =
-                                    "Jarvis Remote não encontrado ou antigo demais " +
-                                        "neste aparelho. Atualize o Remote ou use o código abaixo."
-                            }
-                        },
+                        onClick = { authorizeRemote("dot") },
                         primary = true,
                         modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
                     )
                     HudButton(
                         label = "Autorizar Power/Sleep no celular",
-                        onClick = {
-                            val intent = Intent(DotProjectorContract.AUTHORIZE_ACTION)
-                                .setPackage(DotProjectorContract.REMOTE_PACKAGE)
-                                .putExtra("function", "remote")
-                            try {
-                                dotAuthorizeLauncher.launch(intent)
-                            } catch (e: Exception) {
-                                dotPairStatus =
-                                    "Jarvis Remote não encontrado ou antigo demais " +
-                                        "neste aparelho. Atualize o Remote ou use o código abaixo."
-                            }
-                        },
+                        onClick = { authorizeRemote("remote") },
                         tone = JarvisColors.Amber,
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                     )
                     Text(
-                        if (DotProjectorClient(context).isRemotePaired()) {
+                        if (remotePaired) {
                             "Power/Sleep: autorizados neste celular."
                         } else {
                             "Power/Sleep: ainda não autorizados. DOT continua sem power."
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (DotProjectorClient(context).isRemotePaired()) {
-                            JarvisColors.Mint
-                        } else {
-                            JarvisColors.Muted
-                        },
+                        color = if (remotePaired) JarvisColors.Mint else JarvisColors.Muted,
                         modifier = Modifier.padding(top = 6.dp)
                     )
                     Text(
@@ -1644,16 +1630,8 @@ private fun JarvisMobileScreen(
                         HudButton(
                             label = "🖼 Foto da galeria",
                             onClick = { qrPhotoGallery.launch("image/*") },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        if (showQrScanner) {
-                            HudButton(
-                                label = "Cancelar leitura",
-                                onClick = { showQrScanner = false },
-                                tone = JarvisColors.Red,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
                     }
                     Text(
                         "QR inclinado na parede? Use QR por foto ou a foto da " +
@@ -2250,8 +2228,8 @@ private fun JarvisMobileScreen(
                             modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                         )
                     }
-                    }
-                    HudPanel("Encerrar sessão", tag = "SAIR") {
+                }
+                HudPanel("Encerrar sessão", tag = "SAIR") {
                     Text(
                         "Sair revoga a sessão deste aparelho, para a presença e limpa a conversa da memória.",
                         style = MaterialTheme.typography.bodySmall,
@@ -2276,7 +2254,7 @@ private fun JarvisMobileScreen(
                         tone = JarvisColors.Red,
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                     )
-                    }
+                }
                 }
                 HudNotice(
                     message,

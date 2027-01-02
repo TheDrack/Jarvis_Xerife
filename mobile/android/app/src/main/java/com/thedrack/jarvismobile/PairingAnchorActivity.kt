@@ -19,11 +19,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -363,21 +361,7 @@ private fun AnchorEnrollmentScreen(onClose: () -> Unit) {
                     color = JarvisColors.Ink,
                     modifier = Modifier.padding(top = 10.dp)
                 )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(JarvisColors.Bg, RoundedCornerShape(2.dp))
-                        .padding(10.dp)
-                ) {
-                    SelectionContainer {
-                        Text(
-                            fingerprint,
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = JarvisColors.Ink
-                        )
-                    }
-                }
+                KeyBlock(fingerprint)
                 HudButton(
                     label = "Copiar fingerprint",
                     onClick = { clipboard.setText(AnnotatedString(fingerprint)) },
@@ -390,21 +374,7 @@ private fun AnchorEnrollmentScreen(onClose: () -> Unit) {
                     color = JarvisColors.Ink,
                     modifier = Modifier.padding(top = 10.dp)
                 )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(JarvisColors.Bg, RoundedCornerShape(2.dp))
-                        .padding(10.dp)
-                ) {
-                    SelectionContainer {
-                        Text(
-                            publicKeyB64Url,
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = JarvisColors.Ink
-                        )
-                    }
-                }
+                KeyBlock(publicKeyB64Url)
                 HudButton(
                     label = "Copiar chave pública",
                     onClick = { clipboard.setText(AnnotatedString(publicKeyB64Url)) },
@@ -426,6 +396,26 @@ private fun AnchorEnrollmentScreen(onClose: () -> Unit) {
             primary = true,
             modifier = Modifier.fillMaxWidth()
         )
+    }
+}
+
+/** Bloco monoespaçado selecionável para chaves e fingerprints. */
+@Composable
+private fun KeyBlock(text: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(JarvisColors.Bg, RoundedCornerShape(2.dp))
+            .padding(10.dp)
+    ) {
+        SelectionContainer {
+            Text(
+                text,
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodySmall,
+                color = JarvisColors.Ink
+            )
+        }
     }
 }
 
