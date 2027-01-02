@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.ApiException
+import com.thedrack.jarvismobile.remote.DeviceAuthorizeActivity
 import org.json.JSONObject
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -751,8 +752,9 @@ private fun JarvisMobileScreen(
             }
         )
     }
-    // Pareamento por dispositivo: Remote ja pareado neste celular
-    // autoriza o DOT com um toque; sem codigo de 6 digitos.
+    // Pareamento por dispositivo: o controle do proprio Jarvis
+    // Mobile ja pareado neste celular autoriza o DOT e Power/Sleep
+    // com um toque; sem codigo de 6 digitos.
     val dotAuthorizeLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -1453,15 +1455,14 @@ private fun JarvisMobileScreen(
             val anyPaired = projectorClient.isAnyPaired()
             val remotePaired = projectorClient.isRemotePaired()
             val authorizeRemote: (String) -> Unit = { function ->
-                val intent = Intent(DotProjectorContract.AUTHORIZE_ACTION)
-                    .setPackage(DotProjectorContract.REMOTE_PACKAGE)
-                    .putExtra("function", function)
                 try {
-                    dotAuthorizeLauncher.launch(intent)
+                    dotAuthorizeLauncher.launch(
+                        Intent(context, DeviceAuthorizeActivity::class.java)
+                            .putExtra("function", function)
+                    )
                 } catch (e: Exception) {
-                    dotPairStatus =
-                        "Jarvis Remote não encontrado ou antigo demais " +
-                            "neste aparelho. Atualize o Remote ou use o código abaixo."
+                    dotPairStatus = "Não consegui abrir a autorização " +
+                        "neste aparelho. Use o código de 6 dígitos abaixo."
                 }
             }
             Column(
