@@ -24,11 +24,13 @@ meio, sem chave no app, funciona com Render fora do ar.
 - Escrita só do dono: `service_role` direto no Supabase; leitura
   anon/authenticated revogada, RLS sem policy. Nenhuma chave vai
   para o app.
-- Entrega ao projetor: `mobile/projector/tools/push_command_pack.py`
-  empurra o pack publicado pela rota `maintenance` do Termux
-  (ação `command_pack_update`); o Launcher valida esquema + hash,
-  só aceita versão maior e guarda em `command-pack.json`. Sem
-  pack empurrado, serve o embutido v1.
+- Entrega ao projetor: o Launcher confere o pack ativo público da
+  API (`GET /v1/command-packs/default`) ao ligar e a cada ~15 min,
+  valida esquema + hash e só aceita versão maior, guardando em
+  `command-pack.json`; falha ou API fora mantém o pack atual.
+  `mobile/projector/tools/push_command_pack.py` continua como
+  caminho manual de reserva pela rota `maintenance` do Termux
+  (ação `command_pack_update`). Sem pack novo, serve o embutido v1.
 - Leitura do Mobile: `GET /command-pack` no projetor pela LAN com
   a credencial pareada que já existe (controle preferida, DOT de
   reserva; escopo `status`), redescoberta por `device_id` se o IP

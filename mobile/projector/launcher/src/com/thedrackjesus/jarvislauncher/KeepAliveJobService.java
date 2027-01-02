@@ -21,6 +21,10 @@ public class KeepAliveJobService extends JobService {
         LauncherService.start(this, "job-" + params.getJobId());
         InputHelperBootstrap.ensureWatching(this);
         LauncherService.armKeepAlive(this, "job");
+        // A cada rodada (~15 min) confere atualização do Launcher e
+        // do pack de comandos, sem esperar toque do dono.
+        LauncherUpdater.checkAsync(this, true, null);
+        CommandPackUpdater.checkAsync(this);
         return false;
     }
 
