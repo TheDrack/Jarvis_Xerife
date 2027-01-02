@@ -21,8 +21,8 @@ final class FocusStyle {
     static final int FOCUSED_BORDER = Color.WHITE;
     static final int FOCUSED_TEXT = Color.BLACK;
     static final int PRESSED_FILL = Color.rgb(0, 200, 255);
-    static final int IDLE_FILL = Color.rgb(18, 34, 60);
-    static final int IDLE_BORDER = Color.rgb(90, 130, 180);
+    static final int IDLE_FILL = Color.rgb(15, 29, 52);
+    static final int IDLE_BORDER = Color.rgb(52, 92, 140);
     static final float FOCUSED_SCALE = 1.04f;
 
     private FocusStyle() {}
@@ -36,7 +36,7 @@ final class FocusStyle {
                                     int strokeDp) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(fill);
-        d.setCornerRadius(dp(ctx, 10));
+        d.setCornerRadius(dp(ctx, 12));
         d.setStroke(dp(ctx, strokeDp), stroke);
         return d;
     }
