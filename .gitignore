@@ -143,6 +143,7 @@ issue_url.txt
 *.parquet
 prospecting-output/
 prospecto-output/
+artifacts/prospecto/
 data/prospecting/
 
 # Runtime tool-dispatch audit metadata (never commit local execution traces)
