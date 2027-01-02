@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -14,10 +15,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -31,6 +41,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -255,6 +268,174 @@ fun HudPanel(
             content()
         }
     }
+}
+
+/**
+ * Botão do HUD: primário (preenchido ciano) para a ação principal da tela,
+ * secundário (contorno) para o resto. Raio de 2px, rótulo mono curto.
+ * Nunca use dois primários no mesmo bloco: o usuário não sabe qual tocar.
+ */
+@Composable
+fun HudButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    primary: Boolean = false,
+    tone: Color = JarvisColors.Mint
+) {
+    val contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+    val text = @Composable {
+        Text(
+            label,
+            style = MaterialTheme.typography.titleSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+    }
+    if (primary) {
+        Button(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = modifier,
+            shape = RoundedCornerShape(2.dp),
+            contentPadding = contentPadding,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = tone,
+                contentColor = JarvisColors.Surface,
+                disabledContainerColor = JarvisColors.Panel,
+                disabledContentColor = JarvisColors.Dim
+            )
+        ) { text() }
+    } else {
+        OutlinedButton(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = modifier,
+            shape = RoundedCornerShape(2.dp),
+            contentPadding = contentPadding,
+            border = BorderStroke(
+                1.dp,
+                if (enabled) tone.copy(alpha = 0.45f) else JarvisColors.Line.copy(alpha = 0.3f)
+            ),
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = JarvisColors.Panel.copy(alpha = 0.6f),
+                contentColor = tone,
+                disabledContentColor = JarvisColors.Muted
+            )
+        ) { text() }
+    }
+}
+
+/** Campo de texto do HUD com o mesmo contorno, fundo e cursor em todo o app. */
+@Composable
+fun HudTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    supportingText: String? = null,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else 4,
+    enabled: Boolean = true,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        enabled = enabled,
+        label = { Text(label) },
+        placeholder = placeholder?.let { { Text(it, color = JarvisColors.Dim) } },
+        supportingText = supportingText?.let {
+            { Text(it, style = MaterialTheme.typography.bodySmall) }
+        },
+        singleLine = singleLine,
+        minLines = minLines,
+        maxLines = maxLines,
+        shape = RoundedCornerShape(2.dp),
+        visualTransformation = visualTransformation,
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = JarvisColors.Mint,
+            unfocusedBorderColor = JarvisColors.Line,
+            disabledBorderColor = JarvisColors.Line,
+            focusedContainerColor = JarvisColors.Panel,
+            unfocusedContainerColor = JarvisColors.Panel,
+            disabledContainerColor = JarvisColors.Panel,
+            focusedLabelColor = JarvisColors.Mint,
+            unfocusedLabelColor = JarvisColors.Muted,
+            focusedTextColor = JarvisColors.Ink,
+            unfocusedTextColor = JarvisColors.Ink,
+            disabledTextColor = JarvisColors.Dim,
+            cursorColor = JarvisColors.Mint
+        )
+    )
+}
+
+/** Linha de chave liga/desliga com título e explicação curta. */
+@Composable
+fun HudSwitchRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = JarvisColors.Ink
+            )
+            Text(
+                description,
+                style = MaterialTheme.typography.bodySmall,
+                color = JarvisColors.Muted,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = JarvisColors.Surface,
+                checkedTrackColor = JarvisColors.Mint,
+                uncheckedThumbColor = JarvisColors.Muted,
+                uncheckedTrackColor = JarvisColors.Panel,
+                uncheckedBorderColor = JarvisColors.Line,
+                disabledCheckedTrackColor = JarvisColors.Panel,
+                disabledUncheckedTrackColor = JarvisColors.Panel
+            )
+        )
+    }
+}
+
+/** Aviso curto em faixa âmbar/vermelha para estado, erro ou alerta. */
+@Composable
+fun HudNotice(text: String, modifier: Modifier = Modifier, tone: Color = JarvisColors.Amber) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodySmall,
+        color = tone,
+        modifier = modifier
+            .fillMaxWidth()
+            .background(tone.copy(alpha = 0.08f), RoundedCornerShape(2.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+    )
 }
 
 /**

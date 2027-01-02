@@ -8,20 +8,20 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -270,38 +270,51 @@ private fun PairingConfirmationDialog(
             dismissOnBackPress = false,
             dismissOnClickOutside = false
         ),
-        title = { Text("Confirmar pareamento?") },
+        containerColor = JarvisColors.Panel,
+        titleContentColor = JarvisColors.Ink,
+        textContentColor = JarvisColors.Ink,
+        title = { Text("Confirmar pareamento?", style = MaterialTheme.typography.titleMedium) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Perfil: ${grant.profile}")
+                Text("Perfil: ${grant.profile}", style = MaterialTheme.typography.bodyMedium)
                 Text(
                     "Capacidades:\n" + if (grant.capabilities.isEmpty()) {
                         "• (nenhuma)"
                     } else {
                         grant.capabilities.joinToString("\n") { "• $it" }
-                    }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace
                 )
-                Text("Pareamento até: ${formatInstant(grant.pairingExpiresAt)}")
-                Text("Teto absoluto: ${formatInstant(grant.absoluteExpiresAt)}")
+                Text("Pareamento até: ${formatInstant(grant.pairingExpiresAt)}", style = MaterialTheme.typography.bodySmall)
+                Text("Teto absoluto: ${formatInstant(grant.absoluteExpiresAt)}", style = MaterialTheme.typography.bodySmall)
                 Text(
                     "Hash do segredo: ${grant.secretHashPrefix()}… " +
-                        "(o segredo em si não passa por este app)"
+                        "(o segredo em si não passa por este app)",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace
                 )
-                Text(
+                HudNotice(
                     "Confirme só se você acabou de gerar este código no Termux. " +
                         "Confirmar assina o grant com a chave da âncora neste aparelho."
                 )
             }
         },
         confirmButton = {
-            Button(onClick = onConfirm, enabled = !busy) {
-                Text(if (busy) "Assinando…" else "Confirmar")
-            }
+            HudButton(
+                label = if (busy) "Assinando…" else "Confirmar",
+                onClick = onConfirm,
+                enabled = !busy,
+                primary = true
+            )
         },
         dismissButton = {
-            TextButton(onClick = onRefuse, enabled = !busy) {
-                Text("Recusar")
-            }
+            HudButton(
+                label = "Recusar",
+                onClick = onRefuse,
+                enabled = !busy,
+                tone = JarvisColors.Red
+            )
         }
     )
 }
@@ -320,51 +333,88 @@ private fun AnchorEnrollmentScreen(onClose: () -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(24.dp),
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Âncora de pareamento", style = MaterialTheme.typography.titleLarge)
-        Text(
-            "O Jarvis Mobile é o app oficial e a âncora de pareamento: a CLI do " +
-                "Termux gera o código, mas só este app assina o grant, com chave EC " +
-                "não exportável no Android Keystore, após a sua confirmação."
-        )
-        val loaded = anchor.getOrNull()
-        if (loaded == null) {
-            val reason = anchor.exceptionOrNull()?.message ?: "erro desconhecido"
-            Text("Não foi possível carregar a chave da âncora: $reason")
-        } else {
-            val (fingerprint, publicKeyB64Url) = loaded
-            Text("Fingerprint SHA-256 da chave pública", style = MaterialTheme.typography.titleSmall)
-            SelectionContainer {
-                Text(fingerprint, fontFamily = FontFamily.Monospace)
-            }
-            Button(onClick = { clipboard.setText(AnnotatedString(fingerprint)) }) {
-                Text("Copiar fingerprint")
-            }
+        HudLabel("Âncora de pareamento", tag = "LOCAL")
+        HudPanel("Chave da âncora neste aparelho", tag = "KEYSTORE") {
             Text(
-                "Chave pública (SubjectPublicKeyInfo DER, base64url sem padding) " +
-                    "para enrollment/pin no repositório",
-                style = MaterialTheme.typography.titleSmall
+                "O Jarvis Mobile é o app oficial e a âncora de pareamento: a CLI do " +
+                    "Termux gera o código, mas só este app assina o grant, com chave EC " +
+                    "não exportável no Android Keystore, após a sua confirmação.",
+                style = MaterialTheme.typography.bodySmall,
+                color = JarvisColors.Muted
             )
-            SelectionContainer {
+            val loaded = anchor.getOrNull()
+            if (loaded == null) {
+                val reason = anchor.exceptionOrNull()?.message ?: "erro desconhecido"
+                HudNotice(
+                    "Não foi possível carregar a chave da âncora: $reason",
+                    tone = JarvisColors.Red,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            } else {
+                val (fingerprint, publicKeyB64Url) = loaded
                 Text(
-                    publicKeyB64Url,
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall
+                    "Fingerprint SHA-256 da chave pública",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = JarvisColors.Ink,
+                    modifier = Modifier.padding(top = 10.dp)
+                )
+                KeyBlock(fingerprint)
+                HudButton(
+                    label = "Copiar fingerprint",
+                    onClick = { clipboard.setText(AnnotatedString(fingerprint)) },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                )
+                Text(
+                    "Chave pública (SubjectPublicKeyInfo DER, base64url sem padding) " +
+                        "para enrollment/pin no repositório",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = JarvisColors.Ink,
+                    modifier = Modifier.padding(top = 10.dp)
+                )
+                KeyBlock(publicKeyB64Url)
+                HudButton(
+                    label = "Copiar chave pública",
+                    onClick = { clipboard.setText(AnnotatedString(publicKeyB64Url)) },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                )
+                Text(
+                    "Confira o fingerprint ao registrar o pin. Se o app for " +
+                        "reinstalado ou o aparelho trocado, uma nova chave é gerada e " +
+                        "o enrollment precisa ser refeito.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = JarvisColors.Muted,
+                    modifier = Modifier.padding(top = 8.dp)
                 )
             }
-            Button(onClick = { clipboard.setText(AnnotatedString(publicKeyB64Url)) }) {
-                Text("Copiar chave pública")
-            }
-            Text(
-                "Confira o fingerprint ao registrar o pin. Se o app for " +
-                    "reinstalado ou o aparelho trocado, uma nova chave é gerada e " +
-                    "o enrollment precisa ser refeito."
-            )
         }
-        Button(onClick = onClose, modifier = Modifier.fillMaxWidth()) {
-            Text("Fechar")
+        HudButton(
+            label = "Fechar",
+            onClick = onClose,
+            primary = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+/** Bloco monoespaçado selecionável para chaves e fingerprints. */
+@Composable
+private fun KeyBlock(text: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(JarvisColors.Bg, RoundedCornerShape(2.dp))
+            .padding(10.dp)
+    ) {
+        SelectionContainer {
+            Text(
+                text,
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodySmall,
+                color = JarvisColors.Ink
+            )
         }
     }
 }
@@ -372,14 +422,23 @@ private fun AnchorEnrollmentScreen(onClose: () -> Unit) {
 @Composable
 private fun MessageScreen(title: String, message: String, onClose: () -> Unit) {
     Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
+        modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(title, style = MaterialTheme.typography.titleLarge)
-        Text(message)
-        Button(onClick = onClose, modifier = Modifier.fillMaxWidth()) {
-            Text("Fechar")
+        HudLabel(title, tag = "ÂNCORA")
+        HudPanel(title, tag = "RESULTADO") {
+            Text(
+                message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = JarvisColors.Ink
+            )
         }
+        HudButton(
+            label = "Fechar",
+            onClick = onClose,
+            primary = true,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 
