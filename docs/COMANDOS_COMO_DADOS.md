@@ -67,8 +67,12 @@ opcional, mas nenhum cliente depende dele.
   aninhada é recusada. Cada passo de `automation` passa pela mesma
   validação de campos da ação: tecla na allowlist, percent 0..100 e
   texto 1..200, nos três validadores (Python, projetor e Mobile).
-- Estado atual do Supabase (02/01/2027): `default` v1 só tem
-  `pause`/`play` em `remote_key`. Para usar macros por dados, basta
-  publicar uma versão nova com comandos `automation`.
+- Supabase (02/01/2027): `default` v2 ativo com `pause`/`play` e
+  quatro automações (`modo_cinema`, `modo_noite`, `modo_silencioso`,
+  `modo_apresentacao`), usando `remote_key`, `volume_set` e `speak`.
+  O arquivo para empurrar ao projetor fica em
+  `mobile/projector/tools/packs/default-v2.json`; no Termux:
+  `python3 mobile/projector/tools/push_command_pack.py
+  mobile/projector/tools/packs/default-v2.json`.
 - A tela DOT mostra as macros do pack sem botão de remover; só as
   locais podem ser removidas.
