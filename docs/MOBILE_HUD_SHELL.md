@@ -90,4 +90,24 @@ O assistente do DOT ganhou recursos locais, sem servidor novo:
   ou remove o item.
 - **Confirmação:** Power/Sleep, pagamento, credencial e dispatch
   continuam exigindo "sim" falado; o botão Power da página do controle
-  já pede confirmação antes de desligar.
+  já pede confirmação antes de desligar. A notificação também mostra
+  botões **Confirmar** e **Cancelar**.
+
+### Segunda rodada do assistente (02/01/2027)
+
+- **Confirmação por toque:** a notificação do DOT mostra Confirmar e
+  Cancelar quando há ação sensível pendente, além da resposta falada.
+- **Histórico navegável:** a tela DOT lista as últimas falas com botões
+  Repetir e Salvar atalho.
+- **Pausa em macro:** passo "espera 2 segundos" ou "pausa 2" (até 15 s
+  por passo). Na tela, os passos usam ";" ou quebra de linha.
+- **Edição pela tela DOT:** campos para salvar apelido, macro e rotina,
+  e botão Remover em cada item.
+- **Boletim completo:** "status" inclui o último app aberto e o recado
+  da tela do projetor, quando o `/status?lite=1` devolve.
+- **Rotina por horário:** salva hora HH:mm e macro. Só dispara com o DOT
+  ligado e a notificação visível, uma vez por dia. Nada roda escondido.
+- **Modo criança:** só volume, mídia, controle e status passam. Sensível,
+  cérebro e mudança de memória ou macro são recusados com motivo curto.
+- **Teste de voz no aparelho:** botão na tela DOT fala uma frase pelo TTS
+  e ouve uma vez pelo microfone, mostrando o resultado ou a falha exata.

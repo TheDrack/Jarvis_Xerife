@@ -91,10 +91,26 @@ object VoiceMacros {
         return all(saved).firstOrNull { it.name == cleaned }
     }
 
+    /** "espera 2 segundos" / "pausa 2" -> milissegundos; null se não é pausa. */
+    fun parseWaitMs(raw: String): Long? {
+        val folded = DotParser.fold(raw).trim()
+        val match = Regex(
+            "^(?:espera|esperar|pausa|pausar|aguarda|aguardar)\\s+(\\d{1,2})\\s*(segundos?|s|minutos?|min)?$"
+        ).find(folded) ?: return null
+        val n = match.groupValues[1].toLongOrNull() ?: return null
+        val unit = match.groupValues[2]
+        return if (unit.startsWith("min")) n * 60_000L else n * 1_000L
+    }
+
+    /** Passos da tela: um por linha ou separados por ponto e vírgula. */
+    fun parseSteps(raw: String): List<String> =
+        raw.split(";", "\n").map { it.trim() }.filter { it.isNotBlank() }
+
     /** Passo de macro nunca é sensível nem mexe em Power/Sleep. */
     fun isSafeStep(raw: String): Boolean {
         val text = raw.trim()
         if (text.isBlank()) return false
+        if (parseWaitMs(text) != null) return true
         if (DotParser.parse(text) is DotIntent.Sensitive) return false
         if (DotParser.isWakePhrase(text)) return false
         val folded = DotParser.fold(text)
@@ -201,7 +217,9 @@ object VoiceBrief {
         anyPaired: Boolean,
         dotPaired: Boolean,
         remotePaired: Boolean,
-        testChannelReply: String
+        testChannelReply: String,
+        lastOpenApp: String = "",
+        lastMessage: String = ""
     ): String {
         if (!anyPaired) {
             return "Projetor sem pareamento neste celular. " +
@@ -217,7 +235,58 @@ object VoiceBrief {
             if (channelProven(testChannelReply)) "canal com o projetor ok"
             else testChannelReply.ifBlank { "canal sem prova agora" }
         )
+        if (lastOpenApp.isNotBlank()) parts.add("último app aberto: $lastOpenApp")
+        if (lastMessage.isNotBlank()) parts.add("recado do projetor: $lastMessage")
         return parts.joinToString(". ") + "."
+    }
+}
+
+/** Modo criança: comandos permitidos e recusa declarada. */
+object VoiceChildMode {
+    const val BLOCKED_REASON =
+        "Modo criança: esse comando não é permitido. " +
+            "Peça um comando de volume, mídia ou controle."
+
+    fun isAllowed(intent: DotIntent): Boolean = when (intent) {
+        is DotIntent.Volume, DotIntent.Mute, is DotIntent.Media,
+        is DotIntent.MediaAndVolume, is DotIntent.Projector,
+        DotIntent.Status -> true
+        is DotIntent.Sensitive, is DotIntent.Agent -> false
+    }
+}
+
+/** Rotina por horário: só dispara com o DOT ligado e visível. */
+data class VoiceRoutine(
+    val time: String,
+    val macro: String,
+    val enabled: Boolean = true,
+    val lastDate: String = ""
+)
+
+object VoiceRoutines {
+    /** "8:5" vira "08:05"; null se fora de 00:00..23:59. */
+    fun validTime(raw: String): String? {
+        val match = Regex("^(\\d{1,2}):(\\d{2})$").find(raw.trim()) ?: return null
+        val hh = match.groupValues[1].toIntOrNull() ?: return null
+        val mm = match.groupValues[2].toIntOrNull() ?: return null
+        if (hh !in 0..23 || mm !in 0..59) return null
+        return "%02d:%02d".format(hh, mm)
+    }
+
+    /** Dispara uma vez por dia, no minuto exato, se ligada. */
+    fun isDue(
+        time: String, nowHHmm: String, enabled: Boolean,
+        lastDate: String, today: String
+    ): Boolean = enabled && time == nowHHmm && lastDate != today
+}
+
+/** Teste de voz: mensagem honesta do resultado. */
+object VoiceSelfTest {
+    fun resultMessage(heard: String, error: String?): String {
+        if (!error.isNullOrBlank()) return "Teste de voz falhou: $error"
+        val clean = heard.trim()
+        return if (clean.isBlank()) "Teste de voz falhou: não ouvi nada."
+        else "Teste de voz ok. Microfone ouviu: $clean"
     }
 }
 
@@ -258,6 +327,90 @@ class AssistantStore(private val ctx: Context) {
             prefs.edit().putString(KEY_ALIASES, JSONObject(map as Map<*, *>).toString()).apply()
         }
     }
+
+    fun childMode(): Boolean = prefs.getBoolean(KEY_CHILD_MODE, false)
+
+    fun setChildMode(on: Boolean) {
+        prefs.edit().putBoolean(KEY_CHILD_MODE, on).apply()
+    }
+
+    fun forgetMacro(name: String) {
+        val key = VoiceMacros.normalizeName(name)
+        val map = macros().toMutableMap()
+        if (map.remove(key) != null) {
+            val root = JSONObject()
+            for ((k, v) in map) root.put(k, JSONArray(v))
+            prefs.edit().putString(KEY_MACROS, root.toString()).apply()
+        }
+    }
+
+    fun routines(): List<VoiceRoutine> {
+        val raw = prefs.getString(KEY_ROUTINES, "") ?: ""
+        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        val out = mutableListOf<VoiceRoutine>()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val time = item.optString("time")
+            val macro = item.optString("macro")
+            if (time.isNotBlank() && macro.isNotBlank()) {
+                out.add(
+                    VoiceRoutine(
+                        time = time,
+                        macro = VoiceMacros.normalizeName(macro),
+                        enabled = item.optBoolean("enabled", true),
+                        lastDate = item.optString("last_date")
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    private fun writeRoutines(list: List<VoiceRoutine>) {
+        val array = JSONArray()
+        for (r in list) {
+            array.put(
+                JSONObject()
+                    .put("time", r.time)
+                    .put("macro", r.macro)
+                    .put("enabled", r.enabled)
+                    .put("last_date", r.lastDate)
+            )
+        }
+        prefs.edit().putString(KEY_ROUTINES, array.toString()).apply()
+    }
+
+    /** Salva ou substitui a rotina do horário. */
+    fun saveRoutine(time: String, macro: String) {
+        val cleanTime = VoiceRoutines.validTime(time) ?: return
+        val cleanMacro = VoiceMacros.normalizeName(macro)
+        if (cleanMacro == "modo ") return
+        val list = routines().filter { it.time != cleanTime }.toMutableList()
+        list.add(VoiceRoutine(cleanTime, cleanMacro))
+        writeRoutines(list.sortedBy { it.time })
+    }
+
+    fun removeRoutine(time: String) {
+        writeRoutines(routines().filter { it.time != time })
+    }
+
+    fun setRoutineEnabled(time: String, enabled: Boolean) {
+        writeRoutines(routines().map {
+            if (it.time == time) it.copy(enabled = enabled) else it
+        })
+    }
+
+    fun markRoutineFired(time: String, today: String) {
+        writeRoutines(routines().map {
+            if (it.time == time) it.copy(lastDate = today) else it
+        })
+    }
+
+    /** Primeira rotina devida agora, ou null. */
+    fun dueRoutine(nowHHmm: String, today: String): VoiceRoutine? =
+        routines().firstOrNull {
+            VoiceRoutines.isDue(it.time, nowHHmm, it.enabled, it.lastDate, today)
+        }
 
     fun macros(): Map<String, List<String>> {
         val raw = prefs.getString(KEY_MACROS, "") ?: ""
@@ -312,5 +465,7 @@ class AssistantStore(private val ctx: Context) {
         private const val KEY_ALIASES = "assistant_memory_aliases"
         private const val KEY_MACROS = "assistant_macros"
         private const val KEY_UNKNOWN = "assistant_unknown_commands"
+        private const val KEY_CHILD_MODE = "assistant_child_mode"
+        private const val KEY_ROUTINES = "assistant_routines"
     }
 }

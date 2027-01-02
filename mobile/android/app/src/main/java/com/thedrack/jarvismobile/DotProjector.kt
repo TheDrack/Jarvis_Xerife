@@ -364,6 +364,20 @@ class DotProjectorClient(private val ctx: Context) {
     fun isRemotePaired(): Boolean = remoteStore.isPaired()
 
     /**
+     * Boletim do /status?lite=1: último app aberto e recado da tela,
+     * quando o projetor devolve. Null = sem resposta autenticada.
+     */
+    fun fetchBriefStatus(): Pair<String, String>? {
+        val owner = if (remoteStore.isPaired()) remoteStore else store
+        val pairing = owner.pairing() ?: return null
+        val reply = httpGet(pairing.ip, pairing.port, "/status?lite=1", pairing.token)
+            ?: return null
+        if (reply.first !in 200..299) return null
+        val root = runCatching { JSONObject(reply.second) }.getOrNull() ?: return null
+        return root.optString("last_open_app") to root.optString("message")
+    }
+
+    /**
      * Controle interno funciona com qualquer das credenciais do
      * dispositivo (remote preferida, DOT de reserva): o status da
      * página do controle tem que refletir isso, senão declara

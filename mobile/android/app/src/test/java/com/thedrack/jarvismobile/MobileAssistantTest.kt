@@ -114,6 +114,64 @@ class MobileAssistantTest {
     }
 
     @Test
+    fun macroStepsAcceptWaitAndUiParsing() {
+        assertEquals(2_000L, VoiceMacros.parseWaitMs("espera 2 segundos"))
+        assertEquals(1_000L, VoiceMacros.parseWaitMs("pausa 1"))
+        assertEquals(60_000L, VoiceMacros.parseWaitMs("aguarda 1 minuto"))
+        assertNull(VoiceMacros.parseWaitMs("home"))
+        assertTrue(VoiceMacros.isSafeStep("espera 2 segundos"))
+        assertEquals(
+            listOf("home", "espera 2", "abre o youtube"),
+            VoiceMacros.parseSteps("home; espera 2\nabre o youtube")
+        )
+    }
+
+    @Test
+    fun childModeAllowsOnlySafeIntents() {
+        assertTrue(VoiceChildMode.isAllowed(DotIntent.Volume(null, 30)))
+        assertTrue(VoiceChildMode.isAllowed(DotIntent.Mute))
+        assertTrue(VoiceChildMode.isAllowed(DotIntent.Media("coloca desenho")))
+        assertTrue(VoiceChildMode.isAllowed(DotIntent.Projector("home")))
+        assertTrue(VoiceChildMode.isAllowed(DotIntent.Status))
+        assertFalse(VoiceChildMode.isAllowed(DotIntent.Agent("qual a capital")))
+        assertFalse(VoiceChildMode.isAllowed(DotIntent.Sensitive("desliga no power", "power")))
+        assertTrue(VoiceChildMode.BLOCKED_REASON.startsWith("Modo criança"))
+    }
+
+    @Test
+    fun routinesValidateTimeAndFireOncePerDay() {
+        assertEquals("08:05", VoiceRoutines.validTime("8:05"))
+        assertEquals("23:59", VoiceRoutines.validTime("23:59"))
+        assertNull(VoiceRoutines.validTime("24:00"))
+        assertNull(VoiceRoutines.validTime("08:60"))
+        assertNull(VoiceRoutines.validTime("texto"))
+        assertTrue(VoiceRoutines.isDue("08:00", "08:00", true, "", "2027-01-02"))
+        assertFalse(VoiceRoutines.isDue("08:00", "08:01", true, "", "2027-01-02"))
+        assertFalse(VoiceRoutines.isDue("08:00", "08:00", false, "", "2027-01-02"))
+        assertFalse(VoiceRoutines.isDue("08:00", "08:00", true, "2027-01-02", "2027-01-02"))
+        assertTrue(VoiceRoutines.isDue("08:00", "08:00", true, "2027-01-01", "2027-01-02"))
+    }
+
+    @Test
+    fun briefAddsLastAppAndMessage() {
+        val answer = VoiceBrief.status(
+            true, true, true,
+            "Canal com o projetor provado: ok",
+            lastOpenApp = "YouTube",
+            lastMessage = "Tudo certo"
+        )
+        assertTrue(answer.contains("último app aberto: YouTube"))
+        assertTrue(answer.contains("recado do projetor: Tudo certo"))
+    }
+
+    @Test
+    fun selfTestMessageIsHonest() {
+        assertTrue(VoiceSelfTest.resultMessage("teste", null).startsWith("Teste de voz ok"))
+        assertTrue(VoiceSelfTest.resultMessage("", "Sem rede").contains("Sem rede"))
+        assertTrue(VoiceSelfTest.resultMessage("  ", null).contains("não ouvi nada"))
+    }
+
+    @Test
     fun parserRecognizesStatusAndSleepAsSensitive() {
         assertTrue(DotParser.parse("status do projetor") is DotIntent.Status)
         assertTrue(DotParser.parse("boletim") is DotIntent.Status)
