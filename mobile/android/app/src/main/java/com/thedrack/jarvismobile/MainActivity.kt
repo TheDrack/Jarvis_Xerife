@@ -1459,7 +1459,10 @@ private fun JarvisMobileScreen(
                     }
                     val aliases = remember(assistantTick) { assistant.aliases() }
                     val macros = remember(assistantTick) {
-                        VoiceMacros.all(assistant.macros())
+                        VoiceMacros.all(
+                            assistant.macros(),
+                            CommandPack.macros(CommandPack.active(context))
+                        )
                     }
                     val unknowns = remember(assistantTick) {
                         assistant.unknownCommands()
@@ -1541,7 +1544,8 @@ private fun JarvisMobileScreen(
                         modifier = Modifier.padding(top = 4.dp)
                     )
                     val savedMacros = macros.filter { m ->
-                        VoiceMacros.builtin().none { it.name == m.name }
+                        m.packSteps == null &&
+                            VoiceMacros.builtin().none { it.name == m.name }
                     }
                     savedMacros.forEach { macro ->
                         Row(

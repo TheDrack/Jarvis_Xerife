@@ -164,20 +164,63 @@ object CommandPack {
         return "pack v${pack.version} aplicado"
     }
 
-    /** Frase do pack -> tecla wire, ou null se não é comando do pack. */
-    fun keyForPhrase(pack: Pack, text: String): String? {
+    /** Frase do pack -> comando do pack, ou null se não casou. */
+    fun commandForPhrase(pack: Pack, text: String): JSONObject? {
         val norm = text.trim().lowercase()
         val cmds = pack.payload.optJSONArray("commands") ?: return null
         for (i in 0 until cmds.length()) {
             val c = cmds.optJSONObject(i) ?: continue
-            if (c.optString("acao") != "remote_key") continue
             val frases = c.optJSONArray("frases") ?: continue
             for (j in 0 until frases.length()) {
-                if (frases.optString(j).lowercase() == norm) {
-                    return c.optString("tecla").takeIf { it in ALLOWED_KEYS }
-                }
+                if (frases.optString(j).lowercase() == norm) return c
             }
         }
         return null
     }
+
+    /** Frase do pack -> tecla wire, ou null se não é comando do pack. */
+    fun keyForPhrase(pack: Pack, text: String): String? {
+        val c = commandForPhrase(pack, text) ?: return null
+        if (c.optString("acao") != "remote_key") return null
+        return c.optString("tecla").takeIf { it in ALLOWED_KEYS }
+    }
+
+    /**
+     * Automações do pack viram macros: cada comando `automation`
+     * usa as frases como gatilho e os passos como roteiro validado.
+     */
+    fun macros(pack: Pack): List<VoiceMacro> {
+        val cmds = pack.payload.optJSONArray("commands") ?: return emptyList()
+        val out = mutableListOf<VoiceMacro>()
+        for (i in 0 until cmds.length()) {
+            val c = cmds.optJSONObject(i) ?: continue
+            if (c.optString("acao") != "automation") continue
+            val passos = c.optJSONArray("passos") ?: continue
+            val frases = c.optJSONArray("frases") ?: continue
+            val phrases = (0 until frases.length())
+                .map { frases.optString(it).trim() }
+                .filter { it.isNotEmpty() }
+            if (phrases.isEmpty()) continue
+            val steps = (0 until passos.length()).mapNotNull {
+                describeStep(passos.optJSONObject(it))
+            }
+            out.add(
+                VoiceMacro(
+                    name = VoiceMacros.normalizeName(phrases.first()),
+                    steps = steps,
+                    phrases = phrases,
+                    packSteps = passos
+                )
+            )
+        }
+        return out
+    }
+
+    private fun describeStep(p: JSONObject?): String? =
+        when (p?.optString("acao")) {
+            "remote_key" -> "tecla ${p.optString("tecla")}"
+            "volume_set" -> "volume ${p.optInt("percent")} por cento"
+            "speak" -> "falar ${p.optString("texto")}"
+            else -> null
+        }
 }
