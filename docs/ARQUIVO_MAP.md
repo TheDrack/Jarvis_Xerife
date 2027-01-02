@@ -162,14 +162,6 @@ graph LR
     app_utils["<b>utils</b><br/><hr/>📄 document_store.py: DocumentStore, read, write<br/>📄 helpers.py: setup_logging, ensure_directory, sanitize_filename<br/>📄 jrvs_codec.py: JrvsDecodeError, encode, decode"]
     class app_utils support
     app --> app_utils
-    artifacts["<b>artifacts</b>"]
-    class artifacts support
-    artifacts_prospecto["<b>prospecto</b>"]
-    class artifacts_prospecto support
-    artifacts --> artifacts_prospecto
-    artifacts_prospecto_history["<b>history</b>"]
-    class artifacts_prospecto_history support
-    artifacts_prospecto --> artifacts_prospecto_history
     config["<b>config</b>"]
     class config support
     config_agents["<b>agents</b>"]
