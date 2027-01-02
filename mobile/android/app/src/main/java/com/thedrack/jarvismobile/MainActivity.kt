@@ -1473,8 +1473,7 @@ private fun JarvisMobileScreen(
                 HudPanel("Controle remoto interno", tag = "ABRIR") {
                     Text(
                         "O controle mora neste app, na página do controle. " +
-                            "O Remote separado segue como reserva até o módulo " +
-                            "interno estar 100% provado.",
+                            "O Remote separado foi descontinuado.",
                         style = MaterialTheme.typography.bodySmall,
                         color = JarvisColors.Muted
                     )
@@ -1692,16 +1691,6 @@ private fun JarvisMobileScreen(
                             launcherApkPicker.launch(
                                 "application/vnd.android.package-archive"
                             )
-                        },
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-                    )
-                    HudButton(
-                        label = "Abrir Jarvis Remote (reserva)",
-                        onClick = {
-                            val intent = context.packageManager
-                                .getLaunchIntentForPackage("com.thedrackjesus.jarvisremotehid")
-                            if (intent != null) context.startActivity(intent)
-                            else message = "Jarvis Remote não encontrado neste aparelho."
                         },
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                     )

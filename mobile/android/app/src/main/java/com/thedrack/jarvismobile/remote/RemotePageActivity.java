@@ -68,7 +68,7 @@ import org.json.JSONObject;
  * Pagina de controle do Jarvis Mobile: codigo do Remote colado
  * em 31/12/2026 por ordem do Comandante, sem reescrever o que ja
  * funciona. Adaptado so pacote, manifesto, permissoes, entrada e
- * a atualizacao (atualiza o Mobile, nao o Remote separado).
+ * a atualizacao (atualiza o Mobile).
  *
  * Phone companion: native gyro laser -> Bluetooth HID mouse.
  *
@@ -861,7 +861,7 @@ public class RemotePageActivity extends Activity implements SensorEventListener 
 
     // Adaptacao da pagina colada (31/12/2026): atualizar aqui
     // atualiza o Jarvis Mobile inteiro (release mobile-build-*),
-    // nao o Remote separado. Mesmo botao/banner do Remote.
+    // o Mobile. Mesmo botao/banner do Remote.
     private void checkRemoteUpdate(final boolean manual) {
         if (updateBusy) return;
         updateBusy = true;

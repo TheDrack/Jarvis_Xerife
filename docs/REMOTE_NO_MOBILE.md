@@ -1,5 +1,10 @@
 # Remote dentro do Jarvis Mobile — desenho, fatias e aposentadoria (30/12/2026)
 
+> **Atualização (02/01/2027):** o Remote separado foi descontinuado assim que
+o controle interno do Mobile ficou pronto. O app separado não é mais aberto
+pelo Mobile nem serve de reserva; este documento fica como histórico do
+desenho e dos critérios.
+
 Decisão do Comandante (30/12/2026), literal no sentido: o Remote só é app à
 parte porque era tratado só como controle do projetor; como ferramenta de
 controle remoto multiplataforma, deve ser acoplado dentro do Jarvis Mobile,
@@ -30,9 +35,8 @@ Aplicação no Mobile (esta fatia):
 
 - **Home = launcher:** todas as ferramentas à mostra em grade,
   inclusive o botão do controle remoto e a ferramenta exclusiva
-  de conversa com o assistente (Conversa), DOT/voz, Modo Gamer,
-  Mundo, Touchpad/Laser (em fatia) e Remote separado (reserva).
-  O painel de atualização continua visível no topo da Home.
+  de conversa com o assistente (Conversa), DOT/voz, Modo Gamer e
+  Mundo. O painel de atualização continua visível no topo da Home.
 - **Barra de baixo = configurações:** botões de configuração por
   área, cada um mudando para uma tela de configuração específica
   — controle remoto (pareamento/projetor), conexão
@@ -340,8 +344,8 @@ reescrito do zero onde o Remote já funciona. A única adaptação
 de comportamento: atualizar dentro da página atualiza o Jarvis
 Mobile inteiro (release mobile-build-*), não o Remote separado.
 Os 20 testes do Remote antigo rodam contra as classes coladas
-em `RemotePortedParityTest`. Critérios de aposentadoria seguem
-0/9 até prova física dele; Remote separado continua reserva.
+em `RemotePortedParityTest`. O Remote separado foi descontinuado; o
+módulo interno é o único controle.
 
 > Registro do incidente de 31/12/2026 (helper ausente, ADB fechado sem
 > substituta, sucesso falso): `docs/PROJETOR_DOR_DE_CABECA_2026-12-31.md`.
