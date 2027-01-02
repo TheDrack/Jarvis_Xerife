@@ -2,7 +2,6 @@ package com.thedrack.jarvismobile
 
 import android.Manifest
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -88,11 +87,9 @@ import org.json.JSONObject
  */
 @Composable
 fun HomeLauncherGrid(
-    onOpenPage: (String) -> Unit,
-    onOpenSeparateRemote: () -> Unit
+    onOpenPage: (String) -> Unit
 ) {
     val tools = remember { JarvisToolGrid.tools() }
-    var notice by remember { mutableStateOf<String?>(null) }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -114,26 +111,11 @@ fun HomeLauncherGrid(
         ) {
             rowTools.forEach { tool ->
                 ToolTile(tool = tool, modifier = Modifier.weight(1f)) {
-                    when {
-                        tool.id == "remote-separado" -> onOpenSeparateRemote()
-                        tool.targetPage != null -> onOpenPage(tool.targetPage)
-                        else -> notice = tool.subtitle
-                    }
+                    tool.targetPage?.let(onOpenPage)
                 }
             }
             if (rowTools.size == 1) Spacer(Modifier.weight(1f))
         }
-    }
-    notice?.let {
-        Text(
-            it,
-            style = MaterialTheme.typography.bodySmall,
-            color = JarvisColors.Amber,
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(JarvisColors.Amber.copy(alpha = 0.08f), RoundedCornerShape(2.dp))
-                .padding(horizontal = 10.dp, vertical = 8.dp)
-        )
     }
 }
 
@@ -1497,15 +1479,3 @@ private fun CornerButton(kind: String, onClick: () -> Unit) {
     }
 }
 
-/** Abre o app Remote separado (reserva); devolve false se ausente. */
-fun openSeparateRemote(context: android.content.Context): Boolean {
-    val intent = context.packageManager
-        .getLaunchIntentForPackage(DotProjectorContract.REMOTE_PACKAGE)
-    return if (intent != null) {
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
-        true
-    } else {
-        false
-    }
-}
